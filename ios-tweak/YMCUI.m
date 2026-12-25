@@ -112,6 +112,7 @@ static UIVisualEffectView *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub, *gSheetTitle;
+static UILabel *gAnalyticsCountLabel, *gAnalyticsScopeLabel;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static UIView *gInfoFill;
@@ -999,9 +1000,15 @@ static UIStackView *ChipRow(NSArray<NSString *> *titles, NSArray<NSNumber *> *ta
 
 static void UpdateExtrasUI(void) {
     if (!gInfoRow) return;
-    if (gSwBlock.on != YMCBlockAnalytics()) [gSwBlock setOn:YMCBlockAnalytics() animated:YES];
+    BOOL blockAnalytics=YMCBlockAnalytics();
+    if(gSwBlock.on!=blockAnalytics)[gSwBlock setOn:blockAnalytics animated:YES];
+    // Existing process-lifetime count only: blocked attempts may include
+    // retries. No per-family attribution, host or payload inspection.
+    NSInteger blocked=YMCBlockedCount();
+    NSString *total=[NSString stringWithFormat:@"За этот запуск · заблокировано попыток: %ld",(long)blocked];
+    if(![gAnalyticsCountLabel.text isEqualToString:total])gAnalyticsCountLabel.text=total;
 
-    // сведения: сборка, подпись, версия, заблокированные запросы
+    // сведения: сборка, подпись, версия
 #ifndef YMC_BUILD_SHA
 #define YMC_BUILD_SHA "unknown"
 #endif
@@ -1014,7 +1021,6 @@ static void UpdateExtrasUI(void) {
     }
     [specs addObject:YMCAppVersionVerified() ? @[[NSString stringWithFormat:@"Версия %@", YMCAppVersion()], @(M3ChipGood)]
                                              : @[[NSString stringWithFormat:@"Версия %@ не проверена", YMCAppVersion()], @(M3ChipError)]];
-    if (YMCBlockedCount() > 0) [specs addObject:@[[NSString stringWithFormat:@"Заблокировано: %ld", (long)YMCBlockedCount()], @(M3ChipNeutral)]];
     NSMutableString *sig = [NSMutableString string];
     for (NSArray *s in specs) [sig appendFormat:@"%@|%@;", s[0], s[1]];
     if ([sig isEqualToString:gInfoSig]) return;
@@ -1168,7 +1174,12 @@ static void BuildUI(UIWindowScene *scene) {
     [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
     gSettingsButtons=@[copy,find,own,lyrics,importLyrics,hist,logb]; gSettingsChannel=chan;
 
-    UIStackView *swBlock = SwitchRow(@"Блокировать аналитику", @"Запросы AppMetrica и Метрики не уходят из приложения", gSwBlock);
+    UIStackView *swBlock=SwitchRow(@"Блокировать аналитику",@"Блокирует запросы к известным доменам AppMetrica и Метрики",gSwBlock);
+    gAnalyticsCountLabel=M3SettingsLabel(@"labelLarge",@"onSurface",@"");
+    gAnalyticsScopeLabel=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",
+        @"2 известных семейства (AppMetrica и Метрика) · 4 доменных правила. Это попытки запросов, не число уникальных трекеров. Рекламные события отдельно не определяются; это не гарантия блокировки всей рекламы.");
+    UIStackView *analyticsDetails=[[UIStackView alloc]initWithArrangedSubviews:@[gAnalyticsCountLabel,gAnalyticsScopeLabel]];
+    analyticsDetails.axis=UILayoutConstraintAxisVertical;analyticsDetails.spacing=5;
     UIStackView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
     gSettingsPairs=@[rowPair1,rowPair2,rowPair3];
 
@@ -1178,7 +1189,7 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *swRevive=SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive);
     UIStackView *swMarks=SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks);
     NSMutableArray *switchRows=[NSMutableArray arrayWithArray:@[swMain,swRevive,swMarks,swBlock]];
-    UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock]);
+    UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock,analyticsDetails]);
     gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
     [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
     NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics, importLyrics,gLyricsImportStatus]];

@@ -18,8 +18,10 @@ void YMCLogExt(NSString *text) { NSLog(@"[panel fixture] %@",text); }
 NSInteger YMCProvisionDaysLeft(void) { return 12; }
 NSString *YMCAppVersion(void) { return @"DEMO"; }
 BOOL YMCAppVersionVerified(void) { return NO; }
-BOOL YMCBlockAnalytics(void) { return YES; }
-NSInteger YMCBlockedCount(void) { return 0; }
+static BOOL MockAnalyticsEnabled=YES;
+static NSInteger MockBlockedCount;
+BOOL YMCBlockAnalytics(void) { return MockAnalyticsEnabled; }
+NSInteger YMCBlockedCount(void) { return MockBlockedCount; }
 NSInteger YMCImportedLyricsCount(void) { return 0; }
 NSString *YMCNowPlayingShareText(void) { FORBID(); return nil; }
 void YMCShowHistory(UIViewController *p) { FORBID(); }
@@ -276,6 +278,31 @@ static void CheckSyntheticDialogs(BOOL keepOpen) {
         CheckDialogLayout(YES); // ends on last action, making the overflow screenshot useful
     }
 }
+static void CheckAnalyticsBreakdown(void) {
+    NSCAssert([gAnalyticsCountLabel.text isEqualToString:@"За этот запуск · заблокировано попыток: 0"],@"Zero privacy counter missing");
+    NSString *scope=gAnalyticsScopeLabel.text;
+    NSCAssert([scope containsString:@"2 известных семейства"]&&[scope containsString:@"4 доменных правила"]&&
+        [scope containsString:@"AppMetrica и Метрика"]&&[scope containsString:@"не число уникальных трекеров"]&&
+        [scope containsString:@"Рекламные события отдельно не определяются"]&&
+        [scope containsString:@"не гарантия блокировки всей рекламы"],@"Privacy scope overstated or ambiguous");
+    NSArray *oldChips=[gInfoRow.arrangedSubviews copy];
+    MockBlockedCount=23;FlushLayout();
+    NSCAssert([gAnalyticsCountLabel.text isEqualToString:@"За этот запуск · заблокировано попыток: 23"],@"Total not updated from existing count");
+    NSCAssert([oldChips isEqualToArray:gInfoRow.arrangedSubviews],@"Analytics updates rebuilt unrelated status chips");
+    MockAnalyticsEnabled=NO;FlushLayout();
+    NSCAssert(!gSwBlock.on&&[gAnalyticsCountLabel.text hasSuffix:@"23"],@"Disabling protection erased historical session counts");
+    MockAnalyticsEnabled=YES;FlushLayout();
+    NSCAssert(gSwBlock.on&&[gAnalyticsCountLabel.text hasSuffix:@"23"],@"Re-enabling protection altered counts");
+    for(UILabel *label in @[gAnalyticsCountLabel,gAnalyticsScopeLabel]){
+        NSCAssert(label.window==gWindow && !label.hidden && label.numberOfLines==0 && label.adjustsFontForContentSizeCategory,@"Privacy details inaccessible or nonadaptive");
+        CGFloat required=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
+        NSCAssert(label.bounds.size.height>=required-1,@"Privacy detail text clipped");
+        CGRect rect=[label convertRect:label.bounds toView:gScroll];
+        [gScroll scrollRectToVisible:rect animated:NO];
+        NSCAssert(CGRectContainsRect(CGRectInset(gScroll.bounds,-1,-1),[label convertRect:label.bounds toView:gScroll]),@"Privacy detail not reachable");
+    }
+    [gScroll setContentOffset:CGPointZero animated:NO];
+}
 static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && gLyricsImportStatus.hidden,@"Initial import UI wrong");
     uint64_t token=YMCImportBegin(&gLyricsImport);
@@ -375,7 +402,7 @@ static void CheckImport(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self checkPanel];});
 }
 - (void)checkPanel {
-    FlushLayout(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    FlushLayout(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
     CheckImport();
     NSCAssert([gRoot accessibilityPerformEscape],@"Escape did not close actual sheet");
     NSCAssert(!gSheetOpen,@"Sheet failed to close");
@@ -401,6 +428,10 @@ static void CheckImport(void) {
         return;
     }else if(Arg(@"--dialog")) {
         NSCAssert(gDlg!=nil,@"Dialog screenshot fixture missing");
+    }else if(Arg(@"--analytics")){
+        CGRect details=[gAnalyticsCountLabel.superview convertRect:gAnalyticsCountLabel.superview.bounds toView:gScroll];
+        [gScroll scrollRectToVisible:details animated:NO];
+        NSCAssert(CGRectContainsRect(CGRectInset(gScroll.bounds,-1,-1),[gAnalyticsCountLabel.superview convertRect:gAnalyticsCountLabel.superview.bounds toView:gScroll]),@"Privacy breakdown screenshot not reachable");
     }else if(Arg(@"--import")){
         CGRect status=[gLyricsImportStatus convertRect:gLyricsImportStatus.bounds toView:gStack];
         CGRect inScroll=[gStack convertRect:status toView:gScroll];
@@ -414,7 +445,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material and passive groups, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material and passive groups, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

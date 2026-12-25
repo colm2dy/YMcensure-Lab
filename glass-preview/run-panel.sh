@@ -41,6 +41,7 @@ capture(){
 capture capsule --capsule
 capture portrait
 capture sheet-light --light
+capture analytics --analytics
 capture accessibility --large
 capture import --import
 capture landscape --landscape --import
