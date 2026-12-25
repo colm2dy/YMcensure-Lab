@@ -152,7 +152,11 @@ static void CheckSliderValue(CGFloat expected) {
     NSString *percent=[NSString stringWithFormat:@"%ld%%",(long)lround(expected*100)];
     NSCAssert(gPanelTransparencySlider.isAccessibilityElement,@"Slider accessibility element is disabled");
     NSCAssert([gPanelTransparencySlider.accessibilityLabel isEqualToString:@"Прозрачность панели"],@"Unexpected slider AX label: %@",gPanelTransparencySlider.accessibilityLabel);
-    NSCAssert([gPanelTransparencySlider.accessibilityValue isEqualToString:percent],@"Slider AX value=%@ expected=%@ native=%.9f",gPanelTransparencySlider.accessibilityValue,percent,gPanelTransparencySlider.value);
+    BOOL overridden=PanelTransparencySystemOverride();
+    NSString *expectedAX=overridden?[percent stringByAppendingString:@", сохранённое значение. Сейчас прозрачность задают системные настройки."]:percent;
+    NSCAssert(gPanelTransparencySlider.enabled&&gPanelTransparencySlider.systemMaterialOverride==overridden&&
+        [gPanelTransparencySlider.accessibilityValue isEqualToString:expectedAX],
+        @"Slider AX value=%@ expected=%@ native=%.9f",gPanelTransparencySlider.accessibilityValue,expectedAX,gPanelTransparencySlider.value);
     NSCAssert((gPanelTransparencySlider.accessibilityTraits&UIAccessibilityTraitAdjustable)!=0,@"Slider AX traits=%llu omitted adjustable",(unsigned long long)gPanelTransparencySlider.accessibilityTraits);
     NSCAssert([gPanelTransparencyValue.text isEqualToString:percent],@"Slider displayed value=%@ expected=%@",gPanelTransparencyValue.text,percent);
     NSCAssert(gPanelTransparencySlider.bounds.size.height>=43.5&&gPanelTransparencySlider.bounds.size.width>=44,@"Slider target is too small");
@@ -212,26 +216,45 @@ static void CheckPanelTransparency(void) {
             SheetFillContrast(gStatusCard.contentView.backgroundColor,gStatusTitle.textColor,gStatusCard.traitCollection)>=4.5,@"Fractional material contrast below 4.5");
     }
     // Local simulation of Reduce Transparency; system preferences unchanged.
+    // Exercise both the actual panel policy and opaque material seams.
+    gPanelTestReduceTransparencyPolicy=1;
     for(UIVisualEffectView *surface in surfaces)M3GlassTestSetReduceTransparency(surface,YES);
     MoveTransparency(.25);
+    NSCAssert(!gPanelTransparencyHint.hidden&&gPanelTransparencySlider.systemMaterialOverride,
+        @"Opaque policy did not expose saved-value explanation");
+    [gPanelTransparencySlider accessibilityIncrement];
+    CGFloat opaqueChoice=gPanelTransparencySlider.value;
+    NSCAssert(opaqueChoice>.25&&[ud doubleForKey:kPanelTransparencyKey]==(double)opaqueChoice,
+        @"Opaque policy prevented adjusting the saved native value");
+    CheckSliderValue(opaqueChoice);
     for(UIVisualEffectView *surface in surfaces)NSCAssert(surface.effect==nil&&ColorAlpha(surface.contentView.backgroundColor)>.999,@"Slider weakened opaque override");
     MoveTransparency(fractional);
     for(UIVisualEffectView *surface in surfaces){
         NSCAssert(surface.effect==nil&&surface.alpha==1&&ColorAlpha(surface.contentView.backgroundColor)>.999,@"Fractional slider weakened opaque fallback");
         M3GlassTestSetReduceTransparency(surface,NO);
     }
-    NSCAssert(PanelTransparencyChoice()==fractional,@"Accessibility override rewrote exact preference");
+    gPanelTestReduceTransparencyPolicy=-1;
+    FlushLayout();CheckSliderValue(fractional);
+    NSCAssert(PanelTransparencyChoice()==fractional&&!gPanelTransparencySlider.systemMaterialOverride&&gPanelTransparencyHint.hidden,
+        @"Opaque policy removal did not restore exact normal slider semantics");
     if(@available(iOS 17.0,*)){
         gRoot.traitOverrides.accessibilityContrast=UIAccessibilityContrastHigh;
         FlushLayout();CheckSliderValue(fractional);
         NSCAssert(gSheet.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh&&!gPanelTransparencyHint.hidden,@"Increase Contrast override not active");
         M3GlassTestSetReduceTransparency(gSheet,NO);M3GlassTestSetReduceTransparency(normalGroup,NO);
         NSCAssert(fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-.68)<.005&&fabs(ColorAlpha(normalGroup.contentView.backgroundColor)-.98)<.005,@"Increase Contrast material too transparent");
+        [gPanelTransparencySlider accessibilityIncrement];
+        CGFloat contrastChoice=gPanelTransparencySlider.value;
+        NSCAssert(contrastChoice>fractional&&[ud doubleForKey:kPanelTransparencyKey]==(double)contrastChoice,
+            @"Increase Contrast prevented adjusting the saved native value");
+        CheckSliderValue(contrastChoice);
+        NSCAssert(fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-.68)<.005&&fabs(ColorAlpha(normalGroup.contentView.backgroundColor)-.98)<.005,
+            @"Adjusting saved level weakened Increase Contrast");
         gRoot.traitOverrides.accessibilityContrast=UIAccessibilityContrastNormal;
-        FlushLayout();CheckSliderValue(fractional);
+        FlushLayout();CheckSliderValue(contrastChoice);
         M3GlassTestSetReduceTransparency(gSheet,NO);M3GlassTestSetReduceTransparency(normalGroup,NO);
-        CGFloat restored=light?M3InterpolatePanelTransparency(fractional,.29,.24,.20):M3InterpolatePanelTransparency(fractional,.40,.32,.25);
-        NSCAssert(gPanelTransparencyHint.hidden&&fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-restored)<.005,@"Exact material did not restore after Increase Contrast");
+        CGFloat restored=light?M3InterpolatePanelTransparency(contrastChoice,.29,.24,.20):M3InterpolatePanelTransparency(contrastChoice,.40,.32,.25);
+        NSCAssert(gPanelTransparencyHint.hidden&&!gPanelTransparencySlider.systemMaterialOverride&&fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-restored)<.005,@"Exact material did not restore after Increase Contrast");
     }
     CGFloat requested=Arg(@"--transparency-dense")?0:Arg(@"--transparency-transparent")?1:
         (Arg(@"--transparency-fractional")||Arg(@"--transparency-restore"))?fractional:.5;
@@ -1140,7 +1163,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

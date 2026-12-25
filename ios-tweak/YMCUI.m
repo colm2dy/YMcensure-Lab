@@ -117,11 +117,13 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 // subclass only makes the Russian adjustable accessibility contract explicit
 // (including a target/action event for VoiceOver increments).
 @interface YMCPanelTransparencySlider : UISlider
+@property(nonatomic) BOOL systemMaterialOverride;
 @end
 @implementation YMCPanelTransparencySlider
 - (NSString *)accessibilityLabel { return @"Прозрачность панели"; }
 - (NSString *)accessibilityValue {
-    return [NSString stringWithFormat:@"%ld%%",(long)lround(M3ClampPanelTransparency(self.value)*100)];
+    NSString *percent=[NSString stringWithFormat:@"%ld%%",(long)lround(M3ClampPanelTransparency(self.value)*100)];
+    return self.systemMaterialOverride?[percent stringByAppendingString:@", сохранённое значение. Сейчас прозрачность задают системные настройки."]:percent;
 }
 - (UIAccessibilityTraits)accessibilityTraits {
     return [super accessibilityTraits]|UIAccessibilityTraitAdjustable;
@@ -151,7 +153,7 @@ static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub, *gSheetTitle;
 static UILabel *gAnalyticsCountLabel, *gAnalyticsScopeLabel, *gPanelTransparencyHint, *gPanelTransparencyTitle, *gPanelTransparencyValue;
 static UIStackView *gPanelTransparencyHeader;
-static UISlider *gPanelTransparencySlider;
+static YMCPanelTransparencySlider *gPanelTransparencySlider;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static UIView *gInfoFill;
@@ -309,14 +311,23 @@ static CGFloat PanelTransparencyChoice(void) {
     return migrated;
 }
 
+#ifdef YMC_GLASS_TESTING
+// Isolated fixture policy seam; never changes the phone's settings.
+static NSInteger gPanelTestReduceTransparencyPolicy=-1;
+#endif
 static BOOL PanelTransparencySystemOverride(void) {
-    return UIAccessibilityIsReduceTransparencyEnabled()||gRoot.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh;
+    BOOL reduced=UIAccessibilityIsReduceTransparencyEnabled();
+#ifdef YMC_GLASS_TESTING
+    if(gPanelTestReduceTransparencyPolicy>=0)reduced=gPanelTestReduceTransparencyPolicy!=0;
+#endif
+    return reduced||gRoot.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh;
 }
 
 static void ApplyPanelTransparency(CGFloat normalized) {
     if(!gSheet||!gPanelTransparencySlider)return;
     CGFloat choice=M3ClampPanelTransparency(normalized);
     BOOL override=PanelTransparencySystemOverride();
+    gPanelTransparencySlider.systemMaterialOverride=override;
     M3GlassSetPanelTransparency(gSheet,choice);
     for(UIView *item in gStack.arrangedSubviews)
         if([item isKindOfClass:UIVisualEffectView.class])M3GlassSetPanelTransparency((UIVisualEffectView *)item,choice);
