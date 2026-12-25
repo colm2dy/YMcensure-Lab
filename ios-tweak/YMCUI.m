@@ -161,6 +161,9 @@ static M3ImportStatusView *gLyricsImportStatus;
 static YMCImportPresentation gLyricsImport;
 static NSString *gLyricsImportMessage;
 static BOOL gSheetOpen;
+static uint64_t gSheetTransitionGeneration;
+static BOOL gSheetTransitionPending;
+static UIView *gDlg; // shared accessibility/presentation ownership
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
 static id gExtrasObserver;
 #ifdef YMC_GLASS_TESTING
@@ -460,47 +463,69 @@ static void Redraw(void) {
     UpdateExtrasUI(); ApplyPanelTransparency(PanelTransparencyChoice()); LayoutPill(); LayoutSheet();
 }
 
+// Only the actual unobscured underlying surface may receive a focus reset.
+// A custom dialog or native presented controller owns its own focus instead.
+static UIView *UnderlyingFocusTarget(void) {
+    if(!gRoot||gSheetTransitionPending||gDlg||gRoot.presentedViewController)return nil;
+    if(gSheetOpen&&!gSheet.hidden&&!gSheet.accessibilityElementsHidden)return gSheetTitle;
+    if(!gSheetOpen&&gSheet.hidden&&!gPillHost.accessibilityElementsHidden)return gPillHost;
+    return nil;
+}
+
+static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
+    // UIKit can deliver completion for an interrupted animation after another
+    // transition has already begun (even one with the same target state).
+    if(!gSheetTransitionPending||generation!=gSheetTransitionGeneration||gSheetOpen!=open)return NO;
+    gSheetTransitionPending=NO;
+    if(!finished){
+        [UIView performWithoutAnimation:^{gScrim.alpha=open?1:0;LayoutSheet();}];
+    }
+    if(!open){
+        gScrim.hidden=YES;gSheet.hidden=YES;
+        gSheet.accessibilityViewIsModal=NO;
+        gPillHost.accessibilityElementsHidden=gDlg!=nil;
+    }
+    UIView *focus=UnderlyingFocusTarget();
+    if(focus&&UIAccessibilityIsVoiceOverRunning())UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,focus);
+    return YES;
+}
+
 static void SetSheetOpen(BOOL open) {
-    if (!gSheet || open == gSheetOpen) return;
-    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
-    if (open) {
-        // Refresh hidden/coalesced extras before the opening animation, so the
-        // user never waits for a timer to see their current count/settings.
+    if(!gSheet||open==gSheetOpen)return;
+    uint64_t generation=++gSheetTransitionGeneration;
+    gSheetTransitionPending=YES;
+    BOOL reduce=UIAccessibilityIsReduceMotionEnabled();
+    if(open){
         UpdateExtrasUI();
-        gScrim.hidden = NO; gSheet.hidden = NO;
-        gPillHost.accessibilityElementsHidden = YES;
-        gSheet.accessibilityViewIsModal = YES;
-        gSheetOpen = NO; LayoutSheet();
-        gSheetOpen = YES;
-        gScrim.alpha = 0;
-        void (^show)(void) = ^{ gScrim.alpha = 1; LayoutSheet(); };
-        void (^done)(BOOL) = ^(BOOL finished) {
-            if (gSheetOpen && UIAccessibilityIsVoiceOverRunning())
-                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, gSheetTitle);
-        };
-        if (reduce) { show(); done(YES); }
-        else [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:show completion:done];
-    } else {
-        gSheetOpen = NO;
-        void (^hide)(void) = ^{ gScrim.alpha = 0; LayoutSheet(); };
-        void (^done)(BOOL) = ^(BOOL finished) {
-            if (!gSheetOpen) {
-                gScrim.hidden = YES; gSheet.hidden = YES;
-                gSheet.accessibilityViewIsModal = NO;
-                gPillHost.accessibilityElementsHidden = NO;
-                if (UIAccessibilityIsVoiceOverRunning())
-                    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, gPillHost);
-            }
-        };
-        if (reduce) { hide(); done(YES); }
-        else [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:hide completion:done];
+        // Stage an offscreen start only for a truly hidden sheet. Reversing a
+        // close in flight must continue from the current presentation, not
+        // reset its frame and scrim before BeginFromCurrentState runs.
+        if(gSheet.hidden){
+            gSheetOpen=NO;
+            LayoutSheet();
+            gScrim.alpha=0;
+        }
+        gScrim.hidden=NO;gSheet.hidden=NO;
+        gPillHost.accessibilityElementsHidden=YES;
+        gSheet.accessibilityViewIsModal=YES;
+        gSheetOpen=YES;
+        void (^show)(void)=^{gScrim.alpha=1;LayoutSheet();};
+        void (^done)(BOOL)=^(BOOL finished){FinishSheetTransition(generation,YES,finished);};
+        if(reduce){show();done(YES);}
+        else [UIView animateWithDuration:.40 delay:0 usingSpringWithDamping:.9 initialSpringVelocity:0
+            options:UIViewAnimationOptionAllowUserInteraction|UIViewAnimationOptionBeginFromCurrentState animations:show completion:done];
+    }else{
+        gSheetOpen=NO;
+        void (^hide)(void)=^{gScrim.alpha=0;LayoutSheet();};
+        void (^done)(BOOL)=^(BOOL finished){FinishSheetTransition(generation,NO,finished);};
+        if(reduce){hide();done(YES);}
+        else [UIView animateWithDuration:.24 delay:0 options:UIViewAnimationOptionCurveEaseIn|UIViewAnimationOptionAllowUserInteraction|UIViewAnimationOptionBeginFromCurrentState animations:hide completion:done];
     }
 }
 
 
 #pragma mark - диалог Material 3
 
-static UIView *gDlg;
 static UITextField *gDlgField;
 static void (^gDlgHandler)(NSInteger);
 static UIWindow *gPrevKey;
@@ -590,8 +615,9 @@ static void DismissDialog(void) {
     void (^done)(BOOL)=^(BOOL finished){
         [d removeFromSuperview];
         dispatch_async(dispatch_get_main_queue(),^{
-            if(!gDlg&&UIAccessibilityIsVoiceOverRunning())
-                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,gSheetOpen?(id)gSheetTitle:(id)gPillHost);
+            UIView *focus=UnderlyingFocusTarget();
+            if(focus&&UIAccessibilityIsVoiceOverRunning())
+                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,focus);
         });
     };
     if(UIAccessibilityIsReduceMotionEnabled()){d.alpha=0;done(YES);}
@@ -660,7 +686,7 @@ static void ShowDialog(NSString *title, NSString *body, UIView *accessory, NSArr
     gPillHost.accessibilityElementsHidden=YES;
     [gRoot.view layoutIfNeeded];
     void (^shown)(BOOL)=^(BOOL finished){
-        if(gDlg==scrim&&UIAccessibilityIsVoiceOverRunning())
+        if(gDlg==scrim&&!gRoot.presentedViewController&&UIAccessibilityIsVoiceOverRunning())
             UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,heading);
     };
     if(UIAccessibilityIsReduceMotionEnabled())shown(YES);
@@ -937,7 +963,8 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
                 [NSString stringWithFormat:@"Импорт не удался. %@ Старая база и ручные тексты не изменены.",failure];
             Redraw();
             // Do not steal focus or replace a dialog if the user moved on.
-            if(gSheetOpen&&!gDlg&&UIAccessibilityIsVoiceOverRunning())
+            UIView *focus=UnderlyingFocusTarget();
+            if(focus&&focus==gSheetTitle&&UIAccessibilityIsVoiceOverRunning())
                 UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,gLyricsImportMessage);
         });
     });
@@ -1212,6 +1239,9 @@ static BOOL UpdateExtrasUI(void) {
 }
 
 static void BuildUI(UIWindowScene *scene) {
+    // A rebuilt window cannot inherit the previous sheet animation target.
+    ++gSheetTransitionGeneration;
+    gSheetTransitionPending=NO;gSheetOpen=NO;
     gWindow = [[YMCWindow alloc] initWithWindowScene:scene];
     gWindow.windowLevel = UIWindowLevelAlert + 100;
     gWindow.backgroundColor = UIColor.clearColor;

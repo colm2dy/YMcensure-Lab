@@ -40,6 +40,7 @@ capture(){
 }
 capture capsule --capsule
 capture portrait
+capture transition --transition
 capture sheet-light --light
 capture analytics --analytics
 capture status-ready --status-ready

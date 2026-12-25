@@ -550,6 +550,79 @@ static void CheckExtrasCoalescing(void (^done)(NSString *)) {
         });
     });
 }
+static void CheckTransitionOpen(CGFloat offset) {
+    NSCAssert(gSheetOpen&&!gSheetTransitionPending&&!gSheet.hidden&&!gScrim.hidden&&gScrim.alpha>.99,@"Latest open transition did not settle visible");
+    NSCAssert(gSheet.accessibilityViewIsModal&&gPillHost.accessibilityElementsHidden&&UnderlyingFocusTarget()==gSheetTitle,
+        @"Open transition did not retain underlying focus ownership");
+    NSCAssert(fabs(CGRectGetMaxY(gSheet.frame)-CGRectGetMaxY(gRoot.view.bounds))<1,@"Open sheet settled outside viewport");
+    NSCAssert(fabs(gScroll.contentOffset.y-offset)<1,@"Sheet scroll position changed during transition");
+}
+static void CheckNativeModalFocus(void (^done)(void)) {
+    NSCAssert(UnderlyingFocusTarget()==gSheetTitle,@"Expected open sheet to own underlying focus");
+    UIViewController *modal=[UIViewController new];
+    modal.modalPresentationStyle=UIModalPresentationPageSheet;
+    modal.view.backgroundColor=M3(@"surface");
+    __block BOOL handled=NO;
+    ShowDialog(@"Проверка фокуса",@"Локальный тест нативного окна",nil,@[@"OK"],^(NSInteger index){
+        handled=index==0;
+        [gRoot presentViewController:modal animated:NO completion:nil];
+    });
+    NSCAssert(UnderlyingFocusTarget()==nil,@"Custom modal did not own focus");
+    YMCDialogContentHost *host=(YMCDialogContentHost *)gDlg.subviews.firstObject;
+    [host.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(handled&&!gDlg,@"Dialog did not deliver original handler");
+    // The actual dialog handler has synchronously presented another UIKit
+    // controller; its prior fade/focus completion must not target the sheet.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        NSCAssert(gRoot.presentedViewController==modal&&UnderlyingFocusTarget()==nil,@"Native presentation lost accessibility ownership after dialog dismissal");
+        [modal dismissViewControllerAnimated:NO completion:^{
+            NSCAssert(!gRoot.presentedViewController&&UnderlyingFocusTarget()==gSheetTitle,@"Underlying focus owner not restored after native dismissal");
+            done();
+        }];
+    });
+}
+static void CheckRapidSheetTransitions(void (^done)(NSString *)) {
+    FlushLayout();
+    CGFloat range=MAX(0,gScroll.contentSize.height-gScroll.bounds.size.height+gScroll.adjustedContentInset.bottom);
+    CGFloat offset=MIN(100,range/2);
+    NSCAssert(offset>1,@"Transition fixture did not exercise nonzero scroll");
+    [gScroll setContentOffset:CGPointMake(0,offset) animated:NO];
+    BOOL animated=!UIAccessibilityIsReduceMotionEnabled();
+    [UIView setAnimationsEnabled:YES];
+    SetSheetOpen(NO);uint64_t close1=gSheetTransitionGeneration;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        SetSheetOpen(YES);uint64_t open2=gSheetTransitionGeneration;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            SetSheetOpen(NO);uint64_t close3=gSheetTransitionGeneration;
+            // Simulate the exact stale-same-target completion race, in
+            // addition to the real interrupted UIKit animation callbacks.
+            NSCAssert(!FinishSheetTransition(close1,NO,YES),@"Older close completion applied to a newer close");
+            NSCAssert(!FinishSheetTransition(open2,YES,NO),@"Interrupted open completion applied to later transition");
+            if(animated)NSCAssert(gSheetTransitionPending&&!gSheet.hidden&&!gScrim.hidden&&gSheet.accessibilityViewIsModal&&UnderlyingFocusTarget()==nil,@"Stale completion hid a still-closing panel or restored focus early");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                SetSheetOpen(YES);
+                NSCAssert(!FinishSheetTransition(close3,NO,YES)&&gSheetOpen&&!gSheet.hidden,@"Stale close applied after reversal");
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,650*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    CheckTransitionOpen(offset);
+                    SetSheetOpen(NO);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                        NSCAssert(!gSheetOpen&&!gSheetTransitionPending&&gSheet.hidden&&gScrim.hidden&&gScrim.alpha<.01,@"Latest close did not settle hidden");
+                        NSCAssert(!gSheet.accessibilityViewIsModal&&!gPillHost.accessibilityElementsHidden&&UnderlyingFocusTarget()==gPillHost,@"Close did not restore capsule accessibility");
+                        SetSheetOpen(YES);
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,650*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                            CheckTransitionOpen(offset);
+                            [UIView setAnimationsEnabled:NO];
+                            CheckNativeModalFocus(^{
+                                [gScroll setContentOffset:CGPointZero animated:NO];
+                                done([NSString stringWithFormat:@" rapid transitions settled, scroll=%.1f, native modal focus guard; actualMotion=%@",offset,animated?@"YES":@"Reduce Motion"]);
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
 static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && gLyricsImportStatus.hidden,@"Initial import UI wrong");
     uint64_t token=YMCImportBegin(&gLyricsImport);
@@ -657,6 +730,8 @@ static void CheckImport(void) {
     FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
     if(Arg(@"--analytics")){
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
+    }else if(Arg(@"--transition")){
+        CheckRapidSheetTransitions(^(NSString *result){[self finishPanelChecks:result];});
     }else [self finishPanelChecks:@""];
 }
 - (void)finishPanelChecks:(NSString *)extrasResult {
