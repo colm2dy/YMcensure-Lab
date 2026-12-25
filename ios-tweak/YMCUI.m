@@ -276,13 +276,33 @@ static void LayoutPill(void) {
 }
 
 static void SetPillExpanded(BOOL e);
-static void SchedulePillCollapse(void) {
+static void CancelPillCollapse(void) {
     [gCollapseTimer invalidate];
-    if (UIAccessibilityIsVoiceOverRunning()) return;
-    gCollapseTimer = [NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *t) {
-        if (gSheetOpen) { SchedulePillCollapse(); return; }   // пока открыта панель, не прячем
-        if ([[NSUserDefaults standardUserDefaults] integerForKey:kDockKey] != 0 && gPillExpanded) SetPillExpanded(NO);
+    gCollapseTimer=nil;
+}
+
+static BOOL CanPillCollapse(BOOL voiceOver) {
+    return gWindow&&IsConnectedOverlayScene(gWindow.windowScene)&&gSheet&&gSheet.hidden&&
+           !gSheetOpen&&!gSheetTransitionPending&&gPillExpanded&&!gPillDragging&&
+           !voiceOver&&[[NSUserDefaults standardUserDefaults] integerForKey:kDockKey]!=0;
+}
+
+static void SchedulePillCollapseForVoiceOver(BOOL voiceOver) {
+    CancelPillCollapse();
+    // Start the full delay only when the capsule is actually eligible.
+    // While the panel is open or closing, its transition owns resumption.
+    if(!CanPillCollapse(voiceOver))return;
+    gCollapseTimer=[NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *timer) {
+        // An invalidated timer or retired window must never collapse the
+        // new owner's capsule. Check identity before touching global state.
+        if(gCollapseTimer!=timer)return;
+        CancelPillCollapse();
+        if(CanPillCollapse(UIAccessibilityIsVoiceOverRunning()))SetPillExpanded(NO);
     }];
+}
+
+static void SchedulePillCollapse(void) {
+    SchedulePillCollapseForVoiceOver(UIAccessibilityIsVoiceOverRunning());
 }
 
 static void SetPillExpanded(BOOL e) {
@@ -290,7 +310,8 @@ static void SetPillExpanded(BOOL e) {
     if (UIAccessibilityIsReduceMotionEnabled()) LayoutPill();
     else [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState animations:^{ LayoutPill(); } completion:nil];
-    if (e) SchedulePillCollapse();
+    if(e)SchedulePillCollapse();
+    else CancelPillCollapse();
 }
 
 static CGFloat PanelTransparencyChoice(void) {
@@ -539,6 +560,8 @@ static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
         gScrim.hidden=YES;gSheet.hidden=YES;
         gSheet.accessibilityViewIsModal=NO;
         gPillHost.accessibilityElementsHidden=gDlg!=nil;
+        // Only the completion for the latest close may resume the delay.
+        SchedulePillCollapse();
     }
     UIView *focus=UnderlyingFocusTarget();
     if(focus&&UIAccessibilityIsVoiceOverRunning())UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,focus);
@@ -547,6 +570,7 @@ static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
 
 static void SetSheetOpen(BOOL open) {
     if(!gSheet||open==gSheetOpen)return;
+    CancelPillCollapse();
     uint64_t generation=++gSheetTransitionGeneration;
     gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
     gSheetTransitionPending=YES;
@@ -1207,7 +1231,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     if(g.view!=gPill)return; // late gesture callbacks from a retired overlay
     if (g.state == UIGestureRecognizerStateBegan) {
         gPillDragging = YES;
-        [gCollapseTimer invalidate];
+        CancelPillCollapse();
     }
     if (g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
         gPillDragging = NO;
@@ -1232,6 +1256,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
             [ud setObject:@[@(f.origin.x / bounds.size.width), @(f.origin.y / bounds.size.height)] forKey:kPosKey];
         gPillDragging = NO;
         gPillExpanded = NO;
+        CancelPillCollapse();
         if (UIAccessibilityIsReduceMotionEnabled()) LayoutPill();
         else [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ LayoutPill(); } completion:nil];
         if (dock != 0) Haptic();
@@ -1437,7 +1462,7 @@ static void ResetOverlayForRebuild(void) {
     gPillHost.onActivate=nil;
     for(UIGestureRecognizer *gesture in [gPill.gestureRecognizers copy])[gPill removeGestureRecognizer:gesture];
     for(UIGestureRecognizer *gesture in [gScrim.gestureRecognizers copy])[gScrim removeGestureRecognizer:gesture];
-    [gCollapseTimer invalidate];gCollapseTimer=nil;
+    CancelPillCollapse();
     gPillDragging=NO;gPillExpanded=NO;
 
     // A custom dialog belongs to the outgoing window. Drop its callback
@@ -1779,8 +1804,7 @@ void YMCUIStart(BOOL safeMode) {
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage); LayoutPill(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         LayoutPill();
-        if (UIAccessibilityIsVoiceOverRunning()) [gCollapseTimer invalidate];
-        else if (gPillExpanded) SchedulePillCollapse();
+        SchedulePillCollapse();
     }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {

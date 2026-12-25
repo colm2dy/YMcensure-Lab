@@ -716,7 +716,71 @@ static void CheckNativeModalFocus(void (^done)(void)) {
         }];
     });
 }
+static void CheckPillCollapseLifecycle(void) {
+    // All operations below use the real capsule's action, transition guard
+    // and timer. Disable animations and manually fire the timer; no 4s wait.
+    NSCAssert(![UIView areAnimationsEnabled]&&!UIAccessibilityIsVoiceOverRunning(),@"Collapse fixture needs deterministic animations and actual VoiceOver off");
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSInteger savedDock=[ud integerForKey:kDockKey];
+    NSCAssert(!savedDock&&!gPillExpanded&&gSheetOpen,@"Expected initially undocked, open panel");
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    NSCAssert(!gCollapseTimer,@"Undocked capsule scheduled collapse");
+    [ud setInteger:-1 forKey:kDockKey];LayoutPill();
+    NSCAssert(gPillLabel.hidden,@"Expected docked, collapsed capsule");
+    NSCAssert([gPillHost accessibilityActivate]&&gPillExpanded&&!gSheetOpen&&!gPillLabel.hidden,@"First tap did not expand docked capsule");
+    NSTimer *expanded=gCollapseTimer;
+    NSCAssert(expanded.valid,@"Expansion did not schedule collapse");
+
+    // Exercise the same policy path as the accessibility notification
+    // without enabling VoiceOver or installing YMCUIStart.
+    SchedulePillCollapseForVoiceOver(YES);
+    NSCAssert(!gCollapseTimer&&!expanded.valid&&gPillExpanded,@"VoiceOver policy did not cancel pending collapse");
+    SchedulePillCollapse();
+    NSTimer *beforeDrag=gCollapseTimer;
+    NSCAssert(beforeDrag.valid,@"Eligible capsule did not resume after VoiceOver policy");
+    gPillDragging=YES;SchedulePillCollapse();
+    NSCAssert(!gCollapseTimer&&!beforeDrag.valid,@"Collapse scheduled while dragging");
+    gPillDragging=NO;LayoutPill();SchedulePillCollapse();
+    NSTimer *beforeOpen=gCollapseTimer;
+    NSCAssert(beforeOpen.valid,@"Cancelled drag did not permit new collapse timer");
+
+    NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Second tap did not open settings");
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!beforeOpen.valid&&!gCollapseTimer,@"Opening settings did not cancel capsule collapse");
+    for(int i=0;i<8;i++)SchedulePillCollapse();
+    [beforeOpen fire];
+    NSCAssert(!gCollapseTimer&&gPillExpanded,@"Open sheet rescheduled collapse or stale timer hid capsule");
+
+    SetSheetOpen(NO);uint64_t retiredClose=gSheetTransitionGeneration;
+    SettleUnanimatedFixtureSheet();
+    NSTimer *retiredTimer=gCollapseTimer;
+    NSCAssert(retiredTimer.valid&&gPillExpanded&&gSheet.hidden,@"Current completed close did not resume collapse");
+    SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+    NSCAssert(!retiredTimer.valid&&!gCollapseTimer,@"Reopening did not cancel resumed timer");
+    NSCAssert(!FinishSheetTransition(retiredClose,NO,YES)&&!gCollapseTimer&&gSheetOpen,@"Late close completion armed timer during reopen");
+
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    NSTimer *currentTimer=gCollapseTimer;
+    NSCAssert(currentTimer.valid&&currentTimer!=retiredTimer,@"Latest close did not arm a distinct timer");
+    NSCAssert(!FinishSheetTransition(retiredClose,NO,YES)&&gCollapseTimer==currentTimer,@"Retired completion restarted current timer");
+    [retiredTimer fire];
+    NSCAssert(gCollapseTimer==currentTimer&&currentTimer.valid&&gPillExpanded,@"Retired timer modified current expansion");
+    [currentTimer fire];
+    NSCAssert(!gCollapseTimer&&!currentTimer.valid&&!gPillExpanded&&gPillLabel.hidden,@"Live timer did not collapse exactly once");
+    CheckCapsule();
+
+    [ud setInteger:savedDock forKey:kDockKey];LayoutPill();
+    NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Undocked capsule did not reopen panel");
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!gCollapseTimer,@"Restored undocked panel armed timer");
+}
+
 static void CheckRapidSheetTransitions(void (^done)(NSString *)) {
+    CheckPillCollapseLifecycle();
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSInteger savedDock=[ud integerForKey:kDockKey];
+    [ud setInteger:-1 forKey:kDockKey];SetPillExpanded(YES);
+    NSCAssert(gPillExpanded&&!gCollapseTimer,@"Open sheet armed collapse timer");
     FlushLayout();
     CGFloat range=MAX(0,gScroll.contentSize.height-gScroll.bounds.size.height+gScroll.adjustedContentInset.bottom);
     CGFloat offset=MIN(100,range/2);
@@ -733,23 +797,28 @@ static void CheckRapidSheetTransitions(void (^done)(NSString *)) {
             // addition to the real interrupted UIKit animation callbacks.
             NSCAssert(!FinishSheetTransition(close1,NO,YES),@"Older close completion applied to a newer close");
             NSCAssert(!FinishSheetTransition(open2,YES,NO),@"Interrupted open completion applied to later transition");
-            if(animated)NSCAssert(gSheetTransitionPending&&!gSheet.hidden&&!gScrim.hidden&&gSheet.accessibilityViewIsModal&&UnderlyingFocusTarget()==nil,@"Stale completion hid a still-closing panel or restored focus early");
+            if(animated)NSCAssert(gSheetTransitionPending&&!gSheet.hidden&&!gScrim.hidden&&gSheet.accessibilityViewIsModal&&UnderlyingFocusTarget()==nil&&!gCollapseTimer,@"Stale completion hid a still-closing panel, armed a timer or restored focus early");
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                 SetSheetOpen(YES);
-                NSCAssert(!FinishSheetTransition(close3,NO,YES)&&gSheetOpen&&!gSheet.hidden,@"Stale close applied after reversal");
+                NSCAssert(!FinishSheetTransition(close3,NO,YES)&&gSheetOpen&&!gSheet.hidden&&!gCollapseTimer,@"Stale close applied after reversal");
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,650*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                     CheckTransitionOpen(offset);
                     SetSheetOpen(NO);
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                         NSCAssert(!gSheetOpen&&!gSheetTransitionPending&&gSheet.hidden&&gScrim.hidden&&gScrim.alpha<.01,@"Latest close did not settle hidden");
                         NSCAssert(!gSheet.accessibilityViewIsModal&&!gPillHost.accessibilityElementsHidden&&UnderlyingFocusTarget()==gPillHost,@"Close did not restore capsule accessibility");
+                        NSTimer *completedCloseTimer=gCollapseTimer;
+                        NSCAssert(completedCloseTimer.valid&&gPillExpanded,@"Actual animated close did not arm one timer");
                         SetSheetOpen(YES);
+                        NSCAssert(!completedCloseTimer.valid&&!gCollapseTimer,@"Actual animated reopen retained timer");
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,650*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                             CheckTransitionOpen(offset);
                             [UIView setAnimationsEnabled:NO];
+                            [ud setInteger:savedDock forKey:kDockKey];SetPillExpanded(NO);
+                            NSCAssert(!gCollapseTimer,@"Restoring undocked capsule retained collapse timer");
                             CheckNativeModalFocus(^{
                                 [gScroll setContentOffset:CGPointZero animated:NO];
-                                done([NSString stringWithFormat:@" rapid transitions settled, scroll=%.1f, native modal focus guard; actualMotion=%@",offset,animated?@"YES":@"Reduce Motion"]);
+                                done([NSString stringWithFormat:@" capsule one-shot timer suspension/resume/manual expiration, rapid transitions settled, scroll=%.1f, native modal focus guard; actualMotion=%@",offset,animated?@"YES":@"Reduce Motion"]);
                             });
                         });
                     });
@@ -824,6 +893,33 @@ static void CheckPickerCancellationRace(void (^done)(void)) {
         gLyricsImport=saved;gLyricsImportMessage=savedMessage;FlushLayout();done();
     });
 }
+static void CheckLiveCollapseTimerRebuild(CGFloat selection,NSUInteger chips) {
+    // The other modal/drag detachments exercise ineligible collapse. Also
+    // detach a closed overlay that really owns a valid pending timer.
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSInteger savedDock=[ud integerForKey:kDockKey];
+    NSCAssert(!savedDock&&!gPillExpanded&&gSheetOpen,@"Expected open, undocked panel before timer-only rebuild");
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    [ud setInteger:-1 forKey:kDockKey];LayoutPill();
+    NSCAssert([gPillHost accessibilityActivate]&&gPillExpanded,@"Could not expand before live timer rebuild");
+    NSTimer *retiredTimer=gCollapseTimer;
+    NSCAssert(retiredTimer.valid,@"Pre-rebuild eligible capsule lacks live timer");
+    YMCWindow *previous=gWindow;
+    UIWindowScene *scene=previous.windowScene;
+    previous.windowScene=nil;
+    EnsureWindow();PrepareRebuiltFixture();
+    CheckFreshOverlay(previous,scene,selection,chips);
+    NSCAssert(!retiredTimer.valid,@"Rebuild retained timer for old window");
+    NSCAssert([gPillHost accessibilityActivate]&&gPillExpanded,@"Could not expand rebuilt capsule");
+    NSTimer *newTimer=gCollapseTimer;
+    [retiredTimer fire];
+    NSCAssert(newTimer.valid&&gCollapseTimer==newTimer&&gPillExpanded,@"Old timer affected newly rebuilt capsule");
+    [ud setInteger:savedDock forKey:kDockKey];SetPillExpanded(NO);
+    NSCAssert(!newTimer.valid&&!gCollapseTimer,@"Restoring defaults retained rebuilt capsule timer");
+    NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Undocked rebuilt capsule failed to reopen");
+    SettleUnanimatedFixtureSheet();
+}
+
 static void CheckOverlayRebuild(void (^done)(NSString *)) {
     MoveTransparency(.37125);
     CGFloat selection=PanelTransparencyChoice();
@@ -854,6 +950,7 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
     uint64_t oldDialogGeneration=gSheetTransitionGeneration,oldDialogSerial=gDialogPresentationSerial;
     NSCAssert(oldDialog&&gDlgField==field,@"Expected inert custom dialog before detachment");
     gPillDragging=YES;gPillExpanded=YES;SchedulePillCollapse();
+    NSCAssert(!gCollapseTimer,@"Open sheet or dragging capsule armed a collapse timer");
 
     // Apple documents setting this property to nil to detach a window.
     // The host scene itself remains active and untouched.
@@ -941,7 +1038,8 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
                     NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Second rebuilt overlay could not open");
                     FlushLayout();
                     CheckPickerCancellationRace(^{
-                        done([NSString stringWithFormat:@" detached/rebuilt overlay twice, chips and fractional slider preserved, Reading retained, orphan Choosing retry enabled, pending cancel and key restoration verified, native ownership after fixture release=%@",survivingPresentation?@"retained by UIKit":@"released by UIKit"]);
+                        CheckLiveCollapseTimerRebuild(selection,chips);
+                        done([NSString stringWithFormat:@" detached/rebuilt overlay with dialog, picker, and live capsule timer; chips and fractional slider preserved, Reading retained, orphan Choosing retry enabled, pending cancel and key restoration verified, native ownership after fixture release=%@",survivingPresentation?@"retained by UIKit":@"released by UIKit"]);
                     });
                 };
                 if(survivingPresentation)[survivingModal dismissViewControllerAnimated:NO completion:finish];
