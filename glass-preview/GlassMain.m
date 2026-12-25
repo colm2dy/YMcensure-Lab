@@ -116,6 +116,14 @@ static NSUInteger AddedGlassCount(UIView *v){
         initialBg.visualEffect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
         initial.background=initialBg;reuse.configuration=initial;
         reuse.frame=CGRectMake(210,110,52,52);[scope addSubview:reuse];
+        UIButton *live=[self button:@"shuffle" identifier:ids[1] width:52 height:52 yellow:NO];
+        UIButtonConfiguration *liveInitial=[live.configuration copy];UIBackgroundConfiguration *liveBg=[liveInitial.background copy];
+        liveBg.visualEffect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];liveInitial.background=liveBg;live.configuration=liveInitial;
+        live.frame=CGRectMake(0,180,52,52);[scope addSubview:live];
+        UIButton *geometry=[self button:@"text.quote" identifier:ids[2] width:52 height:52 yellow:NO];
+        UIButtonConfiguration *geometryInitial=[geometry.configuration copy];UIBackgroundConfiguration *geometryBg=[geometryInitial.background copy];
+        geometryBg.visualEffect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];geometryInitial.background=geometryBg;geometry.configuration=geometryInitial;
+        geometry.frame=CGRectMake(60,180,52,52);[scope addSubview:geometry];
         [scope layoutIfNeeded];[self.view layoutIfNeeded];
         YMCNativeGlassStyleTree(self.view);
         NSCAssert(AddedGlassCount(outside)==0,@"Player-setting identifier modified outside known scope");
@@ -130,7 +138,16 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSCAssert(AddedGlassCount(shape)==0,@"Unknown fixed shape guessed");
         NSCAssert(AddedGlassCount(custom)==0&&custom.configuration.background.image!=nil,@"Custom native backplate changed");
         NSCAssert(AddedGlassCount(inner)==0&&[outer.effect isKindOfClass:UIGlassEffect.class],@"Nested second lens added");
-        NSCAssert(AddedGlassCount(reuse)==1,@"Restore regression control not styled");
+        NSCAssert(AddedGlassCount(reuse)==1&&AddedGlassCount(live)==1&&AddedGlassCount(geometry)==1,@"Restore/shape regression controls not styled");
+        // Host replaces only its image/shape; colors/effect still look like
+        // our applied clear state. Retire the overlay without restoring old blur.
+        UIButtonConfiguration *liveReplacement=[live.configuration copy];UIBackgroundConfiguration *liveNew=[liveReplacement.background copy];
+        liveNew.image=[UIImage systemImageNamed:@"square.fill"];liveReplacement.background=liveNew;live.configuration=liveReplacement;
+        UIButtonConfiguration *shapeReplacement=[geometry.configuration copy];UIBackgroundConfiguration *shapeNew=[shapeReplacement.background copy];
+        shapeReplacement.cornerStyle=UIButtonConfigurationCornerStyleFixed;shapeNew.cornerRadius=8;shapeReplacement.background=shapeNew;geometry.configuration=shapeReplacement;
+        YMCNativeGlassStyleTree(scope);
+        NSCAssert(AddedGlassCount(live)==0&&live.configuration.background.image!=nil&&live.configuration.background.visualEffect==nil,@"Live custom backplate retained stale overlay/blur");
+        NSCAssert(AddedGlassCount(geometry)==0&&geometry.configuration.cornerStyle==UIButtonConfigurationCornerStyleFixed&&fabs(geometry.configuration.background.cornerRadius-8)<.01&&geometry.configuration.background.visualEffect==nil,@"Live shape change retained stale overlay/blur");
         // Replace the host's configuration while the mod's nil effect is
         // active. Disabling glass must not resurrect the previous blur.
         UIButtonConfiguration *replacement=[reuse.configuration copy];UIBackgroundConfiguration *replacementBg=[replacement.background copy];

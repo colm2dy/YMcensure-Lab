@@ -23,6 +23,9 @@ static BOOL Installed;
 @property(nonatomic,strong) UIColor *appliedBaseColor;
 @property(nonatomic,strong) UIColor *appliedConfigBackground;
 @property(nonatomic) CGFloat configuredRadius;
+@property(nonatomic) CGFloat configuredBackgroundRadius;
+@property(nonatomic) CGFloat configuredLayerRadius;
+@property(nonatomic) UIButtonConfigurationCornerStyle configuredCornerStyle;
 @property(nonatomic) BOOL configuredCapsule;
 @property(nonatomic,strong) UIColor *oldBackground;
 @property(nonatomic) BOOL clearedBackground;
@@ -211,11 +214,18 @@ static BOOL EffectMatches(UIVisualEffect *a,UIVisualEffect *b){
     }
     return NO;
 }
+static BOOL ConfigGeometryOwned(UIButton *button,YMCGlassState *state) {
+    UIButtonConfiguration *config=button.configuration;
+    return config&&!config.background.image&&!config.background.customView&&
+        config.cornerStyle==state.configuredCornerStyle&&
+        fabs(config.background.cornerRadius-state.configuredBackgroundRadius)<.01&&
+        fabs(button.layer.cornerRadius-state.configuredLayerRadius)<.01;
+}
 static void Restore(UIView *v){
     YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
     if(s.configuredButton&&[v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
-        if(b.configuration&&EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)&&
+        if(ConfigGeometryOwned(b,s)&&EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)&&
            ColorMatches(b.configuration.background.backgroundColor,s.appliedConfigBackground)&&
            ColorMatches(b.configuration.baseBackgroundColor,s.appliedBaseColor)){
             // Preserve any native state/title/icon changes made while glass was enabled.
@@ -259,7 +269,12 @@ static void YMCStyleNativeControl(UIView *v){
             if(state.added){
                 if(ExistingGlass(v,state.added,0)){Restore(v);return;}
                 if(state.configuredButton){
-                    UIButtonConfiguration *current=((UIButton *)v).configuration;
+                    UIButton *button=(UIButton *)v;
+                    UIButtonConfiguration *current=button.configuration;
+                    // Host replaced its backplate or geometry independently
+                    // of our cleared colors. Retire only the overlay; don't
+                    // restore stale material fields or guess the new shape.
+                    if(!ConfigGeometryOwned(button,state)){Restore(v);return;}
                     if(!current||!EffectMatches(current.background.visualEffect,state.appliedEffect)||
                         !ColorMatches(current.background.backgroundColor,state.appliedConfigBackground)||
                         !ColorMatches(current.baseBackgroundColor,state.appliedBaseColor)){
@@ -293,6 +308,9 @@ static void YMCStyleNativeControl(UIView *v){
                 UIColor *base=configuration.baseBackgroundColor?:background.backgroundColor?:b.backgroundColor;
                 UIGlassEffect *glass=NewGlass(base);
                 state.configuredCapsule=configuration.cornerStyle==UIButtonConfigurationCornerStyleCapsule;
+                state.configuredCornerStyle=configuration.cornerStyle;
+                state.configuredBackgroundRadius=configuration.background.cornerRadius;
+                state.configuredLayerRadius=v.layer.cornerRadius;
                 // UIButtonConfiguration does not clip visual effects to its cornerStyle.
                 // Keep the native button's shape and put one clipped, non-interactive
                 // material behind its normal content instead.
