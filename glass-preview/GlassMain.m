@@ -1,7 +1,23 @@
 #import <UIKit/UIKit.h>
 #import "../ios-tweak/YMCNativeGlass.h"
 #import "../ios-tweak/YMCTheme.h"
+#include <math.h>
 
+static double Component(double x){return x<=0.04045?x/12.92:pow((x+.055)/1.055,2.4);}
+static double Luminance(UIColor *c){
+    CGFloat r,g,b,a;NSCAssert([c getRed:&r green:&g blue:&b alpha:&a],@"expected RGB color");
+    return .2126*Component(r)+.7152*Component(g)+.0722*Component(b);
+}
+static double Contrast(UIColor *a, UIColor *b,UITraitCollection *t){
+    double x=Luminance([a resolvedColorWithTraitCollection:t]),y=Luminance([b resolvedColorWithTraitCollection:t]);
+    return (MAX(x,y)+.05)/(MIN(x,y)+.05);
+}
+static NSUInteger AddedGlassCount(UIView *v){
+    NSUInteger n=0;
+    if(@available(iOS 26.0,*))for(UIView *child in v.subviews)
+        if([child isKindOfClass:UIVisualEffectView.class]&&[((UIVisualEffectView *)child).effect isKindOfClass:UIGlassEffect.class])n++;
+    return n;
+}
 @interface GlassFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *targets;
 @property(nonatomic,strong) UIButton *unknown;
@@ -74,6 +90,25 @@
     [sw sendActionsForControlEvents:UIControlEventTouchUpInside];
     [sw sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(!sw.on && self.switchChanges==4,@"rapid touch actions lost state");
+    for(NSNumber *style in @[@(UIUserInterfaceStyleLight),@(UIUserInterfaceStyleDark)]){
+        UITraitCollection *t=[UITraitCollection traitCollectionWithUserInterfaceStyle:style.integerValue];
+        for(NSArray *pair in @[@[@"good",@"onGood"],@[@"goodContainer",@"onGoodContainer"],@[@"warnContainer",@"onWarnContainer"],@[@"errorContainer",@"onErrorContainer"],@[@"surfaceContainerHigh",@"onSurface"],@[@"primary",@"onPrimary"]])
+            NSCAssert(Contrast(M3(pair[0]),M3(pair[1]),t)>=4.5,@"text contrast below 4.5:1");
+    }
+    UIVisualEffectView *capsule=M3GlassCapsule(),*panel=M3GlassPanel(22);
+    capsule.frame=CGRectMake(10,10,160,44); panel.frame=CGRectMake(10,70,200,90);
+    [self.view addSubview:capsule]; [self.view addSubview:panel];
+    M3GlassTint(panel,M3(@"goodContainer"),.55);
+    for(UIVisualEffectView *view in @[capsule,panel]){
+        M3GlassTestSetReduceTransparency(view,YES);[view layoutIfNeeded];
+        CGFloat r,g,b,a;
+        NSCAssert(view.effect==nil && [view.contentView.backgroundColor getRed:&r green:&g blue:&b alpha:&a] && a>.99,@"opaque material required");
+        NSCAssert(view.clipsToBounds && view.layer.borderWidth>0,@"matte shape or edge missing");
+        M3GlassTestSetReduceTransparency(view,NO);
+        NSCAssert(view.effect!=nil && [view.contentView.backgroundColor isEqual:UIColor.clearColor],@"normal material not restored");
+        [view removeFromSuperview];
+    }
+    YMCNativeGlassTestSetReduceTransparency(NO);
     NSArray *args=NSProcessInfo.processInfo.arguments;BOOL after=[args containsObject:@"--after"];
     NSMutableArray *frames=[NSMutableArray array],*configs=[NSMutableArray array],*actions=[NSMutableArray array];
     for(UIButton *b in self.targets){[frames addObject:[NSValue valueWithCGRect:b.frame]];[configs addObject:b.configuration];[actions addObject:b.allTargets];}
@@ -105,10 +140,16 @@
         UIButton *b=self.targets[i];UIButtonConfiguration *old=configs[i];NSCAssert([b.configuration.baseBackgroundColor isEqual:old.baseBackgroundColor],@"original fill not restored");
         if(@available(iOS 26.0,*))for(UIView *v in b.subviews)NSCAssert(![v isKindOfClass:UIVisualEffectView.class]||![((UIVisualEffectView *)v).effect isKindOfClass:UIGlassEffect.class],@"glass not removed when disabled");
     }
+    YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);
+    YMCNativeGlassTestSetReduceTransparency(YES);
+    NSCAssert(YMCNativeGlassEnabled(),@"system policy must not rewrite preference");
+    for(UIButton *b in self.targets)NSCAssert(AddedGlassCount(b)==0,@"reduced transparency left a native overlay");
+    YMCNativeGlassTestSetReduceTransparency(NO);
+    if(@available(iOS 26.0,*))for(UIButton *b in self.targets)NSCAssert(AddedGlassCount(b)==1,@"native glass not restored after accessibility change");
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>

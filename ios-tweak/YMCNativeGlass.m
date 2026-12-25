@@ -6,6 +6,7 @@
 static NSString *const kGlassEnabled=@"ymc_native_glass_enabled";
 static const char kStyleState,kScanState;
 static NSHashTable<UIView *> *Styled;
+static NSHashTable<UIView *> *KnownRoots;
 static NSMutableSet<NSString *> *Logged;
 static void (^Log)(NSString *);
 static BOOL Installed;
@@ -36,6 +37,21 @@ static BOOL Installed;
 BOOL YMCNativeGlassEnabled(void) {
     id val=[NSUserDefaults.standardUserDefaults objectForKey:kGlassEnabled];
     return val?[val boolValue]:YES;
+}
+#ifdef YMC_GLASS_TESTING
+static NSInteger TestTransparency=-1;
+#endif
+static BOOL NativeGlassAllowed(void) {
+    BOOL reduced=UIAccessibilityIsReduceTransparencyEnabled();
+#ifdef YMC_GLASS_TESTING
+    if(TestTransparency>=0)reduced=TestTransparency!=0;
+#endif
+    return YMCNativeGlassEnabled() && !reduced;
+}
+static void RememberRoot(UIView *root) {
+    if(!root)return;
+    if(!KnownRoots)KnownRoots=[NSHashTable weakObjectsHashTable];
+    [KnownRoots addObject:root];
 }
 static NSSet<NSString *> *IDs(void){
     static NSSet *ids;static dispatch_once_t once;
@@ -180,7 +196,7 @@ static UIVisualEffectView *MaterialFor(UIView *v,UIGlassEffect *glass,CGFloat ra
 }
 static void YMCStyleNativeControl(UIView *v){
     if(@available(iOS 26.0,*)){
-        if(!YMCNativeGlassEnabled()){Restore(v);return;}
+        if(!NativeGlassAllowed()){Restore(v);return;}
         NSString *identifier=Target(v);
         if(!identifier||!Fits(v,identifier)){Restore(v);return;}
         YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
@@ -263,17 +279,34 @@ static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget) {
 }
 void YMCNativeGlassStyleTree(UIView *root){
     if(!NSThread.isMainThread)return;
+    RememberRoot(root);
+    if(!NativeGlassAllowed())return;
     NSUInteger budget=900;Scan(root,0,&budget);
 }
-void YMCSetNativeGlassEnabled(BOOL enabled){
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kGlassEnabled];
-    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{YMCSetNativeGlassEnabled(enabled);});return;}
-    if(!enabled){for(UIView *v in Styled.allObjects)Restore(v);return;}
-    // New views are styled by scoped layout hooks; rescan active known roots.
+static void RefreshNativeGlass(void){
+    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{RefreshNativeGlass();});return;}
+    if(!NativeGlassAllowed()){
+        for(UIView *v in Styled.allObjects)Restore(v);
+        return;
+    }
     for(UIView *v in Styled.allObjects)YMCStyleNativeControl(v);
+    for(UIView *root in KnownRoots.allObjects)if(root.window)YMCNativeGlassStyleTree(root);
 }
+void YMCSetNativeGlassEnabled(BOOL enabled){
+    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{YMCSetNativeGlassEnabled(enabled);});return;}
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kGlassEnabled];
+    RefreshNativeGlass();
+}
+#ifdef YMC_GLASS_TESTING
+void YMCNativeGlassTestSetReduceTransparency(BOOL reduced){
+    TestTransparency=reduced?1:0;
+    RefreshNativeGlass();
+}
+#endif
 static void Schedule(UIView *root) {
-    if(!root.window||!YMCNativeGlassEnabled())return;
+    if(!root.window)return;
+    RememberRoot(root);
+    if(!NativeGlassAllowed())return;
     YMCGlassScan *s=objc_getAssociatedObject(root,&kScanState);
     if(!s){s=[YMCGlassScan new];objc_setAssociatedObject(root,&kScanState,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
     if(s.pending)return;s.pending=YES;__weak UIView *weakRoot=root;
@@ -309,6 +342,7 @@ static void HookView(NSString *name){
 }
 void YMCNativeGlassInstall(void (^logger)(NSString *)){
     if(Installed)return;Installed=YES;Log=[logger copy];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){ RefreshNativeGlass(); }];
     if(@available(iOS 26.0,*)){
         HookController(@"MusicPlayerLandingMaple.PlayerViewController");
         HookController(@"MusicWaveScreenMaple.WaveScreenViewController");

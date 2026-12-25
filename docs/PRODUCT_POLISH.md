@@ -9,6 +9,11 @@
 - Switches preserve the same settings/actions, with 44-point touch target, tap on the label, accessible name/value and one interruptible animation; respect Reduce Motion.
 - Sheet close control is 44 points with a spoken label; section headings and escape gesture are accessible. In landscape, content respects safe-area insets; wide screens use a readable column, status chips stack if needed, scroll indicator is visible.
 - Simulator regression fixture asserts native button actions and geometry plus actual M3Switch initial state, hit target, accessibility activation, label activation, disabled behavior and rapid alternating taps.
+- Xcode compile, simulator regression checks and candidate IPA packaging passed (run 51796999324, commit 162dbf8); device validation still pending.
+## Iteration 3 — accessibility materials and color
+- Mod glass surfaces observe Reduce Transparency and use opaque semantic colors without a blur, gradient shine or animation. Restore the original material when toggled off.
+- Host-button glass automatically restores the underlying native state when Reduce Transparency is active. The user's own glass preference is unchanged; known weakly tracked roots are rescanned when re-enabled.
+- Adaptive light/dark borders and high-contrast fallback; fixed the light-theme green badge text contrast. Status tint changes avoid duplicate animations and respect Reduce Motion.
+- Simulator checks cover contrast ratios, opaque and glass restoration and unchanged native preference.
 ## Next
-- Check CI and package only after success; test actual iPhone overlay, if possible.
-- Dynamic Type, contrast, light/dark palette and Reduce Transparency; verify status card and controls visually.
+- Check CI; Dynamic Type, wrapping, error/progress states, production panel visual preview, and real-device validation.

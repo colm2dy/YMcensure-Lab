@@ -30,3 +30,7 @@ typedef NS_ENUM(NSInteger, M3ButtonStyle) { M3ButtonFilled, M3ButtonTonal, M3But
 @interface M3Button : UIButton
 + (instancetype)button:(NSString *)title style:(M3ButtonStyle)style symbol:(NSString *)symbol;
 @end
+
+#ifdef YMC_GLASS_TESTING
+void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced);
+#endif

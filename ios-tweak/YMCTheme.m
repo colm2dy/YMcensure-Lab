@@ -15,7 +15,7 @@ UIColor *M3(NSString *role) {
             @"onSurface": H(0xE9E2D4), @"onSurfaceVariant": H(0xCDC6B4), @"outline": H(0x969080), @"outlineVariant": H(0x4B4739),
             @"primary": H(0xE9C349), @"onPrimary": H(0x3C2F00), @"primaryContainer": H(0x574500), @"onPrimaryContainer": H(0xFFE088),
             @"secondaryContainer": H(0x4D4632), @"onSecondaryContainer": H(0xEBE1BF),
-            @"good": H(0xA6D28E), @"goodContainer": H(0x23441A), @"onGoodContainer": H(0xC2EFA8),
+            @"good": H(0xA6D28E), @"onGood": H(0x0A3910), @"goodContainer": H(0x23441A), @"onGoodContainer": H(0xC2EFA8),
             @"warn": H(0xFFB77A), @"warnContainer": H(0x5C3A00), @"onWarnContainer": H(0xFFDDB5),
             @"error": H(0xFFB4AB), @"errorContainer": H(0x93000A), @"onErrorContainer": H(0xFFDAD6),
         };
@@ -25,7 +25,7 @@ UIColor *M3(NSString *role) {
             @"onSurface": H(0x1E1B13), @"onSurfaceVariant": H(0x4B4739), @"outline": H(0x7C7767), @"outlineVariant": H(0xCDC6B4),
             @"primary": H(0x6D5E00), @"onPrimary": H(0xFFFFFF), @"primaryContainer": H(0xF9E076), @"onPrimaryContainer": H(0x211B00),
             @"secondaryContainer": H(0xEFE2BB), @"onSecondaryContainer": H(0x211B00),
-            @"good": H(0x3A6A27), @"goodContainer": H(0xC2EFA8), @"onGoodContainer": H(0x042100),
+            @"good": H(0x3A6A27), @"onGood": H(0xFFFFFF), @"goodContainer": H(0xC2EFA8), @"onGoodContainer": H(0x042100),
             @"warn": H(0x8B4F00), @"warnContainer": H(0xFFDDB5), @"onWarnContainer": H(0x2D1600),
             @"error": H(0xBA1A1A), @"errorContainer": H(0xFFDAD6), @"onErrorContainer": H(0x410002),
         };
@@ -79,18 +79,69 @@ static void Haptic(void) {
 @interface M3GlassHost : UIVisualEffectView
 @property (nonatomic, strong) UIView *tintView;
 @property (nonatomic, strong) CAGradientLayer *sheen;
-@property (nonatomic) BOOL capsule;   // радиус = половине высоты, всегда, на любой размер — настоящая капсула, а не скруглённый прямоугольник
+@property (nonatomic, strong) UIVisualEffect *normalEffect;
+@property (nonatomic, strong) UIColor *semanticTint;
+@property (nonatomic) CGFloat semanticAlpha;
+@property (nonatomic) BOOL capsule;
+@property (nonatomic) BOOL nativeGlass;
+@property (nonatomic) BOOL transparencyReduced;
+- (void)applyTransparencyReduced:(BOOL)reduced;
+- (void)applyTint;
 @end
+
 @implementation M3GlassHost
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)transparencyChanged:(NSNotification *)event {
+    if (NSThread.isMainThread) [self applyTransparencyReduced:UIAccessibilityIsReduceTransparencyEnabled()];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self applyTransparencyReduced:UIAccessibilityIsReduceTransparencyEnabled()]; });
+}
+- (void)applyBorder {
+    BOOL light = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+    BOOL highContrast = self.traitCollection.accessibilityContrast == UIAccessibilityContrastHigh;
+    UIColor *edge = (self.transparencyReduced || highContrast)
+        ? [M3(@"outline") resolvedColorWithTraitCollection:self.traitCollection]
+        : [UIColor colorWithWhite:light ? 0.18 : 1 alpha:light ? 0.22 : 0.35];
+    self.layer.borderColor = edge.CGColor;
+    self.layer.borderWidth = self.nativeGlass && !self.transparencyReduced ? 0 : (highContrast ? 1.5 : 1);
+}
+- (void)applyTint {
+    // When transparency is reduced, the full semantic surface is opaque.
+    // Keeping it in contentView avoids alpha on UIVisualEffectView itself.
+    self.contentView.backgroundColor = self.transparencyReduced
+        ? (self.semanticTint && self.semanticAlpha > 0 ? self.semanticTint : M3(@"surfaceContainerHigh"))
+        : UIColor.clearColor;
+    self.tintView.hidden = self.transparencyReduced;
+    self.tintView.backgroundColor = self.semanticTint ?: UIColor.clearColor;
+    self.tintView.alpha = self.semanticAlpha;
+}
+- (void)applyTransparencyReduced:(BOOL)reduced {
+    self.transparencyReduced = reduced;
+    UIVisualEffect *target = reduced ? nil : self.normalEffect;
+    if (self.effect != target) self.effect = target;
+    self.sheen.hidden = reduced || self.nativeGlass;
+    [self applyBorder];
+    [self applyTint];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if(previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle ||
+       previousTraitCollection.accessibilityContrast != self.traitCollection.accessibilityContrast)
+        [self applyBorder];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    self.tintView.frame = self.bounds;
-    self.sheen.frame = self.bounds;
+    self.tintView.frame = self.contentView.bounds;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.sheen.frame = self.contentView.bounds;
     if (self.capsule) {
         CGFloat r = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0;
         self.layer.cornerRadius = r;
         self.sheen.cornerRadius = r;
     }
+    [CATransaction commit];
 }
 @end
 
@@ -99,8 +150,6 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     BOOL nativeGlass = NO;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
     if (@available(iOS 26.0, *)) {
-        // Один настоящий интерактивный эффект на парящей капсуле. Вложенные
-        // карточки оставляем матовыми, чтобы не наслаивать несколько линз.
         if (capsule) {
             UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
             liquid.interactive = YES;
@@ -110,16 +159,15 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     }
 #endif
     M3GlassHost *glass = [[M3GlassHost alloc] initWithEffect:effect];
+    glass.normalEffect = effect;
     glass.capsule = capsule;
+    glass.nativeGlass = nativeGlass;
     glass.layer.cornerRadius = r;
     glass.layer.cornerCurve = capsule ? kCACornerCurveCircular : kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
-    glass.layer.borderWidth = nativeGlass ? 0 : 1;
-    glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.4].CGColor;
 
-    // блик: высветление сверху, как на выпуклой линзе стекла — заметно даже в покое, не только при касании
     CAGradientLayer *sheen = [CAGradientLayer layer];
-    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:nativeGlass ? 0 : 0.16].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
+    sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.14].CGColor, (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
     sheen.locations = @[@0, @0.6];
     sheen.startPoint = CGPointMake(0.5, 0); sheen.endPoint = CGPointMake(0.5, 1);
     sheen.cornerRadius = r;
@@ -131,17 +179,29 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     tint.userInteractionEnabled = NO;
     [glass.contentView addSubview:tint];
     glass.tintView = tint;
+    [[NSNotificationCenter defaultCenter] addObserver:glass selector:@selector(transparencyChanged:) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
+    [glass applyTransparencyReduced:UIAccessibilityIsReduceTransparencyEnabled()];
     return glass;
 }
 
 UIVisualEffectView *M3GlassPanel(CGFloat r) { return GlassBase(r, NO); }
-UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999, YES); }   // парящая плашка
+UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999, YES); }
 
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     if (![glass isKindOfClass:[M3GlassHost class]]) return;
     M3GlassHost *h = (M3GlassHost *)glass;
-    [UIView animateWithDuration:0.3 animations:^{ h.tintView.backgroundColor = color; h.tintView.alpha = alpha; }];
+    alpha = MIN(1, MAX(0, alpha));
+    if ([h.semanticTint isEqual:color] && h.semanticAlpha == alpha) return;
+    h.semanticTint = color;
+    h.semanticAlpha = alpha;
+    if (h.transparencyReduced || UIAccessibilityIsReduceMotionEnabled()) [h applyTint];
+    else [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ [h applyTint]; } completion:nil];
 }
+#ifdef YMC_GLASS_TESTING
+void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
+    if ([glass isKindOfClass:M3GlassHost.class]) [(M3GlassHost *)glass applyTransparencyReduced:reduced];
+}
+#endif
 
 #pragma mark - чип
 
@@ -181,7 +241,7 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
         case M3ChipFilter: border = M3(@"outline"); break;
         case M3ChipFilterSelected: bg = M3(@"secondaryContainer"); fg = M3(@"onSecondaryContainer"); break;
         case M3ChipGood: bg = M3(@"goodContainer"); fg = M3(@"onGoodContainer"); break;
-        case M3ChipBadge: bg = M3(@"good"); fg = H(0x0A3910); break;
+        case M3ChipBadge: bg = M3(@"good"); fg = M3(@"onGood"); break;
         case M3ChipNeutral: bg = M3(@"surfaceContainerHighest"); fg = M3(@"onSurfaceVariant"); break;
         case M3ChipError: bg = M3(@"errorContainer"); fg = M3(@"onErrorContainer"); break;
     }

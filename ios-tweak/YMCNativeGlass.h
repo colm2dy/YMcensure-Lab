@@ -5,3 +5,7 @@ BOOL YMCNativeGlassEnabled(void);
 void YMCSetNativeGlassEnabled(BOOL enabled);
 // Same implementation used by isolated simulator fixtures.
 void YMCNativeGlassStyleTree(UIView *root);
+
+#ifdef YMC_GLASS_TESTING
+void YMCNativeGlassTestSetReduceTransparency(BOOL reduced);
+#endif
