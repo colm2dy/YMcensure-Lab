@@ -30,7 +30,18 @@ assert.equal(snapshot.phase,'stale'); assert.equal(snapshot.lastConfirmed.count,
 snapshot=reduce(s,{...base,listCount:13},at+500);
 assert.equal(snapshot.phase,'stale'); assert.equal(snapshot.reportedCount,13); assert.equal(snapshot.lastConfirmed.count,12);
 snapshot=reduce(s,{...base,listCount:12,reachable:false},at+500);
-assert.equal(snapshot.phase,'unreachable');
+assert.equal(snapshot.phase,'unreachable'); assert.equal(snapshot.fresh,false); assert.equal(snapshot.lastConfirmed.count,12);
+snapshot=reduce(snapshot,{...base,listCount:12},at+600);
+assert.equal(snapshot.phase,'stale'); assert.equal(snapshot.fresh,false);
+snapshot=reduce(snapshot,{...base,listCount:12,listReloading:true},at+700);
+snapshot=reduce(snapshot,{...base,listCount:12},at+800);
+assert.equal(snapshot.phase,'ready'); assert.equal(snapshot.fresh,true); assert.equal(snapshot.completion,'confirmed');
+snapshot=reduce(s,{...base,listCount:12,listReloading:true},at+500);
+snapshot=reduce(snapshot,{...base,listCount:13,reachable:false},at+600);
+assert.equal(snapshot.phase,'unreachable'); assert.equal(snapshot.completion,'failed');
+assert.equal(snapshot.lastConfirmed.count,12); assert.equal(snapshot.fresh,false);
+snapshot=reduce(snapshot,{...base,listCount:12},at+700);
+assert.equal(snapshot.phase,'stale'); assert.equal(snapshot.fresh,false);
 snapshot=reduce(s,{...base,listCount:12,listReloading:true},at+500);
 snapshot=reduce(snapshot,{...base,listCount:0,listReloadError:'timeout'},at+30500);
 assert.equal(snapshot.phase,'failed'); assert.equal(snapshot.completion,'failed'); assert.equal(snapshot.lastConfirmed.count,12);
@@ -45,4 +56,4 @@ assert.equal(reduce(snapshot,{...base,listCount:0},at+700).phase,'stale'); // ca
 assert.equal(reduce(null,{...base,listCount:-1},at).reportedCount,null);
 assert.equal(reduce(null,{...base,listCount:3,listReloadError:'timeout'},at).phase,'failed');
 assert.equal(reduce(s,{...base,listCount:12},at+500).completion,null); // ordinary renders never invent refresh toast
-console.log('PASS: UI-only waiting, unverified count, manual empty/ready, failed timeout, retained status, disconnect/staleness, unknown individual ID');
+console.log('PASS: UI-only waiting, unverified count, manual empty/ready, failed timeout, retained status, unreachable/recovery, disconnect/staleness, unknown individual ID');

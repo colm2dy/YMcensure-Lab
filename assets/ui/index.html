@@ -360,7 +360,7 @@ button:disabled{cursor:default;opacity:.5}
       </div>
 
       <div class="notice err" id="err" hidden><span id="err-text"></span><button data-act="dismissError">✕</button></div>
-      <div class="notice" id="list-status" role="status" aria-live="polite" hidden><span id="list-status-text"></span></div>
+      <div class="notice" id="list-status" role="status" aria-live="polite" title="Окно видит изменение состояния обновления и число записей; отдельного идентификатора операции нет." hidden><span id="list-status-text"></span></div>
 
       <div class="np">
         <div class="label">сейчас играет<span class="eq" id="eq"><i></i><i></i><i></i></span></div>
@@ -562,18 +562,21 @@ const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 
 // View-only diagnostics. The client reports a count, not playback success or
 // per-track membership. Only an observed manual refresh completion confirms
 // a result: initial/automatic attempts lack an explicit result in the UI state.
+// There is no reload sequence ID in the view snapshot: this identifies an
+// observed busy-to-idle transition, not a specific request or a track.
 // No persistence, timers, tracks, requests, or changes to native playback.
 function reduceDesktopListStatus(previous, snapshot, now) {
   const p = previous || {};
   const connected = snapshot.patch === 'ok' && snapshot.connected === true;
   const reportedCount = Number.isSafeInteger(snapshot.listCount) && snapshot.listCount >= 0 ? snapshot.listCount : null;
   const reloading = connected && snapshot.listReloading === true;
+  const reachable = snapshot.reachable === true;
   const failed = typeof snapshot.listReloadError === 'string' && snapshot.listReloadError.length > 0;
   let lastConfirmed = p.lastConfirmed || null;
-  let uncertain = !!p.uncertain || !connected;
+  let uncertain = !!p.uncertain || !connected || !reachable;
   let completion = null;
   if (p.reloading && !reloading) {
-    if (connected && !failed && reportedCount !== null) {
+    if (connected && reachable && !failed && reportedCount !== null) {
       lastConfirmed = { count: reportedCount, observedAt: now };
       uncertain = false;
       completion = 'confirmed';
@@ -589,7 +592,7 @@ function reduceDesktopListStatus(previous, snapshot, now) {
   if (!connected) phase = 'disconnected';
   else if (reloading) phase = 'refreshing';
   else if (failed) phase = 'failed';
-  else if (snapshot.reachable === false) phase = 'unreachable';
+  else if (!reachable) phase = 'unreachable';
   else if (!lastConfirmed) phase = reportedCount === null || reportedCount === 0 ? 'waiting' : 'unverified';
   else if (!fresh) phase = 'stale';
   else phase = lastConfirmed.count === 0 ? 'empty' : 'ready';
