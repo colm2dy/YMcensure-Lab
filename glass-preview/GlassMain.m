@@ -18,6 +18,21 @@ static NSUInteger AddedGlassCount(UIView *v){
         if([child isKindOfClass:UIVisualEffectView.class]&&[((UIVisualEffectView *)child).effect isKindOfClass:UIGlassEffect.class])n++;
     return n;
 }
+// Synthetic bounded-array instrumentation: never builds a large AX tree.
+@interface GlassAXCountingElement : UIAccessibilityElement
+@property(nonatomic) NSUInteger reads;
+@end
+@implementation GlassAXCountingElement
+- (NSString *)accessibilityIdentifier { self.reads++;return @"NEVER_RECORD_UNKNOWN_AX_ID"; }
+@end
+@interface GlassAXCountingArray : NSArray
+@property(nonatomic,strong) id repeatedObject;
+@property(nonatomic) NSUInteger countReads,objectReads;
+@end
+@implementation GlassAXCountingArray
+- (NSUInteger)count { self.countReads++;return 10000; }
+- (id)objectAtIndex:(NSUInteger)index { self.objectReads++;return self.repeatedObject; }
+@end
 @interface GlassFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *targets;
 @property(nonatomic,strong) UIButton *unknown;
@@ -161,7 +176,17 @@ static NSUInteger AddedGlassCount(UIView *v){
 }
 - (void)checkBoundedPlayerDiagnostics {
     if(@available(iOS 26.0,*)){
-        NSCAssert(YMCNativeGlassDiagnosticsBegin()&&YMCNativeGlassDiagnosticsRunning(),@"Opt-in diagnostic did not begin");
+        NSCAssert(!YMCNativeGlassDiagnosticsAvailable(),@"Ordinary fixture plist unexpectedly opts in");
+        NSCAssert(YMCNativeGlassDiagnosticsBegin()&&YMCNativeGlassDiagnosticsRunning(),@"Test-only diagnostic did not begin");
+        GlassAXCountingElement *leaf=[[GlassAXCountingElement alloc]initWithAccessibilityContainer:self.view];
+        GlassAXCountingArray *wide=[GlassAXCountingArray new];wide.repeatedObject=leaf;
+        NSCAssert(YMCNativeGlassTestCountExplicitAX(wide)==100&&wide.countReads==1&&wide.objectReads==99&&leaf.reads==99,
+            @"Explicit AX traversal exceeded budget or getter bound");
+        wide.countReads=wide.objectReads=leaf.reads=0;
+        id deep=wide;
+        for(NSUInteger i=0;i<14;i++)deep=@[deep];
+        NSCAssert(YMCNativeGlassTestCountExplicitAX(deep)==15&&wide.countReads==0&&wide.objectReads==0&&leaf.reads==0,
+            @"Depth-bound array children were enumerated");
         UIView *scope=[[UIView alloc]initWithFrame:CGRectMake(0,0,280,100)];[self.view addSubview:scope];
         YMCNativeGlassTestMarkPlayerScope(scope);
         UIStackView *row=[[UIStackView alloc]initWithFrame:CGRectMake(0,0,260,60)];
@@ -330,7 +355,7 @@ static NSUInteger AddedGlassCount(UIView *v){
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics with no insertion or unknown labels; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, no insertion or unknown labels; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>

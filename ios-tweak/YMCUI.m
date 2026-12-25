@@ -766,7 +766,7 @@ static void Haptic(void) {
 }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
 - (void)nativeGlassDiagnostics {
-    if(![[NSBundle.mainBundle objectForInfoDictionaryKey:@"YMCGlassDiagnostics"] boolValue])return;
+    if(!YMCNativeGlassDiagnosticsAvailable())return;
     NSString *report=YMCNativeGlassDiagnosticsReport();
     if(report.length){
         ShowDialog(@"Диагностика плеера",report,nil,@[@"Закрыть",@"Копировать",@"Повторить"],^(NSInteger i){
@@ -1558,7 +1558,7 @@ static void BuildUI(UIWindowScene *scene) {
         [playerRows insertObject:glassRow atIndex:0]; [switchRows addObject:glassRow];
         // Visible only in a specifically opted-in diagnostic IPA, not the
         // ordinary public/personal build.
-        if([[NSBundle.mainBundle objectForInfoDictionaryKey:@"YMCGlassDiagnostics"] boolValue]){
+        if(YMCNativeGlassDiagnosticsAvailable()){
             M3Button *diagnostic=[M3Button button:@"Диагностика плеера" style:M3ButtonOutlined symbol:@"checkmark.seal"];
             [diagnostic addTarget:act action:@selector(nativeGlassDiagnostics) forControlEvents:UIControlEventTouchUpInside];
             [playerRows insertObject:diagnostic atIndex:1];

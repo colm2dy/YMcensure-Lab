@@ -6,6 +6,7 @@ void YMCSetNativeGlassEnabled(BOOL enabled);
 // Same implementation used by isolated simulator fixtures.
 void YMCNativeGlassStyleTree(UIView *root);
 // Explicit bounded opt-in, local-memory aggregate diagnostic only.
+BOOL YMCNativeGlassDiagnosticsAvailable(void);
 BOOL YMCNativeGlassDiagnosticsBegin(void);
 BOOL YMCNativeGlassDiagnosticsRunning(void);
 NSString *YMCNativeGlassDiagnosticsReport(void);
@@ -14,4 +15,5 @@ NSString *YMCNativeGlassDiagnosticsReport(void);
 void YMCNativeGlassTestSetReduceTransparency(BOOL reduced);
 void YMCNativeGlassTestMarkPlayerScope(UIView *root);
 void YMCNativeGlassTestFinishDiagnostics(void);
+NSUInteger YMCNativeGlassTestCountExplicitAX(id root);
 #endif

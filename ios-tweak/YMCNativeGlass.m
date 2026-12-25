@@ -142,9 +142,19 @@ static void NoteInstalled(NSString *name){
     if(!InstalledScopes)InstalledScopes=[NSMutableSet new];
     [InstalledScopes addObject:name]; // name supplied only by literal existing hook list
 }
+BOOL YMCNativeGlassDiagnosticsAvailable(void){
+    if(@available(iOS 26.0,*)){
+        id flag=[NSBundle.mainBundle objectForInfoDictionaryKey:@"YMCGlassDiagnostics"];
+        return flag==(__bridge id)kCFBooleanTrue;
+    }
+    return NO;
+}
 BOOL YMCNativeGlassDiagnosticsBegin(void){
     if(!NSThread.isMainThread)return NO;
     if(@available(iOS 26.0,*)){}else{return NO;}
+#ifndef YMC_GLASS_TESTING
+    if(!YMCNativeGlassDiagnosticsAvailable())return NO;
+#endif
     DiagStarted=YES;DiagDeadline=CACurrentMediaTime()+15;
     DiagTargets=[NSMutableDictionary new];DiagScopes=[NSMutableDictionary new];
     DiagRows=[NSMutableDictionary new];DiagAXOnly=[NSMutableDictionary new];
@@ -176,9 +186,12 @@ static NSString *PlayerRowKind(NSDictionary<NSString *,NSArray<UIView *> *> *fou
 // additional layout. Nested arrays cap at 100 entries and depth 14.
 static void CountExplicitAX(id node,NSUInteger depth,NSUInteger *budget,NSSet<NSString *> *matchedViews){
     if(!node||!*budget||depth>14)return;
-    --*budget;
+    --*budget; // count every visited array/leaf, including the root.
     if([node isKindOfClass:NSArray.class]){
-        for(id item in (NSArray *)node){if(!*budget)break;CountExplicitAX(item,depth+1,budget,matchedViews);}
+        if(depth>=14)return; // never enumerate inaccessible children.
+        NSArray *items=(NSArray *)node;
+        NSUInteger count=items.count;
+        for(NSUInteger i=0;i<count&&*budget;i++)CountExplicitAX(items[i],depth+1,budget,matchedViews);
     }else if(![node isKindOfClass:UIView.class]&&[node respondsToSelector:@selector(accessibilityIdentifier)]){
         NSString *identifier=[(id<UIAccessibilityIdentification>)node accessibilityIdentifier];
         if([PlayerSettingIDs() containsObject:identifier?:@""]&&![matchedViews containsObject:identifier])Bump(DiagAXOnly,identifier);
@@ -520,6 +533,11 @@ void YMCNativeGlassTestSetReduceTransparency(BOOL reduced){
 }
 void YMCNativeGlassTestMarkPlayerScope(UIView *root){RememberPlayerRoot(root);}
 void YMCNativeGlassTestFinishDiagnostics(void){DiagDeadline=0;}
+NSUInteger YMCNativeGlassTestCountExplicitAX(id root){
+    // Independent test-only traversal with no real accessibility tree.
+    NSUInteger budget=100;CountExplicitAX(root,0,&budget,[NSSet set]);
+    return 100-budget;
+}
 #endif
 static void Schedule(UIView *root) {
     if(!root.window)return;
