@@ -33,7 +33,17 @@ NSDictionary *YMCDiagnostics(void) { FORBID(); return nil; }
 NSString *YMCAnyReplacementURL(void) { FORBID(); return nil; }
 NSInteger YMCHeadStatus(NSString *url) { FORBID(); return 0; }
 NSString *YMCCensorReportText(void) { FORBID(); return nil; }
-NSString *YMCSeenIdForNowPlaying(void) { FORBID(); return nil; }
+static BOOL FixtureOwnSubsEnabled;
+static NSMutableDictionary *FixtureOwnSubs;
+static NSUInteger FixtureOwnSubsReads,FixtureOwnSubsWrites,FixtureOwnSubsClears;
+// Reserved .invalid names are inert text; no service, storage or audio.
+static NSString *const FixtureOwnSubA=@"https://example.invalid/test-a";
+static NSString *const FixtureOwnSubB=@"https://example.invalid/test-b";
+static NSString *const FixtureOwnSubC=@"https://example.invalid/test-c";
+NSString *YMCSeenIdForNowPlaying(void) {
+    if(FixtureOwnSubsEnabled)return @"42:7";
+    FORBID();return nil;
+}
 NSString *YMCReplacementURL(NSString *tid) { FORBID(); return nil; }
 NSString *YMCLyricsSource(void) { FORBID(); return nil; }
 BOOL YMCSetLyricsSource(NSString *s) { FORBID(); return NO; }
@@ -56,9 +66,29 @@ NSString *YMCListURL(void) { FORBID(); return nil; }
 void YMCSetListURL(NSString *s) { FORBID(); }
 NSString *YMCExtraListURL(void) { FORBID(); return nil; }
 void YMCSetExtraListURL(NSString *s) { FORBID(); }
-BOOL YMCUserSubSet(NSString *tid,NSString *url) { FORBID(); return NO; }
-void YMCUserSubsClear(void) { FORBID(); }
-NSInteger YMCUserSubsCount(void) { FORBID(); return 0; }
+NSString *YMCUserSubURL(NSString *tid) {
+    if(!FixtureOwnSubsEnabled){FORBID();return nil;}
+    NSCAssert([tid isEqual:@"42"],@"Own-reference lookup did not use the canonical fixture ID");
+    FixtureOwnSubsReads++;
+    return FixtureOwnSubs[tid];
+}
+BOOL YMCUserSubSet(NSString *tid,NSString *url) {
+    if(!FixtureOwnSubsEnabled){FORBID();return NO;}
+    NSCAssert([tid isEqual:@"42"]&&([url isEqual:FixtureOwnSubA]||[url isEqual:FixtureOwnSubB]),
+              @"Unexpected synthetic own-reference write");
+    FixtureOwnSubsWrites++;
+    FixtureOwnSubs[tid]=[url copy];
+    return YES;
+}
+void YMCUserSubsClear(void) {
+    if(!FixtureOwnSubsEnabled){FORBID();return;}
+    FixtureOwnSubsClears++;
+    [FixtureOwnSubs removeAllObjects];
+}
+NSInteger YMCUserSubsCount(void) {
+    if(!FixtureOwnSubsEnabled){FORBID();return 0;}
+    return (NSInteger)FixtureOwnSubs.count;
+}
 
 static BOOL Arg(NSString *s) { return [NSProcessInfo.processInfo.arguments containsObject:s]; }
 static void FlushLayout(void) {
@@ -591,6 +621,150 @@ static void CheckManualLyricsConfirmations(void) {
     ManualLyricsFixtureCloseMessage(@"Готово");
     FixtureManualLyricsEnabled=NO;FixtureManualLyricsID=nil;FixtureManualLyricsPayload=nil;
     NSLog(@"PASS: manual-text paste/save confirmation, immutable capture, invalid/empty/size refusal, explicit deletion and stale action");
+}
+
+static YMCDialogContentHost *OwnSubFixtureOpen(NSString *track,NSString *reference) {
+    [[YMCActions shared] userSubs:nil];
+    YMCDialogContentHost *host=ManualLyricsFixtureDialog(@"Свои подмены");
+    NSCAssert(host.actions.count==3&&[host.actions[0].currentTitle isEqual:@"Закрыть"]&&
+              [host.actions[1].currentTitle isEqual:@"Очистить"]&&[host.actions[2].currentTitle isEqual:@"Добавить"],
+              @"Own-reference form actions changed");
+    NSCAssert(host.stack.arrangedSubviews.count==4&&[host.stack.arrangedSubviews[2] isKindOfClass:UIStackView.class],
+              @"Own-reference form missing");
+    UIStackView *fields=(UIStackView *)host.stack.arrangedSubviews[2];
+    NSCAssert(fields.arrangedSubviews.count==2,@"Expected ID and reference fields");
+    UITextField *idField=FindField(fields.arrangedSubviews[0]),*refField=FindField(fields.arrangedSubviews[1]);
+    NSCAssert(idField&&refField&&[idField.text isEqual:@"42:7"],@"Missing synthetic prefilled composite ID");
+    idField.text=track;
+    refField.text=reference;
+    return host;
+}
+static void CheckOwnSubConfirmations(void) {
+    // Real settings form and dialog action path. Only an in-memory local-map
+    // stub is enabled; references are reserved-domain inert strings.
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!gDlg&&gSheetOpen&&!FixtureOwnSubsEnabled,@"Expected fresh own-reference fixture");
+    FixtureOwnSubsEnabled=YES;FixtureOwnSubs=[NSMutableDictionary new];
+    FixtureOwnSubsReads=0;FixtureOwnSubsWrites=0;FixtureOwnSubsClears=0;
+    NSCAssert([OwnSubEffectiveID(@" 0042:7 ") isEqual:@"0042"]&&
+              [OwnSubEffectiveID(@" ４２:7 ") isEqual:@"４２"]&&
+              !OwnSubEffectiveID(@"42 :7")&&!OwnSubEffectiveID(@" :7")&&
+              !OwnSubEffectiveID(@"4/2"),@"Own-reference normalization diverged from local setter");
+
+    YMCDialogContentHost *form=OwnSubFixtureOpen(@" 42:7 ",FixtureOwnSubA);
+    void (^cancelledForm)(NSInteger)=[gDlgHandler copy];
+    [form.actions[0] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    cancelledForm(2);
+    NSCAssert(!gDlg&&FixtureOwnSubsReads==0&&FixtureOwnSubsWrites==0,@"Cancelled form read or wrote a reference");
+
+    form=OwnSubFixtureOpen(@" 42:7 ",FixtureOwnSubA);
+    void (^addedForm)(NSInteger)=[gDlgHandler copy];
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureOwnSubsReads==1&&FixtureOwnSubsWrites==1&&
+              [FixtureOwnSubs[@"42"] isEqual:FixtureOwnSubA]&&!FixtureOwnSubs[@"42:7"],
+              @"First add was not one canonical write");
+    ManualLyricsFixtureCloseMessage(@"Добавлено");
+    addedForm(2);
+    NSCAssert(!gDlg&&FixtureOwnSubsWrites==1,@"Retired first add replayed");
+
+    form=OwnSubFixtureOpen(@"42:8",FixtureOwnSubB);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    YMCDialogContentHost *pending=ManualLyricsFixtureDialog(@"Заменить свою подмену?");
+    NSString *body=ManualLyricsFixtureBody(pending);
+    NSCAssert(FixtureOwnSubsWrites==1&&[body containsString:@"ID трека: 42"]&&
+              [body containsString:@"прежнюю локальную ссылку"]&&
+              ![body containsString:FixtureOwnSubA]&&![body containsString:FixtureOwnSubB]&&
+              [pending.actions.lastObject.currentTitle isEqual:@"Заменить"],
+              @"Existing reference did not require a private, explicit confirmation");
+    void (^cancelledOverwrite)(NSInteger)=[gDlgHandler copy];
+    M3Button *cancelledButton=pending.actions.lastObject;
+    [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    cancelledOverwrite(1);
+    NSCAssert(!gDlg&&FixtureOwnSubsWrites==1&&[FixtureOwnSubs[@"42"] isEqual:FixtureOwnSubA],
+              @"Cancelled overwrite changed saved reference");
+
+    form=OwnSubFixtureOpen(@"42",[NSString stringWithFormat:@" %@ ",FixtureOwnSubA]);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureCloseMessage(@"Уже сохранено");
+    NSCAssert(FixtureOwnSubsWrites==1,@"Same normalized reference was rewritten");
+    NSUInteger reads=FixtureOwnSubsReads;
+    form=OwnSubFixtureOpen(@"4/2",FixtureOwnSubB);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureCloseMessage(@"Неверный ID");
+    form=OwnSubFixtureOpen(@"42",@"DEMO_NOT_A_REFERENCE");
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureCloseMessage(@"Неверная ссылка");
+    NSCAssert(FixtureOwnSubsReads==reads&&FixtureOwnSubsWrites==1,@"Invalid input accessed or modified saved references");
+
+    FixtureOwnSubs[@"77"]=FixtureOwnSubC;
+    form=OwnSubFixtureOpen(@"42:9",FixtureOwnSubB);
+    UITextField *originalReference=FindField(((UIStackView *)form.stack.arrangedSubviews[2]).arrangedSubviews[1]);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    pending=ManualLyricsFixtureDialog(@"Заменить свою подмену?");
+    [cancelledButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(gDlg.subviews.firstObject==pending&&FixtureOwnSubsWrites==1,@"Retired button reached new confirmation");
+    originalReference.text=FixtureOwnSubC; // the captured input must not change
+    void (^completedOverwrite)(NSInteger)=[gDlgHandler copy];
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureOwnSubsWrites==2&&[FixtureOwnSubs[@"42"] isEqual:FixtureOwnSubB]&&
+              [FixtureOwnSubs[@"77"] isEqual:FixtureOwnSubC]&&!gDialogActionDispatching,
+              @"Overwrite did not save captured reference exactly once or changed another record");
+    ManualLyricsFixtureCloseMessage(@"Заменено");
+    completedOverwrite(1);
+    NSCAssert(!gDlg&&FixtureOwnSubsWrites==2,@"Completed overwrite replayed");
+
+    form=OwnSubFixtureOpen(@"42",FixtureOwnSubA);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    pending=ManualLyricsFixtureDialog(@"Заменить свою подмену?");
+    FixtureOwnSubs[@"42"]=FixtureOwnSubC; // simulate a different local value
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureCloseMessage(@"Подмена изменилась");
+    NSCAssert(FixtureOwnSubsWrites==2&&[FixtureOwnSubs[@"42"] isEqual:FixtureOwnSubC],
+              @"Stale confirmation overwrote a newer record");
+
+    form=OwnSubFixtureOpen(@"42",FixtureOwnSubA);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureDialog(@"Заменить свою подмену?");
+    void (^escapedOverwrite)(NSInteger)=[gDlgHandler copy];
+    NSCAssert([gRoot accessibilityPerformEscape]&&!gDlg,@"Escape did not dismiss overwrite");
+    escapedOverwrite(1);
+    NSCAssert(!gDlg&&FixtureOwnSubsWrites==2,@"Escaped overwrite replayed");
+
+    form=OwnSubFixtureOpen(@"42",FixtureOwnSubA);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    pending=ManualLyricsFixtureDialog(@"Заменить свою подмену?");
+    [FixtureOwnSubs removeObjectForKey:@"42"]; // local deletion during confirmation
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureCloseMessage(@"Подмена изменилась");
+    NSCAssert(FixtureOwnSubsWrites==2&&!FixtureOwnSubs[@"42"]&&FixtureOwnSubs[@"77"],
+              @"Stale confirmation resurrected a deleted record");
+
+    FixtureOwnSubs[@"42"]=@7; // invalid old preference type: refuse instead of losing it
+    form=OwnSubFixtureOpen(@"42",FixtureOwnSubA);
+    [form.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    ManualLyricsFixtureCloseMessage(@"Подмена недоступна");
+    NSCAssert(FixtureOwnSubsWrites==2&&[FixtureOwnSubs[@"42"] isEqual:@7],
+              @"Unknown local reference type was overwritten");
+
+    FixtureOwnSubs[@"42"]=FixtureOwnSubC;
+    FixtureOwnSubs[@"77"]=FixtureOwnSubB;
+    form=OwnSubFixtureOpen(@"42",@"");
+    [form.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    pending=ManualLyricsFixtureDialog(@"Очистить свои подмены?");
+    void (^cancelledClear)(NSInteger)=[gDlgHandler copy];
+    [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    cancelledClear(1);
+    NSCAssert(!gDlg&&FixtureOwnSubsClears==0&&FixtureOwnSubs.count==2,@"Cancelled clear erased records");
+    form=OwnSubFixtureOpen(@"42",@"");
+    [form.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    pending=ManualLyricsFixtureDialog(@"Очистить свои подмены?");
+    void (^completedClear)(NSInteger)=[gDlgHandler copy];
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    completedClear(1);
+    NSCAssert(!gDlg&&FixtureOwnSubsClears==1&&FixtureOwnSubs.count==0&&FixtureOwnSubsWrites==2&&
+              !gDialogActionDispatching,@"Explicit clear did not retain existing single-action scope");
+    FixtureOwnSubsEnabled=NO;FixtureOwnSubs=nil;
+    NSLog(@"PASS: own-reference first add, canonical duplicate, cancel/no-op, invalid input, immutable confirmed replacement, stale/retired refusal and clear");
 }
 
 static void CheckSyntheticDialogs(BOOL keepOpen) {
@@ -1433,7 +1607,7 @@ static void CheckImport(void) {
     FlushLayout();
     NSCAssert(!gLyricsImportStatus.hidden && [gLyricsImportStatus.messageLabel.text isEqualToString:gLyricsImportMessage],@"Import feedback lost on reopening");
     CheckDialogFocusWhileScrolled();
-    if(Arg(@"--transition"))CheckManualLyricsConfirmations();
+    if(Arg(@"--transition")){CheckManualLyricsConfirmations();CheckOwnSubConfirmations();}
     CheckSyntheticDialogs(Arg(@"--dialog"));
     if(Arg(@"--keyboard")){
         UITextField *input=Field(@"Локальная проверка",@"Поле ввода",@"Пример",UIKeyboardTypeDefault);

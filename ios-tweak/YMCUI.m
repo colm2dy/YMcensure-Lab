@@ -920,6 +920,96 @@ static void ConfirmOwnLyricsDelete(NSString *rawID) {
     ConfirmOwnLyricsMutation(track,nil);
 }
 
+// Own-reference fields use the same local-only canonical ID and validation
+// rules as YMCUserSubSet. Do not query the host or resolve the address here.
+static NSString *OwnSubEffectiveID(NSString *raw) {
+    if(![raw isKindOfClass:NSString.class])return nil;
+    NSString *clean=[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSRange colon=[clean rangeOfString:@":"];
+    if(colon.location!=NSNotFound)clean=[clean substringToIndex:colon.location];
+    if(!clean.length||[clean rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location!=NSNotFound)return nil;
+    return [clean copy];
+}
+static NSString *OwnSubValidReference(NSString *raw) {
+    if(![raw isKindOfClass:NSString.class])return nil;
+    NSString *clean=[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return ([clean hasPrefix:@"https://"]&&[NSURL URLWithString:clean]!=nil)?[clean copy]:nil;
+}
+static BOOL OwnSubActionCurrent(YMCWindow *window,uint64_t generation,uint64_t serial) {
+    // Reuse the dialogButton's synchronous action token. A retained closure
+    // or a cancelled, dismissed, replaced, or reopened dialog is not a choice.
+    return gDialogActionDispatching&&gDialogActionSerial==serial&&
+        window&&window==gWindow&&IsConnectedOverlayScene(window.windowScene)&&
+        generation==gSheetTransitionGeneration&&serial==gDialogPresentationSerial&&
+        gSheetOpen&&!gSheetTransitionPending&&!gDlg&&!gRoot.presentedViewController;
+}
+static void FinishOwnSubSave(NSString *track,NSString *reference,BOOL replacing) {
+    if(YMCUserSubSet(track,reference)){
+        Redraw();
+        NSString *body=[NSString stringWithFormat:@"ID трека: %@. Локальная подмена сохранена. Другие записи не изменены. Воспроизведение не проверялось.",track];
+        ShowDialog(replacing?@"Заменено":@"Добавлено",body,nil,@[@"OK"],nil);
+    }else{
+        ShowDialog(@"Не получилось",@"Не удалось сохранить свою подмену. Проверьте ID и HTTPS-адрес.",nil,@[@"OK"],nil);
+    }
+}
+static void BeginOwnSubSave(NSString *rawID,NSString *rawReference) {
+    NSString *track=OwnSubEffectiveID(rawID);
+    if(!track){
+        ShowDialog(@"Неверный ID",@"Введите числовой ID трека. Свои подмены не изменены.",nil,@[@"OK"],nil);
+        return;
+    }
+    NSString *reference=OwnSubValidReference(rawReference);
+    if(!reference){
+        ShowDialog(@"Неверная ссылка",@"Проверьте HTTPS-адрес. Свои подмены не изменены.",nil,@[@"OK"],nil);
+        return;
+    }
+    // This accessor reads the local ymc_user_subs preferences only. Keep
+    // reference strings in an immutable snapshot, not dialog or log text.
+    id saved=YMCUserSubURL(track);
+    if(saved&&![saved isKindOfClass:NSString.class]){
+        ShowDialog(@"Подмена недоступна",@"Сохранённая локальная запись имеет неизвестный формат. Ничего не изменено.",nil,@[@"OK"],nil);
+        return;
+    }
+    NSString *prior=[saved copy];
+    if(!prior){FinishOwnSubSave(track,reference,NO);return;}
+    if([prior isEqualToString:reference]){
+        ShowDialog(@"Уже сохранено",@"Для этого ID уже сохранена та же ссылка. Ничего не изменено.",nil,@[@"OK"],nil);
+        return;
+    }
+    NSString *body=[NSString stringWithFormat:@"ID трека: %@. Для этого ID уже сохранена ручная подмена. Подтверждение заменит прежнюю локальную ссылку новой; другие записи не изменятся.",track];
+    __weak YMCWindow *window=gWindow;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    __block BOOL consumed=NO;
+    ShowDialog(@"Заменить свою подмену?",body,nil,@[@"Отмена",@"Заменить"],^(NSInteger choice){
+        if(consumed)return;
+        consumed=YES;
+        if(choice!=1||!OwnSubActionCurrent(window,generation,serial))return;
+        // Refuse to overwrite a locally changed/deleted mapping while the
+        // confirmation was open; no external lookup and no playback check.
+        id current=YMCUserSubURL(track);
+        if(![current isKindOfClass:NSString.class]||![prior isEqualToString:current]){
+            ShowDialog(@"Подмена изменилась",@"Локальная запись изменилась, пока был открыт диалог. Ничего не заменено. Откройте «Свои подмены» и повторите.",nil,@[@"OK"],nil);
+            return;
+        }
+        FinishOwnSubSave(track,reference,YES);
+    });
+    serial=gDialogPresentationSerial;
+}
+static void ConfirmOwnSubsClear(void) {
+    __weak YMCWindow *window=gWindow;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    __block BOOL consumed=NO;
+    ShowDialog(@"Очистить свои подмены?",@"Все добавленные вручную подмены будут удалены. Основной список не изменится.",nil,@[@"Отмена",@"Очистить"],^(NSInteger choice){
+        if(consumed)return;
+        consumed=YES;
+        if(choice!=1||!OwnSubActionCurrent(window,generation,serial))return;
+        YMCUserSubsClear();Redraw();
+    });
+    serial=gDialogPresentationSerial;
+}
+
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
 - (void)togglePanel { SetSheetOpen(!gSheetOpen); }
@@ -1316,23 +1406,20 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     NSString *tid = YMCSeenIdForNowPlaying();
     UITextField *idf = Field(tid ?: @"", @"ID трека", @"Число из ссылки на трек", UIKeyboardTypeNumberPad);
     UITextField *urlf = Field(@"", @"Ссылка на оригинал", @"https://…/файл.mp3", UIKeyboardTypeURL);
-    NSString *body = [NSString stringWithFormat:@"Своих подмен: %ld. Для играющего трека ID подставлен сам. Нужна прямая https-ссылка на файл с оригиналом (mp3, m4a или flac).%@",
+    NSString *body = [NSString stringWithFormat:@"Своих подмен: %ld. Для играющего трека ID подставлен сам. Используйте свой файл, который вы вправе использовать (прямая HTTPS-ссылка на mp3, m4a или flac). Если ID уже сохранён, потребуется подтверждение замены.%@",
                       (long)YMCUserSubsCount(), tid ? @"" : @" Включите трек, чтобы ID подставился."];
-    ShowDialog(@"Свои подмены", body, FieldStack(@[idf, urlf]), @[@"Закрыть", @"Очистить", @"Добавить"], ^(NSInteger i) {
-        if (i == 1) {
-            ShowDialog(@"Очистить свои подмены?", @"Все добавленные вручную подмены будут удалены. Основной список не изменится.", nil, @[@"Отмена", @"Очистить"], ^(NSInteger j) {
-                if (j == 1) { YMCUserSubsClear(); Redraw(); }
-            });
-            return;
-        }
-        if (i != 2) return;
-        if (YMCUserSubSet(idf.text, urlf.text)) {
-            Redraw();
-            ShowDialog(@"Добавлено", @"Подмена сохранена. Если трек уже играл, приложение могло запомнить старую ссылку: перезапустите приложение и включите трек заново.", nil, @[@"OK"], nil);
-        } else {
-            ShowDialog(@"Не получилось", @"Проверьте: ID должен быть числом, а ссылка начинаться с https://", nil, @[@"OK"], nil);
-        }
+    __weak YMCWindow *window=gWindow;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    __block BOOL consumed=NO;
+    ShowDialog(@"Свои подмены",body,FieldStack(@[idf,urlf]),@[@"Закрыть",@"Очистить",@"Добавить"],^(NSInteger choice){
+        if(consumed)return;
+        consumed=YES;
+        if(!OwnSubActionCurrent(window,generation,serial))return;
+        if(choice==1){ConfirmOwnSubsClear();return;}
+        if(choice==2)BeginOwnSubSave(idf.text,urlf.text);
     });
+    serial=gDialogPresentationSerial;
 }
 - (void)pillTap {
     // спрятанную у края плашку первое нажатие выдвигает, второе открывает панель
