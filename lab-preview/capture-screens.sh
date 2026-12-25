@@ -16,7 +16,7 @@ bundle=com.ymcensure.lab.preview
 container=$(xcrun simctl get_app_container "$udid" "$bundle" data)
 python3 seed-demo.py "$container"
 mkdir -p build/screens
-for name in player library queue settings lyrics; do
+for name in player library queue lyrics; do
   xcrun simctl terminate "$udid" "$bundle" || true
   xcrun simctl launch "$udid" "$bundle" --auto-open --demo-screen "$name"
   sleep 4

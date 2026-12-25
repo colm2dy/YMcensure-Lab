@@ -56,6 +56,10 @@ static UIImage *CoverImage(NSURL *url) {
 @property(nonatomic) YMCLocalPage embeddedPage;
 @property(nonatomic,copy) void (^returnToHost)(void);
 @property(nonatomic,strong) UILabel *heading;
+@property(nonatomic,strong) UIButton *closeButton;
+@property(nonatomic,strong) UIStackView *headerStack;
+@property(nonatomic,strong) UIStackView *metaStack;
+@property(nonatomic,strong) UIStackView *rootStack;
 @property(nonatomic,strong) UIButton *settingsButton;
 @property(nonatomic,strong) YMCLocalMediaStore *store;
 @property(nonatomic,strong) AVAudioPlayer *audio;
@@ -186,12 +190,13 @@ static UIColor *LabCoverAccent(UIImage *image) {
         [safe.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
     ]];
     UIButton *close = IconButton(self.embedded ? @"chevron.backward" : @"xmark", self.embedded ? @"Вернуться к Яндекс Музыке" : @"Закрыть локальный плеер", self, @selector(close));
+    self.closeButton=close;
     self.importButton = IconButton(@"plus", @"Импортировать треки из Файлов", self, @selector(importFiles));
     self.importButton.enabled = self.store != nil;
     UILabel *heading = Text(22, UIFontWeightBold, M3(@"onSurface")); self.heading=heading; heading.text = @"Моя музыка"; heading.textAlignment = NSTextAlignmentCenter;
     UIButton *gear = IconButton(@"slider.horizontal.3", @"Оформление и статистика", self, @selector(showLabMenu)); self.settingsButton=gear;
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[close, heading, gear, self.importButton]];
-    header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter;
+    self.headerStack=header; header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter;
     self.tabs = [[UISegmentedControl alloc] initWithItems:@[@"Плеер", @"Медиатека", @"Очередь"]];
     self.tabs.selectedSegmentIndex = 1; [self.tabs.heightAnchor constraintEqualToConstant:38].active = YES;
     self.tabs.accessibilityLabel = @"Экран локальной музыки";
@@ -199,10 +204,10 @@ static UIColor *LabCoverAccent(UIImage *image) {
     self.status = Text(12, UIFontWeightMedium, M3(@"onSurfaceVariant")); self.status.textAlignment = NSTextAlignmentCenter; self.status.numberOfLines = 2;
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium]; self.spinner.hidesWhenStopped = YES;
     UIStackView *meta = [[UIStackView alloc] initWithArrangedSubviews:@[self.spinner,self.status]];
-    meta.axis = UILayoutConstraintAxisHorizontal; meta.alignment = UIStackViewAlignmentCenter; meta.spacing = 5;
+    self.metaStack=meta; meta.axis = UILayoutConstraintAxisHorizontal; meta.alignment = UIStackViewAlignmentCenter; meta.spacing = 5;
     self.body = [UIView new];
     UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.tabs,meta,self.body]];
-    root.axis = UILayoutConstraintAxisVertical; root.spacing = 12; Put(root,safe,0);
+    self.rootStack=root; root.axis = UILayoutConstraintAxisVertical; root.spacing = 12; Put(root,safe,0);
     [self createLibrary]; [self createPlayer]; [self createQueue]; [self changeTab]; [self refresh];
     if(self.embedded)[self configureEmbeddedPage:self.embeddedPage];
     if (!self.store) self.status.text = error.localizedDescription ?: @"Медиатека недоступна";
@@ -297,7 +302,18 @@ static UIColor *LabCoverAccent(UIImage *image) {
     top.priority=999;bottom.priority=999;
     [NSLayoutConstraint activateConstraints:@[top,bottom,[lines.leadingAnchor constraintEqualToAnchor:self.lyricsCard.contentView.leadingAnchor constant:18],[lines.trailingAnchor constraintEqualToAnchor:self.lyricsCard.contentView.trailingAnchor constant:-18]]];
     self.lyricsCard.hidden=YES;
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.coverBox,self.titleLabel,self.artistLabel,card,self.lyricsButton,self.lyricsCard]];
+    UIView *coverHost=[UIView new];
+    self.coverBox.translatesAutoresizingMaskIntoConstraints=NO;[coverHost addSubview:self.coverBox];
+    NSLayoutConstraint *coverWidth=[self.coverBox.widthAnchor constraintEqualToAnchor:coverHost.widthAnchor];coverWidth.priority=750;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.coverBox.centerXAnchor constraintEqualToAnchor:coverHost.centerXAnchor],
+        [self.coverBox.topAnchor constraintEqualToAnchor:coverHost.topAnchor],
+        [self.coverBox.bottomAnchor constraintEqualToAnchor:coverHost.bottomAnchor],
+        [self.coverBox.widthAnchor constraintLessThanOrEqualToAnchor:coverHost.widthAnchor],
+        [self.coverBox.widthAnchor constraintLessThanOrEqualToConstant:self.embedded?288:460],
+        coverWidth
+    ]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[coverHost,self.titleLabel,self.artistLabel,card,self.lyricsButton,self.lyricsCard]];
     stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 13;
     stack.translatesAutoresizingMaskIntoConstraints = NO; [self.playerView addSubview:stack];
     // Centred and capped on iPad; scrolls on smaller phones.
@@ -341,6 +357,10 @@ static UIColor *LabCoverAccent(UIImage *image) {
     self.embedded=YES; self.embeddedPage=page;
     if(!self.isViewLoaded)return;
     self.tabs.hidden=YES;
+    self.closeButton.hidden=YES;
+    self.headerStack.hidden=page!=YMCLocalPageLibrary;
+    self.metaStack.hidden=page!=YMCLocalPageLibrary;
+    self.rootStack.spacing=page==YMCLocalPageLibrary?10:4;
     self.tabs.selectedSegmentIndex=page;
     self.heading.text=page==YMCLocalPageLibrary?@"Мои файлы":page==YMCLocalPageQueue?@"Локальная очередь":@"Сейчас играет";
     self.importButton.hidden=page!=YMCLocalPageLibrary;

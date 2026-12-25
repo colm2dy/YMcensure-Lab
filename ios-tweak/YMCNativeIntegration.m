@@ -32,6 +32,7 @@ static UIMenu *Settings(UIViewController *host) {
     UIMenu *local=YMCNativeLocalSettingsMenu(host);
     UIAction *toggle=[UIAction actionWithTitle:@"Liquid Glass в приложении" image:[UIImage systemImageNamed:@"sparkles"] identifier:nil handler:^(__unused UIAction *action){
         [NSUserDefaults.standardUserDefaults setBool:!NativeGlassEnabled() forKey:kNativeGlassPreference];
+        action.state=NativeGlassEnabled()?UIMenuElementStateOn:UIMenuElementStateOff;
         for(UIScene *scene in UIApplication.sharedApplication.connectedScenes)if([scene isKindOfClass:UIWindowScene.class])
             for(UIWindow *window in ((UIWindowScene *)scene).windows)[window setNeedsLayout];
     }];
@@ -115,7 +116,13 @@ static NSString *Symbol(YMCNativeRoute route) {
 void YMCNativeAttach(UIViewController *host,YMCNativeRoute route) {
     if(!host||!host.isViewLoaded||!host.view.window||![NSThread isMainThread])return;
     YMCNativeBinding *binding=Binding(host);
-    if(binding){[binding refreshAccessory];return;}
+    if(binding){
+        if(binding.barItem && ![host.navigationItem.rightBarButtonItems containsObject:binding.barItem]){
+            NSMutableArray *items=[host.navigationItem.rightBarButtonItems mutableCopy]?:[NSMutableArray array];
+            [items addObject:binding.barItem];host.navigationItem.rightBarButtonItems=items;
+        }
+        [binding refreshAccessory];return;
+    }
     binding=[YMCNativeBinding new];binding.host=host;binding.route=route;
     objc_setAssociatedObject(host,&kYMCNativeBinding,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UINavigationController *nav=host.navigationController;
@@ -194,7 +201,7 @@ static void StyleChrome(UIView *view){
         CGFloat w=view.bounds.size.width,h=view.bounds.size.height;
         BOOL suitable=view.window && w>=120 && h>=32 && h<=128 && w/h>=2.1;
         if(!NativeGlassEnabled()||!suitable||HasHostEffect(view,state.glass,0)){
-            if(state.glass){[state.glass removeFromSuperview];if(view.backgroundColor==UIColor.clearColor)view.backgroundColor=state.previousBackground;objc_setAssociatedObject(view,&kYMCNativeChrome,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+            if(state.glass){[state.glass removeFromSuperview];if([view.backgroundColor isEqual:UIColor.clearColor])view.backgroundColor=state.previousBackground;objc_setAssociatedObject(view,&kYMCNativeChrome,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
             return;
         }
         if(!state){
