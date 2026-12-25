@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import "YMCUI.h"
 #import "YMCHistory.h"
@@ -107,7 +108,8 @@ static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static BOOL gSheetOpen;
 
-@interface YMCActions : NSObject
+@interface YMCActions : NSObject <UIDocumentPickerDelegate>
+@property(nonatomic,weak) UIWindow *lyricsPickerPreviousWindow;
 + (instancetype)shared;
 - (void)dialogButton:(UIButton *)b;
 - (void)pillTap;
@@ -494,13 +496,57 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 
 - (void)lyricsSource {
     UITextField *source = Field(YMCLyricsSource(), @"https://.../{id}.json", UIKeyboardTypeURL);
-    ShowDialog(@"Источник текстов", @"Подключите свою базу с обычными текстами или LRC. В адресе {id} заменяется на ID трека. Передаётся только ID, без данных аккаунта. Пустое поле отключает внешний источник.", source, @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
-        if (i != 1) return;
-        if (!YMCSetLyricsSource(source.text)) {
-            ShowDialog(@"Неверный адрес", @"Нужен HTTPS-адрес с одним {id}, например https://example.com/lyrics/{id}.json.", nil, @[@"OK"], nil);
-            return;
+    ShowDialog(@"Источник текстов", @"Подключите свой разрешённый HTTPS-источник. Шаблон: {id} для ID Яндекса или {title}, {artist}, {duration_ms} для поиска по версии трека. Передаются только выбранные поля, без данных аккаунта. Пустое поле отключает источник.", source, @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
+        if(i!=1)return;
+        if(!YMCSetLyricsSource(source.text)){
+            ShowDialog(@"Неверный адрес",@"HTTPS: один {id} или все три поля {title}, {artist}, {duration_ms}. Например https://example.com/lyrics?title={title}&artist={artist}&duration={duration_ms}.",nil,@[@"OK"],nil);return;
         }
-        ShowDialog(@"Сохранено", YMCLyricsSource().length ? @"Новая база используется, если у Яндекса и в локальной базе текста нет." : @"Внешний источник выключен.", nil, @[@"OK"], nil);
+        ShowDialog(@"Сохранено",YMCLyricsSource().length?@"Источник используется после локальной базы и Яндекса. Если штатная кнопка скрыта, нажмите «Найти текст».":@"Внешний источник выключен.",nil,@[@"OK"],nil);
+    });
+}
+
+- (void)importLyricsDatabase {
+    NSInteger count=YMCImportedLyricsCount();
+    NSString *status=count>=0?[NSString stringWithFormat:@"Сейчас записей: %ld. ",(long)count]:@"Текущая импортированная база недоступна. ";
+    NSString *message=[status stringByAppendingString:@"Выберите JSON (версия 1, до 10 000 треков и 25 МБ). Новая база заменит только предыдущий импорт; тексты, добавленные вручную, сохранятся. Используйте данные, на которые у вас есть права."];
+    ShowDialog(@"Импорт базы текстов",message,nil,@[@"Отмена",@"Выбрать"],^(NSInteger i){
+        if(i!=1||gRoot.presentedViewController)return;
+        for(UIWindow *w in gWindow.windowScene.windows)if(w.isKeyWindow&&w!=gWindow){self.lyricsPickerPreviousWindow=w;break;}
+        [gWindow makeKeyWindow];
+        UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+        picker.allowsMultipleSelection=NO;picker.delegate=self;
+        [gRoot presentViewController:picker animated:YES completion:nil];
+    });
+}
+
+- (void)restoreLyricsPickerWindow {
+    UIWindow *previous=self.lyricsPickerPreviousWindow;self.lyricsPickerPreviousWindow=nil;
+    if(previous)[previous makeKeyWindow];
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self restoreLyricsPickerWindow];});
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url=urls.firstObject;
+    if(!url){[self restoreLyricsPickerWindow];return;}
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        BOOL scoped=[url startAccessingSecurityScopedResource];__block NSInteger count=-1;
+        @try {
+            NSFileCoordinator *coordinator=[[NSFileCoordinator alloc]initWithFilePresenter:nil];
+            [coordinator coordinateReadingItemAtURL:url options:0 error:nil byAccessor:^(NSURL *file){
+                NSNumber *size=nil,*regular=nil;
+                if(![file getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||
+                   ![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil]||
+                   !regular.boolValue||size.unsignedLongLongValue>25ULL*1024*1024)return;
+                NSData *data=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
+                if(data)count=YMCImportLyricsDatabaseData(data);
+            }];
+        } @finally {if(scoped)[url stopAccessingSecurityScopedResource];}
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            [self restoreLyricsPickerWindow];
+            if(count>=0)ShowDialog(@"База импортирована",[NSString stringWithFormat:@"Записей: %ld. Переключите трек или обновите страницу, чтобы штатная кнопка текстов появилась у найденных записей.",(long)count],nil,@[@"OK"],nil);
+            else ShowDialog(@"Импорт не удался",@"Проверьте формат JSON, размер файла и свободное место. Старая база и ручные тексты не изменены.",nil,@[@"OK"],nil);
+        });
     });
 }
 
@@ -533,14 +579,14 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 
 - (void)findLyrics {
     UITextField *identifier = Field(YMCSeenIdForNowPlaying() ?: gCurrentTid, @"ID трека из ссылки", UIKeyboardTypeNumberPad);
-    ShowDialog(@"Найти текст", @"Проверяет локальный текст и подключённую базу; работает даже если штатная кнопка текста у трека скрыта.", identifier, @[@"Отмена", @"Найти"], ^(NSInteger i) {
+    ShowDialog(@"Найти текст", @"Проверяет ручной текст, импортированную базу и подключённый источник. Работает даже если штатная кнопка скрыта.", identifier, @[@"Отмена", @"Найти"], ^(NSInteger i) {
         if (i != 1) return;
         NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSDictionary *entry = YMCUserLyrics(track) ?: YMCSourceLyrics(track);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (entry) [self showLyricsEntry:entry track:track];
-                else ShowDialog(@"Текст не найден", YMCLyricsSource().length ? @"Проверьте ID и доступность подключённой базы." : @"Подключите базу в разделе «Источник текстов» или добавьте свой текст.", nil, @[@"OK"], nil);
+                else ShowDialog(@"Текст не найден", YMCLyricsSource().length ? @"Проверьте ID и доступность подключённой базы." : @"Импортируйте свою базу, подключите источник или добавьте текст вручную.", nil, @[@"OK"], nil);
             });
         });
     });
@@ -852,7 +898,9 @@ static void BuildUI(UIWindowScene *scene) {
     [find addTarget:act action:@selector(findLyrics) forControlEvents:UIControlEventTouchUpInside];
     M3Button *lyrics = [M3Button button:@"Источник текстов" style:M3ButtonOutlined symbol:@"link"];
     [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[copy, find, own, lyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+    M3Button *importLyrics = [M3Button button:@"Импорт базы текстов" style:M3ButtonOutlined symbol:@"square.and.arrow.down"];
+    [importLyrics addTarget:act action:@selector(importLyricsDatabase) forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *b in @[copy, find, own, lyrics, importLyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -888,7 +936,7 @@ static void BuildUI(UIWindowScene *scene) {
     ]);
     gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
     [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
-    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics]];
+    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics, importLyrics]];
     if(@available(iOS 26.0,*)){[playerRows insertObject:SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass) atIndex:0];}
     UIView *playerCard = GlassGroup(playerRows);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);

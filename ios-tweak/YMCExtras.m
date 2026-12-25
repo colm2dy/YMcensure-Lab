@@ -354,9 +354,42 @@ static NSDictionary *LoadUserLyrics(void) {
     return gUserLyrics = obj;
 }
 
+static NSString *ImportedLyricsPath(void){return [SupportDir() stringByAppendingPathComponent:@"ymc_imported_lyrics_v1.json"];}
+static NSDictionary *gImportedLyrics;
+static BOOL gImportedLoaded;
+static NSDictionary *LoadImportedLyrics(void){
+    if(gImportedLoaded)return gImportedLyrics;
+    gImportedLoaded=YES;
+    NSString *path=ImportedLyricsPath();
+    if(![[NSFileManager defaultManager] fileExistsAtPath:path])
+        return gImportedLyrics=LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[]});
+    NSDictionary *attributes=[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    if([attributes fileSize]>25*1024*1024)return nil;
+    NSData *data=[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if(!data.length||data.length>25*1024*1024)return nil;
+    return gImportedLyrics=LyricsDatabaseIndex([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+}
+NSInteger YMCImportedLyricsCount(void){
+    @synchronized(LyricsLock()){NSDictionary *db=LoadImportedLyrics();return db?[db[@"count"] integerValue]:-1;}
+}
+NSInteger YMCImportLyricsDatabaseData(NSData *data){
+    if(!data.length||data.length>25*1024*1024)return -1;
+    NSDictionary *db=LyricsDatabaseIndex([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+    if(!db)return -1;
+    @synchronized(LyricsLock()){
+        if(![data writeToFile:ImportedLyricsPath() options:NSDataWritingAtomic error:nil])return -1;
+        gImportedLyrics=db;gImportedLoaded=YES;
+    }
+    Notify();return [db[@"count"] integerValue];
+}
 NSDictionary *YMCUserLyrics(NSString *tid) {
-    if (!ValidLyricsID(tid)) return nil;
-    @synchronized (LyricsLock()) { return LyricsEntry(LoadUserLyrics()[tid]); }
+    if(!ValidLyricsID(tid))return nil;
+    NSDictionary *seen=YMCSeenInfo(tid);
+    @synchronized(LyricsLock()){
+        NSDictionary *manual=LyricsEntry(LoadUserLyrics()[tid]);
+        if(manual)return manual;
+        return LyricsDatabaseLookup(LoadImportedLyrics(),tid,seen[@"t"],seen[@"a"],[seen[@"d"] integerValue]);
+    }
 }
 
 BOOL YMCSetUserLyrics(NSString *tid, NSString *text) {
@@ -378,12 +411,24 @@ NSString *YMCLyricsSource(void) { return [UD() stringForKey:@"ymc_lyrics_source"
 
 BOOL YMCSetLyricsSource(NSString *source) {
     NSString *clean = [source stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (clean.length && !LyricsSourceURL(clean, @"1")) return NO;
+    if (clean.length && !LyricsSourceURLWithMetadata(clean, @"1", @"Тестовая запись", @"Тестовый исполнитель", 180000)) return NO;
     if (clean.length) [UD() setObject:clean forKey:@"ymc_lyrics_source"];
     else [UD() removeObjectForKey:@"ymc_lyrics_source"];
     return YES;
 }
 
+// Do not forward track metadata, session cookies or credentials to a redirect
+// on a different origin. All external requests require an explicitly configured source.
+@interface YMCLyricsNetworkDelegate : NSObject<NSURLSessionTaskDelegate>
+@end
+@implementation YMCLyricsNetworkDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completion{
+    NSURL *from=task.originalRequest.URL,*to=request.URL;
+    NSInteger fromPort=from.port?from.port.integerValue:443,toPort=to.port?to.port.integerValue:443;
+    BOOL same=[to.scheme.lowercaseString isEqual:@"https"]&&[from.host.lowercaseString isEqual:to.host.lowercaseString]&&fromPort==toPort&&!to.user&&!to.password;
+    completion(same?request:nil);
+}
+@end
 static NSData *FetchLyricsSource(NSURL *url) {
     static NSURLSession *session; static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -394,7 +439,7 @@ static NSData *FetchLyricsSource(NSURL *url) {
         cfg.URLCredentialStorage = nil;
         cfg.timeoutIntervalForRequest = 5;
         cfg.timeoutIntervalForResource = 8;
-        session = [NSURLSession sessionWithConfiguration:cfg];
+        session = [NSURLSession sessionWithConfiguration:cfg delegate:[YMCLyricsNetworkDelegate new] delegateQueue:nil];
     });
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
     [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
@@ -414,20 +459,37 @@ static NSData *FetchLyricsSource(NSURL *url) {
     return result;
 }
 
+static NSCache *LyricsCache(void){
+    static NSCache *cache;static dispatch_once_t once;
+    dispatch_once(&once,^{cache=[NSCache new];cache.countLimit=100;});return cache;
+}
+static NSURL *SourceForTrack(NSString *tid,NSString *source,NSDictionary **meta){
+    NSDictionary *seen=YMCSeenInfo(tid);if(meta)*meta=seen;
+    return LyricsSourceURLWithMetadata(source,tid,seen[@"t"],seen[@"a"],[seen[@"d"] integerValue]);
+}
+NSDictionary *YMCSourceLyricsCached(NSString *tid){
+    NSString *source=YMCLyricsSource();if(!source.length)return nil;
+    NSURL *url=SourceForTrack(tid,source,NULL);
+    if(!url)return nil;
+    NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
+    return hit&&[hit[@"expires"] timeIntervalSinceNow]>0?hit[@"lyrics"]:nil;
+}
 NSDictionary *YMCSourceLyrics(NSString *tid) {
-    NSURL *url = LyricsSourceURL(YMCLyricsSource(), tid);
-    if (!url) return nil;
-    static NSCache *cache; static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 100; });
-    NSString *key = url.absoluteString;
-    NSDictionary *hit = [cache objectForKey:key];
-    if (hit && [hit[@"expires"] timeIntervalSinceNow] > 0) return hit[@"lyrics"];
-    // Отдельная сессия без заголовков аккаунта. Передаётся только ID, не название/исполнитель.
-    NSData *data = FetchLyricsSource(url);
-    if (!data.length || data.length > 300 * 1024) return nil;
-    NSDictionary *lyrics = LyricsEntry([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
-    if (lyrics) [cache setObject:@{@"lyrics": lyrics, @"expires": [NSDate dateWithTimeIntervalSinceNow:600]} forKey:key];
-    return lyrics; // ошибки и пустые ответы не кешируем
+    NSString *source=YMCLyricsSource();NSDictionary *seen=nil;
+    NSURL *url=SourceForTrack(tid,source,&seen);
+    if(!url)return nil;
+    NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
+    if(hit&&[hit[@"expires"] timeIntervalSinceNow]>0)return hit[@"lyrics"];
+    NSData *data=FetchLyricsSource(url);
+    if(!data.length||data.length>300*1024)return nil;
+    id raw=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if(![raw isKindOfClass:NSDictionary.class])return nil;
+    // Metadata services must echo the matched title, artist and duration; refuse a
+    // different edition instead of assuming similarly named tracks are identical.
+    if(LyricsSourceUsesMetadata(source)&&!LyricsMetadataMatches(seen[@"t"],seen[@"a"],[seen[@"d"] integerValue],raw))return nil;
+    NSDictionary *lyrics=LyricsEntry(raw);
+    if(lyrics)[LyricsCache() setObject:@{@"lyrics":lyrics,@"expires":[NSDate dateWithTimeIntervalSinceNow:600]} forKey:url.absoluteString];
+    return lyrics;
 }
 
 #pragma mark - источник списка

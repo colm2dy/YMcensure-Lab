@@ -317,9 +317,18 @@ static void Scan(id node, int *count, BOOL doMark) {
             }
             if (looksLikeTrack || stubTrack) {
                 if (YMCReviveEnabled() && YMCFixTrack(d, tid)) { (*count)++; title = d[@"title"]; }
-                // Локальный текст — точное соответствие ID; чтобы штатная кнопка
-                // текстов появилась даже у трека без текста у Яндекса.
-                NSDictionary *local = YMCUserLyrics(tid);
+                // Save observed metadata before a local imported-basis lookup.
+                title=d[@"title"];
+                if([title isKindOfClass:NSString.class]){
+                    NSString *clean=[title hasSuffix:kMarkSuffix]?[title substringToIndex:[title length]-kMarkSuffix.length]:title;
+                    YMCSeenNote(tid,clean,ArtistsOf(d),[d[@"durationMs"] integerValue]);
+                }
+                // Imported/manual entries expose the native lyrics action. Remote
+                // matches are advertised only after a successful explicit lookup.
+                NSDictionary *local=YMCUserLyrics(tid);
+                NSDictionary *existingFlags=[d[@"lyricsInfo"] isKindOfClass:NSDictionary.class]?d[@"lyricsInfo"]:nil;
+                if(!local && ![d[@"lyricsAvailable"] isEqual:@YES] && ![existingFlags[@"hasAvailableTextLyrics"] isEqual:@YES] && ![existingFlags[@"hasAvailableSyncLyrics"] isEqual:@YES])
+                    local=YMCSourceLyricsCached(tid);
                 if (local) {
                     NSDictionary *flags = @{@"hasAvailableTextLyrics": @YES, @"hasAvailableSyncLyrics": @([local[@"synced"] length] > 0)};
                     if (![d[@"lyricsInfo"] isEqual:flags] || ![d[@"lyricsAvailable"] isEqual:@YES]) {
@@ -330,7 +339,6 @@ static void Scan(id node, int *count, BOOL doMark) {
                 if ([title isKindOfClass:[NSString class]]) {
                     NSString *clean = [title hasSuffix:kMarkSuffix] ? [title substringToIndex:[title length] - kMarkSuffix.length] : title;
                     YMCHistoryNoteMeta(tid, clean, ArtistsOf(d), CoverOf(d));
-                    YMCSeenNote(tid, clean, ArtistsOf(d), [d[@"durationMs"] integerValue]);
                     if (doMark && YMCReplacementURL(tid) && ![title hasSuffix:kMarkSuffix]) {
                         d[@"title"] = [title stringByAppendingString:kMarkSuffix];
                         (*count)++;

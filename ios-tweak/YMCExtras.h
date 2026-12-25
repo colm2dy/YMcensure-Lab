@@ -31,9 +31,12 @@ NSInteger YMCBlockedCount(void);
 
 // Тексты: локальная библиотека и выбранный пользователем HTTPS-источник.
 NSString *YMCNowPlayingShareText(void);
-NSString *YMCLyricsSource(void); // URL-шаблон с {id}; пусто — выключен
+NSString *YMCLyricsSource(void); // HTTPS-шаблон с {id} или title/artist/duration_ms; пусто — выключен
 BOOL YMCSetLyricsSource(NSString *source);
 NSDictionary *YMCUserLyrics(NSString *tid);
+NSInteger YMCImportedLyricsCount(void); // -1 when the saved database is invalid
+NSInteger YMCImportLyricsDatabaseData(NSData *data); // count, or -1; atomic replacement
+NSDictionary *YMCSourceLyricsCached(NSString *tid);
 BOOL YMCSetUserLyrics(NSString *tid, NSString *text); // nil/пусто — удалить
 NSDictionary *YMCSourceLyrics(NSString *tid); // {plain,synced} или nil
 
