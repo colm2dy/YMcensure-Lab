@@ -521,6 +521,24 @@ static void Haptic(void) {
     [g impactOccurred];
 }
 
+@interface YMCDialogTextField : UITextField
+@end
+@implementation YMCDialogTextField
+- (CGSize)intrinsicContentSize {
+    CGSize size=[super intrinsicContentSize];
+    size.height=MAX(48,ceil(self.font.lineHeight)+16);
+    return size;
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if(![previous.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory]){
+        self.font=M3SettingsFont(@"bodyMedium",self.traitCollection);
+        [self invalidateIntrinsicContentSize];
+    }
+}
+@end
+
+
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
 - (void)togglePanel { SetSheetOpen(!gSheetOpen); }
@@ -637,22 +655,6 @@ static void Haptic(void) {
     vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(gRoot.view.bounds), CGRectGetMidY(gRoot.view.bounds), 1, 1);
     [gRoot presentViewController:vc animated:YES completion:nil];
 }
-@interface YMCDialogTextField : UITextField
-@end
-@implementation YMCDialogTextField
-- (CGSize)intrinsicContentSize {
-    CGSize size=[super intrinsicContentSize];
-    size.height=MAX(48,ceil(self.font.lineHeight)+16);
-    return size;
-}
-- (void)traitCollectionDidChange:(UITraitCollection *)previous {
-    [super traitCollectionDidChange:previous];
-    if(![previous.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory]){
-        self.font=M3SettingsFont(@"bodyMedium",self.traitCollection);
-        [self invalidateIntrinsicContentSize];
-    }
-}
-@end
 
 static UITextField *Field(NSString *text, NSString *placeholder, UIKeyboardType kb) {
     UITextField *tf = [YMCDialogTextField new];
