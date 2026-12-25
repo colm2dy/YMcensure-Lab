@@ -103,6 +103,7 @@ static void Haptic(void) {
 @property (nonatomic) BOOL capsule;
 @property (nonatomic) BOOL sheet;
 @property (nonatomic) BOOL group;
+@property (nonatomic) M3GlassDensity density;
 @property (nonatomic) BOOL nativeGlass;
 @property (nonatomic) BOOL transparencyReduced;
 - (void)applyTransparencyReduced:(BOOL)reduced;
@@ -130,7 +131,8 @@ static void Haptic(void) {
     // Opaque accessibility materials and passive inner fills use contentView,
     // never opacity on UIVisualEffectView itself. The top-level sheet is
     // the only lens in its hierarchy; inner groups are colored content.
-    UIColor *semantic=self.semanticTint && self.semanticAlpha>0 ? self.semanticTint : M3(@"surfaceContainerHigh");
+    BOOL hasSemantic=self.semanticTint&&self.semanticAlpha>0;
+    UIColor *semantic=hasSemantic?self.semanticTint:M3(@"surfaceContainerHigh");
     BOOL light=self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleLight;
     BOOL contrast=self.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh;
     if(self.transparencyReduced) {
@@ -139,21 +141,26 @@ static void Haptic(void) {
         return;
     }
     if(self.group) {
-        // Dense controls need contrast even over a very bright or dark cover:
-        // light mode requires a stronger fill for the existing yellow text.
-        CGFloat coverage=contrast?.98:(light?.94:.84);
-        self.contentView.backgroundColor=[[semantic resolvedColorWithTraitCollection:self.traitCollection] colorWithAlphaComponent:MAX(coverage,self.semanticAlpha)];
+        CGFloat coverage;
+        if(contrast)coverage=.98;
+        else if(self.density==M3GlassDensityDense)coverage=light?.94:.84;
+        else if(hasSemantic)coverage=self.density==M3GlassDensityTransparent?(light?.72:.76):(light?.82:.80);
+        else coverage=self.density==M3GlassDensityTransparent?(light?.86:.68):(light?.90:.74);
+        // For lighter presets choose the more extreme system-role surface
+        // (dark/light) behind dense content, rather than changing gold text
+        // or flattening the entire sheet. Semantic status colors are retained.
+        UIColor *fill=!hasSemantic&&!contrast&&self.density!=M3GlassDensityDense?M3(@"surface"):semantic;
+        self.contentView.backgroundColor=[[fill resolvedColorWithTraitCollection:self.traitCollection] colorWithAlphaComponent:MAX(coverage,self.semanticAlpha)];
         self.tintView.hidden=YES;
         return;
     }
     self.contentView.backgroundColor=UIColor.clearColor;
     self.tintView.hidden=NO;
     if(self.sheet) {
-        // Keep the system's Regular material visible and avoid an additional
-        // blurred lens. This subtle adaptive content tint improves readability
-        // while retaining refraction/specular edges at the sheet boundary.
         self.tintView.backgroundColor=[M3(@"surfaceContainerHigh") resolvedColorWithTraitCollection:self.traitCollection];
-        self.tintView.alpha=contrast?.68:(light?.29:.40);
+        self.tintView.alpha=contrast?.68:
+            self.density==M3GlassDensityDense?(light?.29:.40):
+            self.density==M3GlassDensityTransparent?(light?.20:.25):(light?.24:.32);
     } else {
         self.tintView.backgroundColor=self.semanticTint?:UIColor.clearColor;
         self.tintView.alpha=self.semanticAlpha;
@@ -212,6 +219,7 @@ static UIVisualEffectView *GlassBase(CGFloat r, M3GlassKind kind) {
     glass.capsule = capsule;
     glass.sheet = sheet;
     glass.group = group;
+    glass.density = M3GlassDensityBalanced;
     glass.nativeGlass = nativeGlass;
     glass.layer.cornerRadius = r;
     glass.layer.cornerCurve = capsule ? kCACornerCurveCircular : kCACornerCurveContinuous;
@@ -240,6 +248,16 @@ UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999,M3GlassKindCapsu
 UIVisualEffectView *M3GlassSheet(CGFloat r) { return GlassBase(r,M3GlassKindSheet); }
 UIVisualEffectView *M3GlassGroup(CGFloat r) { return GlassBase(r,M3GlassKindGroup); }
 
+void M3GlassSetPanelDensity(UIVisualEffectView *glass,M3GlassDensity density) {
+    if(![glass isKindOfClass:M3GlassHost.class])return;
+    M3GlassHost *host=(M3GlassHost *)glass;
+    if(!host.sheet&&!host.group)return;
+    if(density<M3GlassDensityDense||density>M3GlassDensityTransparent)density=M3GlassDensityBalanced;
+    if(host.density==density)return;
+    host.density=density;
+    [host applyTint]; // Never replace the native effect or change its alpha.
+}
+
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     if (![glass isKindOfClass:[M3GlassHost class]]) return;
     M3GlassHost *h = (M3GlassHost *)glass;
@@ -253,6 +271,13 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
 #ifdef YMC_GLASS_TESTING
 void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
     if ([glass isKindOfClass:M3GlassHost.class]) [(M3GlassHost *)glass applyTransparencyReduced:reduced];
+}
+UIColor *M3GlassTestContentTint(UIVisualEffectView *glass) {
+    if(![glass isKindOfClass:M3GlassHost.class])return UIColor.clearColor;
+    M3GlassHost *host=(M3GlassHost *)glass;
+    if(host.tintView.hidden)return UIColor.clearColor;
+    UIColor *resolved=[host.tintView.backgroundColor resolvedColorWithTraitCollection:host.traitCollection];
+    return [resolved colorWithAlphaComponent:host.tintView.alpha*CGColorGetAlpha(resolved.CGColor)];
 }
 #endif
 

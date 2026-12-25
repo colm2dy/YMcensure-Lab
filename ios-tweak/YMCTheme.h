@@ -14,6 +14,8 @@ UIVisualEffectView *M3GlassPanel(CGFloat cornerRadius);
 UIVisualEffectView *M3GlassSheet(CGFloat cornerRadius); // regular native glass from iOS 26, one lens for the sheet
 UIVisualEffectView *M3GlassGroup(CGFloat cornerRadius); // passive content fill, no stacked glass lens
 UIVisualEffectView *M3GlassCapsule(void);     // радиус = половине высоты на любом размере — настоящая капсула
+typedef NS_ENUM(NSInteger,M3GlassDensity){M3GlassDensityDense=0,M3GlassDensityBalanced=1,M3GlassDensityTransparent=2};
+void M3GlassSetPanelDensity(UIVisualEffectView *glass,M3GlassDensity density); // changes only content tint
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha);   // цветная подсветка поверх стекла; alpha 0 — убрать
 
 typedef NS_ENUM(NSInteger, M3ChipStyle) { M3ChipFilter, M3ChipFilterSelected, M3ChipGood, M3ChipNeutral, M3ChipError, M3ChipBadge };
@@ -52,4 +54,5 @@ void M3ApplyImportPresentation(M3Button *button, M3ImportStatusView *status,
                                YMCImportPresentation state, NSString *message);
 #ifdef YMC_GLASS_TESTING
 void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced);
+UIColor *M3GlassTestContentTint(UIVisualEffectView *glass);
 #endif

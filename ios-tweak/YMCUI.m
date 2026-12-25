@@ -14,6 +14,7 @@ static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
 static NSString *const kMarksKey = @"ymc_marks";
 static NSString *const kPosKey = @"ymc_pill_pos";
+static NSString *const kPanelDensityKey=@"ymc_panel_glass_density";
 static NSString *const kDockKey = @"ymc_pill_dock";   // 0 — свободно, -1 — у левого края, 1 — у правого
 static BOOL gPillExpanded, gPillDragging;
 static NSTimer *gCollapseTimer;
@@ -95,6 +96,10 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 @end
 @implementation YMCRoot
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (self.onLayout) self.onLayout(); }
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if(previous.accessibilityContrast!=self.traitCollection.accessibilityContrast)[self.view setNeedsLayout];
+}
 - (BOOL)accessibilityPerformEscape { return self.onEscape ? self.onEscape() : NO; }
 @end
 
@@ -117,7 +122,9 @@ static UIVisualEffectView *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub, *gSheetTitle;
-static UILabel *gAnalyticsCountLabel, *gAnalyticsScopeLabel;
+static UILabel *gAnalyticsCountLabel, *gAnalyticsScopeLabel, *gPanelDensityHint;
+static UIStackView *gPanelDensityButtons;
+static NSArray<M3Button *> *gPanelDensityOptions;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static UIView *gInfoFill;
@@ -242,6 +249,58 @@ static void SetPillExpanded(BOOL e) {
     if (e) SchedulePillCollapse();
 }
 
+static M3GlassDensity PanelDensityChoice(void) {
+    id value=[NSUserDefaults.standardUserDefaults objectForKey:kPanelDensityKey];
+    if(![value isKindOfClass:NSNumber.class])return M3GlassDensityBalanced;
+    NSInteger n=[value integerValue];
+    return n>=M3GlassDensityDense&&n<=M3GlassDensityTransparent?(M3GlassDensity)n:M3GlassDensityBalanced;
+}
+
+static BOOL PanelDensitySystemOverride(void) {
+    return UIAccessibilityIsReduceTransparencyEnabled()||gRoot.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh;
+}
+
+static void UpdatePanelDensity(void) {
+    if(!gSheet||!gPanelDensityOptions.count)return;
+    M3GlassDensity choice=PanelDensityChoice();
+    BOOL override=PanelDensitySystemOverride();
+    M3GlassSetPanelDensity(gSheet,choice);
+    for(UIView *item in gStack.arrangedSubviews)
+        if([item isKindOfClass:UIVisualEffectView.class])M3GlassSetPanelDensity((UIVisualEffectView *)item,choice);
+    CGFloat opacity;
+    if(@available(iOS 26.0,*))opacity=(override||choice==M3GlassDensityDense)?.30:choice==M3GlassDensityTransparent?.18:.24;
+    else opacity=(override||choice==M3GlassDensityDense)?.42:choice==M3GlassDensityTransparent?.30:.36;
+    UIColor *scrim=[UIColor colorWithWhite:0 alpha:opacity];
+    if(![gScrim.backgroundColor isEqual:scrim])gScrim.backgroundColor=scrim;
+    for(M3Button *button in gPanelDensityOptions){
+        BOOL selected=button.tag==choice;
+        UIColor *background=M3(selected?@"primary":@"surfaceContainerHighest");
+        UIColor *ink=M3(selected?@"onPrimary":@"onSurface");
+        if(button.selected!=selected)button.selected=selected;
+        if(![button.backgroundColor isEqual:background])button.backgroundColor=background;
+        if(![[button titleColorForState:UIControlStateNormal] isEqual:ink])[button setTitleColor:ink forState:UIControlStateNormal];
+        if(![[button titleColorForState:UIControlStateSelected] isEqual:ink])[button setTitleColor:ink forState:UIControlStateSelected];
+        if(button.layer.borderWidth!=(selected?2:0))button.layer.borderWidth=selected?2:0;
+        UIColor *edgeColor=[M3(@"onPrimary") resolvedColorWithTraitCollection:button.traitCollection];
+        CGColorRef edge=edgeColor.CGColor;
+        if(!button.layer.borderColor||!CGColorEqualToColor(button.layer.borderColor,edge))button.layer.borderColor=edge;
+        UIAccessibilityTraits traits=button.accessibilityTraits;
+        UIAccessibilityTraits next=selected?(traits|UIAccessibilityTraitSelected):(traits&~UIAccessibilityTraitSelected);
+        if(next!=traits)button.accessibilityTraits=next;
+    }
+    if(gPanelDensityHint.hidden==override)gPanelDensityHint.hidden=!override;
+}
+
+static void LayoutPanelDensity(CGFloat width,UITraitCollection *traits) {
+    if(!gPanelDensityOptions.count)return;
+    CGFloat cell=MAX(1,(width-gPanelDensityButtons.spacing*(gPanelDensityOptions.count-1))/gPanelDensityOptions.count);
+    BOOL vertical=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
+    for(M3Button *button in gPanelDensityOptions)if([button settingsNaturalWidthForTraits:traits]>cell)vertical=YES;
+    gPanelDensityButtons.axis=vertical?UILayoutConstraintAxisVertical:UILayoutConstraintAxisHorizontal;
+    gPanelDensityButtons.distribution=vertical?UIStackViewDistributionFill:UIStackViewDistributionFillEqually;
+    for(M3Button *button in gPanelDensityOptions)[button fitSettingsWidth:vertical?width:cell traits:traits];
+}
+
 static void LayoutSheet(void) {
     if (!gSheet || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
@@ -300,6 +359,7 @@ static void LayoutSheet(void) {
     gScroll.frame = CGRectMake(scrollX,0,scrollWidth,gScroll.bounds.size.height);
     UITraitCollection *traits=gRoot.traitCollection;
     CGFloat contentWidth=MAX(1,scrollWidth-48), groupWidth=MAX(1,contentWidth-36);
+    LayoutPanelDensity(contentWidth,traits);
     BOOL accessibility=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
     for(M3Button *button in gSettingsButtons) [button fitSettingsWidth:groupWidth traits:traits];
     [gSettingsAuthor fitSettingsWidth:MAX(1,contentWidth-56) traits:traits];
@@ -332,7 +392,7 @@ static void LayoutSheet(void) {
 
 static void Redraw(void) {
     M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage);
-    UpdateExtrasUI(); LayoutPill(); LayoutSheet();
+    UpdateExtrasUI(); UpdatePanelDensity(); LayoutPill(); LayoutSheet();
 }
 
 static void SetSheetOpen(BOOL open) {
@@ -594,6 +654,11 @@ static void Haptic(void) {
 - (void)marksChanged:(M3Switch *)s {
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kMarksKey];
     YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
+}
+- (void)panelDensityChanged:(M3Button *)button {
+    if(![gPanelDensityOptions containsObject:button]||button.tag<M3GlassDensityDense||button.tag>M3GlassDensityTransparent)return;
+    [NSUserDefaults.standardUserDefaults setInteger:button.tag forKey:kPanelDensityKey];
+    Redraw();
 }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
 - (void)openHistory { YMCShowHistory(gRoot); }
@@ -1146,6 +1211,27 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titles, close]];
     header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter; header.spacing = 12;
 
+    // The sheet material has its own three-step control, independent of
+    // the host-button glass switch. At large sizes the same buttons stack.
+    UILabel *densityTitle=M3SettingsLabel(@"labelLarge",@"onSurface",@"Прозрачность панели");
+    densityTitle.accessibilityTraits|=UIAccessibilityTraitHeader;
+    gPanelDensityButtons=[UIStackView new];
+    gPanelDensityButtons.axis=UILayoutConstraintAxisHorizontal;gPanelDensityButtons.spacing=6;
+    NSMutableArray<M3Button *> *densityOptions=[NSMutableArray array];
+    NSArray<NSString *> *densityTitles=@[@"Плотное",@"Баланс",@"Прозрачное"];
+    for(NSUInteger i=0;i<densityTitles.count;i++){
+        M3Button *button=[M3Button button:densityTitles[i] style:M3ButtonTonal symbol:nil];
+        button.tag=(NSInteger)i;button.accessibilityLabel=densityTitles[i];
+        button.accessibilityHint=@"Меняет только материал панели";
+        [button addTarget:act action:@selector(panelDensityChanged:) forControlEvents:UIControlEventTouchUpInside];
+        [gPanelDensityButtons addArrangedSubview:button];[densityOptions addObject:button];
+    }
+    gPanelDensityOptions=[densityOptions copy];
+    gPanelDensityHint=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",@"Системные настройки доступности имеют приоритет; выбранный режим сохранён.");
+    gPanelDensityHint.hidden=YES;
+    UIStackView *densityControls=[[UIStackView alloc]initWithArrangedSubviews:@[densityTitle,gPanelDensityButtons,gPanelDensityHint]];
+    densityControls.axis=UILayoutConstraintAxisVertical;densityControls.spacing=6;
+
     // статус-карточка: статус + сведения о сборке в одной стеклянной панели
     gStatusTitle = M3SettingsLabel(@"titleMedium", @"onSurface", @"");
     gStatusTitle.accessibilityTraits|=UIAccessibilityTraitHeader;
@@ -1240,11 +1326,12 @@ static void BuildUI(UIWindowScene *scene) {
     UIView *playerCard = GlassGroup(playerRows);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 
-    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard,
+    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, densityControls, gStatusCard,
         section, protectionCard, playerSection, playerCard, dataSection, dataCard, chan]];
     gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 10;
     [gStack setCustomSpacing:12 afterView:handleBox];
     [gStack setCustomSpacing:16 afterView:header];
+    [gStack setCustomSpacing:16 afterView:densityControls];
     [gStack setCustomSpacing:20 afterView:gStatusCard];
     [gStack setCustomSpacing:6 afterView:section];
     [gStack setCustomSpacing:20 afterView:protectionCard];
@@ -1319,6 +1406,7 @@ void YMCUIStart(BOOL safeMode) {
         dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; [gDlg.subviews.firstObject setNeedsLayout]; Redraw(); });
     }];
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n){Redraw();}];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage); LayoutPill(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         LayoutPill();
