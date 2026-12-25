@@ -16,6 +16,10 @@ bash tests/test-lyrics-format.sh
 bash tests/test-local-media.sh
 bash tests/test-lab-rules.sh
 bash tests/test-lab-state.sh
+test_import=$(mktemp /tmp/ymc-import-state.XXXXXX)
+trap 'rm -f "$test_import"' EXIT
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/test-import-state.c -o "$test_import"
+"$test_import"
 BUILD_SHA=$(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%MZ)
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)

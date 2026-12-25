@@ -1,5 +1,6 @@
 // Material 3 (тёмная схема) для интерфейса мода: цвета, типографика, формы, компоненты.
 #import <UIKit/UIKit.h>
+#import "YMCImportPresentation.h"
 
 UIColor *M3(NSString *role);          // surface, surfaceContainerHigh, primary, onPrimary, ...
 UIFont *M3Font(NSString *style);      // titleLarge, bodyMedium, labelLarge, ...
@@ -40,6 +41,13 @@ typedef NS_ENUM(NSInteger, M3ButtonStyle) { M3ButtonFilled, M3ButtonTonal, M3But
 void M3FitSettingsPair(UIStackView *pair, CGFloat width, UITraitCollection *traits);
 void M3FitSettingsSwitchRow(UIStackView *row, BOOL vertical);
 
+// Inline status for authorized local JSON import; no progress percentage is invented.
+@interface M3ImportStatusView : UIStackView
+@property(nonatomic,readonly) UILabel *messageLabel;
+@property(nonatomic,readonly) UIActivityIndicatorView *spinner;
+@end
+void M3ApplyImportPresentation(M3Button *button, M3ImportStatusView *status,
+                               YMCImportPresentation state, NSString *message);
 #ifdef YMC_GLASS_TESTING
 void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced);
 #endif

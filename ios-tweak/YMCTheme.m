@@ -503,3 +503,32 @@ void M3FitSettingsSwitchRow(UIStackView *row, BOOL vertical) {
         row.alignment=UIStackViewAlignmentCenter;
     }
 }
+
+@implementation M3ImportStatusView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if((self=[super initWithFrame:frame])){
+        self.axis=UILayoutConstraintAxisHorizontal;self.spacing=10;self.alignment=UIStackViewAlignmentTop;
+        _spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.color=M3(@"primary");_spinner.hidesWhenStopped=YES;_spinner.isAccessibilityElement=NO;
+        _messageLabel=M3SettingsLabel(@"bodyMedium",@"onSurfaceVariant",@"");
+        [_spinner setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [self addArrangedSubview:_spinner];[self addArrangedSubview:_messageLabel];
+        self.hidden=YES;
+    }return self;
+}
+@end
+void M3ApplyImportPresentation(M3Button *button, M3ImportStatusView *status,
+                               YMCImportPresentation state, NSString *message) {
+    if(!button||!status)return;
+    BOOL busy=YMCImportBusy(state);
+    button.enabled=!busy;button.alpha=busy?.55:1;
+    BOOL visible=state.phase!=YMCImportIdle;
+    status.hidden=!visible;
+    NSString *text=message?:@"";
+    if(state.phase==YMCImportChoosing)text=@"Выбор файла…";
+    else if(state.phase==YMCImportReading)text=@"Импортирую базу… Проверяю файл и сохраняю записи.";
+    if(![status.messageLabel.text isEqualToString:text])status.messageLabel.text=text;
+    BOOL animate=state.phase==YMCImportReading&&!UIAccessibilityIsReduceMotionEnabled();
+    if(animate){if(!status.spinner.isAnimating)[status.spinner startAnimating];}
+    else if(status.spinner.isAnimating)[status.spinner stopAnimating];
+}

@@ -152,6 +152,21 @@ static NSUInteger AddedGlassCount(UIView *v){
     NSCAssert(settingRow.axis==UILayoutConstraintAxisVertical,@"switch row must reflow");
     M3FitSettingsSwitchRow(settingRow,NO);
     NSCAssert(settingRow.axis==UILayoutConstraintAxisHorizontal,@"switch row must restore");
+    M3Button *importButton=[M3Button button:@"Импорт базы текстов" style:M3ButtonOutlined symbol:@"square.and.arrow.down"];
+    M3ImportStatusView *importStatus=[M3ImportStatusView new];
+    YMCImportPresentation state={0};
+    M3ApplyImportPresentation(importButton,importStatus,state,nil);
+    NSCAssert(importButton.enabled&&importStatus.hidden,@"idle import state incorrect");
+    uint64_t token=YMCImportBegin(&state);
+    M3ApplyImportPresentation(importButton,importStatus,state,nil);
+    NSCAssert(!importButton.enabled&&!importStatus.hidden&&!importStatus.spinner.isAnimating,@"picker busy state incorrect");
+    NSCAssert(YMCImportPicked(&state,token),@"picker transition failed");
+    M3ApplyImportPresentation(importButton,importStatus,state,nil);
+    NSCAssert(!importButton.enabled&&[importStatus.messageLabel.text hasPrefix:@"Импортирую"],@"reading status not shown");
+    if(!UIAccessibilityIsReduceMotionEnabled())NSCAssert(importStatus.spinner.isAnimating,@"reading spinner missing");
+    NSCAssert(YMCImportFinish(&state,token,NO),@"completion transition failed");
+    M3ApplyImportPresentation(importButton,importStatus,state,@"Файл больше 25 МБ.");
+    NSCAssert(importButton.enabled&&!importStatus.hidden&&!importStatus.spinner.isAnimating&&[importStatus.messageLabel.text isEqualToString:@"Файл больше 25 МБ."],@"failure status not retained");
     YMCNativeGlassTestSetReduceTransparency(NO);
     NSArray *args=NSProcessInfo.processInfo.arguments;BOOL after=[args containsObject:@"--after"];
     NSMutableArray *frames=[NSMutableArray array],*configs=[NSMutableArray array],*actions=[NSMutableArray array];
@@ -193,7 +208,7 @@ static NSUInteger AddedGlassCount(UIView *v){
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>

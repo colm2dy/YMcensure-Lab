@@ -20,5 +20,10 @@
 - Real settings buttons use width-aware multiline text and adaptive height (at least 44pt). Two-button rows become single-column when titles cannot fit or an accessibility text category is selected; switch labels gain full width at accessibility sizes.
 - Status chip text wraps and expands when large or narrow, preserving the status data and normal layout when room allows.
 - Runtime font-change notification requests a fresh sheet layout; regression fixture covers actual shared settings typography, button actions, bounds, pair layout, switch reflow and chips.
+## Iteration 5 — local lyrics import feedback
+- The real settings sheet keeps an inline status through choosing, reading and completion. Indeterminate activity instead of an invented percentage; the import button is disabled while active, and Reduce Motion suppresses the spinner.
+- Generation-based state rejects duplicate and stale picker/completion callbacks. Cancellation restores the host key window, the picker releases focus before long file work, and completion never replaces an unrelated dialog or unexpectedly reopens the sheet.
+- Distinguish invalid local file, file too large, unreadable/empty file and validation/storage failure. Existing atomic import continues to preserve manual texts and the previous base on failure. No new external lyrics sources or changes to playback.
+- Portable state-machine tests plus actual shared UIKit status view/button assertions in the simulator fixture.
 ## Next
-- Check CI; error/progress states, production panel visual preview, and real-device validation.
+- Check CI; production panel visual preview, and real-device validation.

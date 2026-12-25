@@ -119,10 +119,16 @@ static UIView *gInfoFill;
 static NSArray<M3Button *> *gSettingsButtons;
 static NSArray<UIStackView *> *gSettingsPairs, *gSettingsSwitchRows;
 static M3Button *gSettingsAuthor, *gSettingsChannel;
+static M3Button *gLyricsImportButton;
+static M3ImportStatusView *gLyricsImportStatus;
+static YMCImportPresentation gLyricsImport;
+static NSString *gLyricsImportMessage;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject <UIDocumentPickerDelegate>
 @property(nonatomic,weak) UIWindow *lyricsPickerPreviousWindow;
+@property(nonatomic,weak) UIDocumentPickerViewController *lyricsPickerController;
+@property(nonatomic) uint64_t lyricsPickerToken;
 + (instancetype)shared;
 - (void)dialogButton:(UIButton *)b;
 - (void)pillTap;
@@ -286,7 +292,10 @@ static void LayoutSheet(void) {
     gScroll.contentInset = UIEdgeInsetsMake(0, 0, si.bottom, 0);
 }
 
-static void Redraw(void) { UpdateExtrasUI(); LayoutPill(); LayoutSheet(); }
+static void Redraw(void) {
+    M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage);
+    UpdateExtrasUI(); LayoutPill(); LayoutSheet();
+}
 
 static void SetSheetOpen(BOOL open) {
     if (!gSheet || open == gSheetOpen) return;
@@ -554,15 +563,21 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 }
 
 - (void)importLyricsDatabase {
+    if(YMCImportBusy(gLyricsImport))return;
     NSInteger count=YMCImportedLyricsCount();
     NSString *status=count>=0?[NSString stringWithFormat:@"Сейчас записей: %ld. ",(long)count]:@"Текущая импортированная база недоступна. ";
     NSString *message=[status stringByAppendingString:@"Выберите JSON (версия 1, до 10 000 треков и 25 МБ). Новая база заменит только предыдущий импорт; тексты, добавленные вручную, сохранятся. Используйте данные, на которые у вас есть права."];
     ShowDialog(@"Импорт базы текстов",message,nil,@[@"Отмена",@"Выбрать"],^(NSInteger i){
-        if(i!=1||gRoot.presentedViewController)return;
+        if(i!=1||gRoot.presentedViewController||YMCImportBusy(gLyricsImport))return;
+        uint64_t token=YMCImportBegin(&gLyricsImport);
+        if(!token)return;
+        self.lyricsPickerToken=token;gLyricsImportMessage=nil;
+        Redraw();
         for(UIWindow *w in gWindow.windowScene.windows)if(w.isKeyWindow&&w!=gWindow){self.lyricsPickerPreviousWindow=w;break;}
         [gWindow makeKeyWindow];
         UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
         picker.allowsMultipleSelection=NO;picker.delegate=self;
+        self.lyricsPickerController=picker;
         [gRoot presentViewController:picker animated:YES completion:nil];
     });
 }
@@ -572,28 +587,57 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     if(previous)[previous makeKeyWindow];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self restoreLyricsPickerWindow];});
+    if(controller!=self.lyricsPickerController)return;
+    self.lyricsPickerController=nil;
+    uint64_t token=self.lyricsPickerToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(!YMCImportCancel(&gLyricsImport,token))return;
+        [self restoreLyricsPickerWindow];gLyricsImportMessage=nil;Redraw();
+    });
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if(controller!=self.lyricsPickerController)return;
     NSURL *url=urls.firstObject;
-    if(!url){[self restoreLyricsPickerWindow];return;}
+    if(!url){[self documentPickerWasCancelled:controller];return;}
+    uint64_t token=self.lyricsPickerToken;
+    self.lyricsPickerController=nil;
+    if(!YMCImportPicked(&gLyricsImport,token))return;
+    Redraw();
+    // Restore the host's key window after the picker closes, independently of
+    // potentially slow file coordination. The busy guard stays until completion.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(gLyricsImport.generation==token)[self restoreLyricsPickerWindow];
+    });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         BOOL scoped=[url startAccessingSecurityScopedResource];__block NSInteger count=-1;
+        __block NSString *failure=@"Не удалось открыть выбранный файл.";
         @try {
             NSFileCoordinator *coordinator=[[NSFileCoordinator alloc]initWithFilePresenter:nil];
             [coordinator coordinateReadingItemAtURL:url options:0 error:nil byAccessor:^(NSURL *file){
                 NSNumber *size=nil,*regular=nil;
-                if(![file getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||
-                   ![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil]||
-                   !regular.boolValue||size.unsignedLongLongValue>25ULL*1024*1024)return;
+                if(!file.isFileURL||![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil]||!regular.boolValue){
+                    failure=@"Выберите обычный локальный JSON-файл.";return;
+                }
+                if(![file getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||!size){failure=@"Не удалось узнать размер файла.";return;}
+                if(size.unsignedLongLongValue>25ULL*1024*1024){failure=@"Файл больше 25 МБ.";return;}
                 NSData *data=[NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
-                if(data)count=YMCImportLyricsDatabaseData(data);
+                if(!data.length){failure=@"Файл пуст или недоступен для чтения.";return;}
+                if(data.length>25ULL*1024*1024){failure=@"Файл больше 25 МБ.";return;}
+                count=YMCImportLyricsDatabaseData(data);
+                if(count<0)failure=@"JSON не соответствует формату базы или не удалось сохранить файл.";
             }];
+        } @catch(NSException *exception) {
+            count=-1;failure=@"Не удалось обработать выбранный файл.";
         } @finally {if(scoped)[url stopAccessingSecurityScopedResource];}
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            if(!YMCImportFinish(&gLyricsImport,token,count>=0))return;
             [self restoreLyricsPickerWindow];
-            if(count>=0)ShowDialog(@"База импортирована",[NSString stringWithFormat:@"Записей: %ld. Переключите трек или обновите страницу, чтобы штатная кнопка текстов появилась у найденных записей.",(long)count],nil,@[@"OK"],nil);
-            else ShowDialog(@"Импорт не удался",@"Проверьте формат JSON, размер файла и свободное место. Старая база и ручные тексты не изменены.",nil,@[@"OK"],nil);
+            gLyricsImportMessage=count>=0?[NSString stringWithFormat:@"База импортирована · %ld записей. Переключите трек или обновите страницу.",(long)count]:
+                [NSString stringWithFormat:@"Импорт не удался. %@ Старая база и ручные тексты не изменены.",failure];
+            Redraw();
+            // Do not steal focus or replace a dialog if the user moved on.
+            if(gSheetOpen&&!gDlg&&UIAccessibilityIsVoiceOverRunning())
+                UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,gLyricsImportMessage);
         });
     });
 }
@@ -976,6 +1020,8 @@ static void BuildUI(UIWindowScene *scene) {
     [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
     M3Button *importLyrics = [M3Button button:@"Импорт базы текстов" style:M3ButtonOutlined symbol:@"square.and.arrow.down"];
     [importLyrics addTarget:act action:@selector(importLyricsDatabase) forControlEvents:UIControlEventTouchUpInside];
+    gLyricsImportButton=importLyrics;
+    gLyricsImportStatus=[M3ImportStatusView new];
  
 
     // действия
@@ -1012,7 +1058,7 @@ static void BuildUI(UIWindowScene *scene) {
     UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock]);
     gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
     [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
-    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics, importLyrics]];
+    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics, importLyrics,gLyricsImportStatus]];
     if(@available(iOS 26.0,*)){
         UIStackView *glassRow=SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass);
         [playerRows insertObject:glassRow atIndex:0]; [switchRows addObject:glassRow];
@@ -1100,7 +1146,7 @@ void YMCUIStart(BOOL safeMode) {
         dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; Redraw(); });
     }];
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
-    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { LayoutPill(); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage); LayoutPill(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         LayoutPill();
         if (UIAccessibilityIsVoiceOverRunning()) [gCollapseTimer invalidate];
