@@ -169,6 +169,7 @@ static __weak UIWindow *gDialogReturnWindow;
 static uint64_t gDialogReturnGeneration;
 static BOOL gSheetTransitionPending;
 static UIView *gDlg; // shared accessibility/presentation ownership
+static uint64_t gDialogPresentationSerial;
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
 static id gExtrasObserver;
 #ifdef YMC_GLASS_TESTING
@@ -641,9 +642,18 @@ static UITextField *FocusedField(UIView *v) {
 }
 @end
 
+// The fade can finish after a new dialog, sheet transition, or overlay
+// rebuild. Only the originating window/generations may request focus.
+static UIView *DismissedDialogFocusTarget(UIWindow *window,uint64_t sheetGeneration,uint64_t dialogSerial){
+    if(!window||window!=gWindow||!window.windowScene||sheetGeneration!=gSheetTransitionGeneration||
+        dialogSerial!=gDialogPresentationSerial)return nil;
+    return UnderlyingFocusTarget();
+}
 static void DismissDialog(void) {
     UIView *d=gDlg;
     if(!d)return;
+    __weak UIWindow *dismissalWindow=gWindow;
+    uint64_t dismissalGeneration=gSheetTransitionGeneration,dismissalSerial=gDialogPresentationSerial;
     gDlg=nil;
     gDlgField=nil;
     gDlgHandler=nil;
@@ -657,7 +667,7 @@ static void DismissDialog(void) {
     void (^done)(BOOL)=^(BOOL finished){
         [d removeFromSuperview];
         dispatch_async(dispatch_get_main_queue(),^{
-            UIView *focus=UnderlyingFocusTarget();
+            UIView *focus=DismissedDialogFocusTarget(dismissalWindow,dismissalGeneration,dismissalSerial);
             if(focus&&UIAccessibilityIsVoiceOverRunning())
                 UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,focus);
         });
@@ -669,6 +679,7 @@ static void DismissDialog(void) {
 static void ShowDialog(NSString *title, NSString *body, UIView *accessory, NSArray<NSString *> *buttons, void (^handler)(NSInteger)) {
     if(!gRoot)return;
     DismissDialog();
+    ++gDialogPresentationSerial;
     gDlgHandler=[handler copy];
     gDlgField=accessory?FindField(accessory):nil;
 

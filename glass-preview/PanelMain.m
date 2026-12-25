@@ -349,15 +349,25 @@ static void CheckDialogFocusWhileScrolled(void) {
     CGFloat offset=gScroll.contentOffset.y;
     RememberDialogReturnFocus(origin);
     ShowDialog(@"DEMO",@"Локальная проверка возврата фокуса",nil,@[@"OK"],nil);
+    UIWindow *dismissalWindow=gWindow;
+    uint64_t dismissalGeneration=gSheetTransitionGeneration,dismissalSerial=gDialogPresentationSerial;
     NSCAssert(UnderlyingFocusTarget()==nil,@"Dialog must own accessibility focus");
     YMCDialogContentHost *host=CheckDialogLayout(YES);
     [host.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
-    NSCAssert(UnderlyingFocusTarget()==origin&&fabs(gScroll.contentOffset.y-offset)<1,
+    NSCAssert(DismissedDialogFocusTarget(dismissalWindow,dismissalGeneration,dismissalSerial)==origin&&fabs(gScroll.contentOffset.y-offset)<1,
         @"Dialog return must retain initiating control and scroll location");
+    ShowDialog(@"DEMO",@"Следующий локальный диалог",nil,@[@"OK"],nil);
+    [((YMCDialogContentHost *)gDlg.subviews.firstObject).actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!DismissedDialogFocusTarget(dismissalWindow,dismissalGeneration,dismissalSerial),
+        @"Old fade may not retarget a replacement that already closed");
+    uint64_t latestSerial=gDialogPresentationSerial;
     // The same anchor is no longer valid when it scrolls out of view.
     [gScroll setContentOffset:CGPointZero animated:NO];
     UIView *fallback=UnderlyingFocusTarget();
     NSCAssert(fallback&&fallback!=origin&&VisibleSheetFocus(fallback),@"Offscreen return target must use reachable fallback");
+    SetSheetOpen(NO);SetSheetOpen(YES);FlushLayout();
+    NSCAssert(!DismissedDialogFocusTarget(dismissalWindow,dismissalGeneration,latestSerial),
+        @"Old fade may not post focus after sheet reopens");
     RememberDialogReturnFocus(nil);
 }
 static void CheckSyntheticDialogs(BOOL keepOpen) {
@@ -750,6 +760,7 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
     UITextField *field=Field(@"DEMO",@"Локальное поле",@"Пример",UIKeyboardTypeDefault);
     ShowDialog(@"DEMO",@"Локальная проверка отсоединения",field,@[@"OK"],^(NSInteger index){oldHandlerCalled=YES;});
     UIView *oldDialog=gDlg;
+    uint64_t oldDialogGeneration=gSheetTransitionGeneration,oldDialogSerial=gDialogPresentationSerial;
     NSCAssert(oldDialog&&gDlgField==field,@"Expected inert custom dialog before detachment");
     gPillDragging=YES;gPillExpanded=YES;SchedulePillCollapse();
 
@@ -759,6 +770,9 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
     NSCAssert(previous.windowScene==nil,@"Overlay did not detach");
     EnsureWindow();PrepareRebuiltFixture();
     CheckFreshOverlay(previous,scene,selection,chips);
+    NSCAssert(!DismissedDialogFocusTarget(previous,oldDialogGeneration,oldDialogSerial)&&
+        !DismissedDialogFocusTarget(previous,gSheetTransitionGeneration,gDialogPresentationSerial),
+        @"Retired dismissal window must not retarget rebuilt overlay");
     NSCAssert(gRoot!=previousRoot&&gScroll!=oldScroll&&gInfoRow!=oldInfo&&[gInfoSig isEqualToString:oldSignature],@"Old window view/cache reused instead of rebuilt");
     NSCAssert(!previousRoot.onLayout&&!previousRoot.onEscape&&!previous.rootViewController,@"Retired root retained active callbacks/hierarchy");
     NSCAssert(!gDlg&&!gDlgField&&!gDlgHandler&&!gPrevKey&&!oldDialog.superview&&!oldHandlerCalled,@"Retired custom dialog or key-window state survived");
