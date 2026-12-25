@@ -11,12 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash ios-tweak/build.sh
+      # Keep the actual packaged dylib available beyond the visual review.
       - uses: actions/upload-artifact@v4
         with:
           name: tweak
           path: ios-tweak/YMcensure.dylib
           if-no-files-found: error
           retention-days: 7
+      # Review full visual artifacts promptly; compact facts/logs below
+      # remain available for a week. This does not change any test.
       - name: Simulator control and host-button regression checks
         run: bash glass-preview/run.sh
       - uses: actions/upload-artifact@v4
@@ -24,7 +27,7 @@ jobs:
           name: glass-preview
           path: glass-preview/build/screens/*.png
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
       - name: Actual settings panel simulator fixture
         run: bash glass-preview/run-panel.sh
       - uses: actions/upload-artifact@v4
@@ -33,7 +36,7 @@ jobs:
           name: actual-panel-preview
           path: glass-preview/build/panel-screens/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
       - name: Native glass compatibility visual A/B
         run: bash glass-preview/run-compatibility.sh
       - name: Record incomplete glass diagnostic coverage
@@ -43,12 +46,38 @@ jobs:
             mkdir -p glass-preview/build/compatibility-probe
             echo "NOT COVERED: glass compatibility A/B did not complete; see job logs." > glass-preview/build/compatibility-probe/not-covered.txt
           fi
+          # Keep compact counts, not another copy of the full simulator log.
+          mkdir -p glass-preview/build/validation-summary
+          log=glass-preview/build/panel-screens/runtime.log
+          summary=glass-preview/build/validation-summary/runtime-summary.txt
+          if [[ -s "$log" ]]; then
+            {
+              printf 'Auto Layout warning lines: %s\n' "$(grep -ci 'Unable to simultaneously satisfy constraints' "$log" || true)"
+              printf 'Assertion failure lines: %s\n' "$(grep -ci 'Assertion failure' "$log" || true)"
+              echo 'Counts refer to the captured simulator runtime log; full log is in actual-panel-preview.'
+            } > "$summary"
+          else
+            echo 'Simulator runtime log unavailable; inspect the workflow job output.' > "$summary"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: glass-compatibility-probe
           path: |
             glass-preview/build/compatibility-probe/*.png
+            glass-preview/build/compatibility-probe/*.json
+            glass-preview/build/compatibility-probe/*.plist
+            glass-preview/build/compatibility-probe/*.txt
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Preserve compact validation evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-summary
+          path: |
+            glass-preview/build/panel-screens/*.txt
+            glass-preview/build/validation-summary/runtime-summary.txt
             glass-preview/build/compatibility-probe/*.json
             glass-preview/build/compatibility-probe/*.plist
             glass-preview/build/compatibility-probe/*.txt
