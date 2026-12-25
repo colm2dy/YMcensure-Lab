@@ -57,3 +57,48 @@ assert.equal(reduce(null,{...base,listCount:-1},at).reportedCount,null);
 assert.equal(reduce(null,{...base,listCount:3,listReloadError:'timeout'},at).phase,'failed');
 assert.equal(reduce(s,{...base,listCount:12},at+500).completion,null); // ordinary renders never invent refresh toast
 console.log('PASS: UI-only waiting, unverified count, manual empty/ready, failed timeout, retained status, unreachable/recovery, disconnect/staleness, unknown individual ID');
+
+// The text comes from the actual embedded UI; no native client, data or IPC.
+const presentation = html.match(/\/\/ BEGIN DESKTOP_LIST_STATUS_PRESENTATION([\s\S]*?)\/\/ END DESKTOP_LIST_STATUS_PRESENTATION/);
+assert.ok(presentation);
+const { describe, next } = vm.runInNewContext(presentation[1] +
+  '\n({ describe:describeDesktopListStatus, next:desktopListNextAction })',
+  { num:n => String(n), fmtTime:() => '12:00' });
+const manualPath = '⋯ у трека → «Подменить трек» → «Подменить аудио»';
+for (const phase of ['waiting','unverified','empty','stale','failed']) {
+  const hint = next({phase}, true);
+  assert.match(hint, /«Обновить список»/);
+  assert.ok(hint.includes(manualPath));
+  assert.match(hint, /свой аудиофайл, который вы вправе использовать/);
+}
+const readyHint = next({phase:'ready'}, true);
+assert.ok(readyHint.includes(manualPath));
+assert.match(readyHint, /Если нужной записи нет/); // conditional, not a count-based inference
+assert.doesNotMatch(readyHint, /«Обновить список»/);
+assert.equal(next({phase:'refreshing'}, true), 'Дождитесь завершения обновления.');
+for (const [phase, reachable] of [
+  ['disconnected', false], ['unreachable', false], ['unreachable', true], ['failed', false]
+]) {
+  const hint = next({phase}, reachable);
+  assert.match(hint, /Проверьте/);
+  assert.doesNotMatch(hint, /«Обновить список»|Подменить аудио/);
+}
+const confirmedText = describe(s, true);
+assert.match(confirmedText, /последнее обновление списка подтверждено/);
+assert.match(confirmedText, /записей по данным клиента: 12/);
+assert.match(confirmedText, /последнее подтверждение: 12 · 12:00/);
+assert.match(confirmedText, /наличие конкретного ID и воспроизведение не проверены/);
+const failedText = describe(reduce(s,{...base,listCount:0,listReloadError:'timeout'},at+500),true);
+assert.match(failedText, /обновление не подтверждено/);
+assert.match(failedText, /последнее подтверждение: 12 · 12:00/);
+assert.match(failedText, /записей по данным клиента: 0/);
+const disconnectedText = describe(reduce(s,{...base,connected:false},at+500),false);
+assert.doesNotMatch(disconnectedText, /записей по данным клиента/);
+assert.match(disconnectedText, /последнее подтверждение: 12/);
+// Exactly the existing operation and disabled condition; only labels changed.
+assert.match(html, /data-act="reloadList" id="b-reload-list" title="Обновить список:[^"]+">Обновить список<\/button>/);
+assert.match(html, /\$\('b-reload-list'\)\.disabled = reloading \|\| !s\.connected;/);
+assert.match(html, /\$\('b-reload-list'\)\.textContent = reloading \? 'Обновляем список…' : 'Обновить список';/);
+assert.match(html, /describeDesktopListStatus\(desktopListStatus, s\.reachable === true\)/);
+assert.doesNotMatch(html, /обновляем треки…|>обновить треки<|: 'обновить треки'/);
+console.log('PASS: existing native menu for own files, contextual next steps, retained counts, unchanged reload action, no inferred playback');

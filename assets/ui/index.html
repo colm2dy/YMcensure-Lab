@@ -445,7 +445,7 @@ button:disabled{cursor:default;opacity:.5}
           <button class="btn" data-act="install" id="b-reinstall">переустановить</button>
           <button class="btn" data-act="remove" id="b-remove">удалить патч</button>
           <button class="btn" data-act="restartYM" id="b-restart">перезапустить яндекс музыку</button>
-          <button class="btn" data-act="reloadList" id="b-reload-list" title="яндекс музыка сама берёт свежий список замен раз в 10 минут — так сразу">обновить треки</button>
+          <button class="btn" data-act="reloadList" id="b-reload-list" title="Обновить список: запросить новые записи, не проверяя воспроизведение">Обновить список</button>
         </div>
       </div>
     </section>
@@ -600,7 +600,21 @@ function reduceDesktopListStatus(previous, snapshot, now) {
 }
 // END DESKTOP_LIST_STATUS_REDUCER
 let desktopListStatus = null;
-function describeDesktopListStatus(state) {
+// BEGIN DESKTOP_LIST_STATUS_PRESENTATION
+// A view-only next step, using existing controls and the documented native menu.
+// Never infer that a particular track is missing from the list's total count.
+function desktopListNextAction(state, reachable) {
+  if (state.phase === 'disconnected')
+    return 'Проверьте, запущена ли Яндекс Музыка и есть ли связь с клиентом.';
+  if (state.phase === 'refreshing')
+    return 'Дождитесь завершения обновления.';
+  if (state.phase === 'unreachable' || !reachable)
+    return 'Проверьте доступность источника списка и связь с клиентом.';
+  const manual = 'Если нужной записи нет и у вас есть свой аудиофайл, который вы вправе использовать: ⋯ у трека → «Подменить трек» → «Подменить аудио».';
+  if (state.phase === 'ready') return manual;
+  return 'В настройках, раздел «патч», выберите «Обновить список». ' + manual;
+}
+function describeDesktopListStatus(state, reachable) {
   const phases = {
     disconnected: 'нет связи с клиентом; список не проверен',
     refreshing: 'обновляется список записей…',
@@ -618,8 +632,9 @@ function describeDesktopListStatus(state) {
   if (state.lastConfirmed)
     details.push(`последнее подтверждение: ${num(state.lastConfirmed.count)} · ${fmtTime(state.lastConfirmed.observedAt)}`);
   details.push('наличие конкретного ID и воспроизведение не проверены');
-  return details.join('. ') + '.';
+  return details.join('. ') + '. ' + desktopListNextAction(state, reachable);
 }
+// END DESKTOP_LIST_STATUS_PRESENTATION
 
 function cover(src, size) {
   const st = `width:${size}px;height:${size}px;border-radius:${size > 40 ? 8 : 6}px`;
@@ -753,7 +768,7 @@ function render() {
   $('err-text').textContent = s.error || '';
   desktopListStatus = reduceDesktopListStatus(desktopListStatus, s, Date.now());
   $('list-status').hidden = s.patch !== 'ok' && !desktopListStatus.lastConfirmed;
-  const listStatusText = describeDesktopListStatus(desktopListStatus);
+  const listStatusText = describeDesktopListStatus(desktopListStatus, s.reachable === true);
   if ($('list-status-text').textContent !== listStatusText) $('list-status-text').textContent = listStatusText;
 
   const np = s.nowPlaying;
@@ -811,13 +826,13 @@ function render() {
   $('b-reinstall').textContent = s.patch === 'ok' ? 'переустановить' : 'установить';
   $('b-remove').disabled = busy || noym || s.patch === 'none';
   $('b-restart').disabled = busy || noym;
-  // список замен: яндекс музыка сама берёт свежий раз в 10 минут, кнопка — сразу
+  // Обновление списка не является проверкой наличия отдельного ID или воспроизведения.
   const reloading = !!s.listReloading;
   if (desktopListStatus.completion === 'confirmed')
     toast(desktopListStatus.reportedCount === 0 ? 'обновление подтверждено: список пуст' : `обновление подтверждено: записей ${num(desktopListStatus.reportedCount)}`);
   else if (desktopListStatus.completion === 'failed') toast(s.listReloadError || 'результат обновления не подтверждён');
   $('b-reload-list').disabled = reloading || !s.connected;
-  $('b-reload-list').textContent = reloading ? 'обновляем треки…' : 'обновить треки';
+  $('b-reload-list').textContent = reloading ? 'Обновляем список…' : 'Обновить список';
 
   // инфо
   if (!$('about-sub').dataset.ready) {
