@@ -31,7 +31,6 @@ static NSString *gCurrentTid;         // трек, который сейчас �
 static void (^gRefresh)(void);
 static BOOL gPlayerHooked;
 static NSString *gInfoSig;
-static UILabel *Lbl(NSString *style, NSString *color, NSString *text);
 static void UpdateExtrasUI(void);
 
 BOOL YMCEnabled(void) {
@@ -345,69 +344,175 @@ static UITextField *FindField(UIView *v) {
     return nil;
 }
 
+// The keyboard guide constrains this entire host to the usable viewport.
+// Its stack lives in a scroll view so long messages and all actions remain
+// available even in landscape, at accessibility sizes, or while editing.
+@interface YMCDialogContentHost : UIView
+@property(nonatomic,strong) UIView *card;
+@property(nonatomic,strong) UIScrollView *scroll;
+@property(nonatomic,strong) UIStackView *stack, *buttonRow;
+@property(nonatomic,strong) NSArray<M3Button *> *actions;
+@property(nonatomic) CGSize lastViewport;
+@end
+
+static UITextField *FocusedField(UIView *v) {
+    if ([v isKindOfClass:UITextField.class] && v.isFirstResponder) return (UITextField *)v;
+    for (UIView *s in v.subviews) { UITextField *f=FocusedField(s); if(f)return f; }
+    return nil;
+}
+
+@implementation YMCDialogContentHost
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if(![previous.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory])
+        [self setNeedsLayout];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if(self.bounds.size.width<=0 || self.bounds.size.height<=0){self.card.hidden=YES;return;}
+    self.card.hidden=NO;
+    CGFloat cardWidth=MIN(400,self.bounds.size.width);
+    CGFloat padding=MIN(20,cardWidth*.1), width=MAX(1,cardWidth-2*padding);
+    UITraitCollection *traits=self.traitCollection;
+    NSUInteger count=self.actions.count;
+    CGFloat cell=MAX(1,(width-self.buttonRow.spacing*MAX(0,(NSInteger)count-1))/MAX((NSUInteger)1,count));
+    BOOL vertical=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
+    for(M3Button *button in self.actions)
+        if([button settingsNaturalWidthForTraits:traits]>cell)vertical=YES;
+    self.buttonRow.axis=vertical?UILayoutConstraintAxisVertical:UILayoutConstraintAxisHorizontal;
+    self.buttonRow.distribution=vertical?UIStackViewDistributionFill:UIStackViewDistributionFillEqually;
+    for(M3Button *button in self.actions)
+        [button fitSettingsWidth:vertical?width:cell traits:traits];
+    for(UIView *item in self.stack.arrangedSubviews)
+        if([item isKindOfClass:UILabel.class])((UILabel *)item).preferredMaxLayoutWidth=width;
+    CGSize fit=[self.stack systemLayoutSizeFittingSize:CGSizeMake(width,0)
+                         withHorizontalFittingPriority:UILayoutPriorityRequired
+                               verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat contentHeight=ceil(MAX(0,fit.height))+2*padding;
+    CGFloat height=MIN(contentHeight,self.bounds.size.height);
+    self.card.frame=CGRectMake((self.bounds.size.width-cardWidth)/2,(self.bounds.size.height-height)/2,cardWidth,height);
+    self.card.layer.shadowPath=[UIBezierPath bezierPathWithRoundedRect:self.card.bounds cornerRadius:self.card.layer.cornerRadius].CGPath;
+    self.scroll.frame=self.card.bounds;
+    self.stack.frame=CGRectMake(padding,padding,width,MAX(0,contentHeight-2*padding));
+    self.scroll.contentSize=CGSizeMake(cardWidth,contentHeight);
+    [self.stack layoutIfNeeded];
+    BOOL resized=!CGSizeEqualToSize(self.lastViewport,self.scroll.bounds.size);
+    self.lastViewport=self.scroll.bounds.size;
+    if(resized) {
+        CGFloat end=MAX(0,contentHeight-height);
+        if(self.scroll.contentOffset.y>end)[self.scroll setContentOffset:CGPointMake(0,end) animated:NO];
+        UITextField *field=FocusedField(self.stack);
+        if(field)[self.scroll scrollRectToVisible:CGRectInset([field convertRect:field.bounds toView:self.scroll],0,-8) animated:NO];
+    }
+}
+@end
+
 static void DismissDialog(void) {
-    UIView *d = gDlg; gDlg = nil;
-    if (gPrevKey) { [gPrevKey makeKeyWindow]; gPrevKey = nil; }
-    if (!d) return;
-    [UIView animateWithDuration:0.2 animations:^{ d.alpha = 0; } completion:^(BOOL f) { [d removeFromSuperview]; }];
+    UIView *d=gDlg;
+    if(!d)return;
+    gDlg=nil;
+    gDlgField=nil;
+    gDlgHandler=nil;
+    [d endEditing:YES];
+    if(gPrevKey){[gPrevKey makeKeyWindow];gPrevKey=nil;}
+    d.userInteractionEnabled=NO;
+    d.accessibilityViewIsModal=NO;
+    d.accessibilityElementsHidden=YES;
+    gSheet.accessibilityElementsHidden=NO;
+    gPillHost.accessibilityElementsHidden=gSheetOpen;
+    void (^done)(BOOL)=^(BOOL finished){
+        [d removeFromSuperview];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(!gDlg&&UIAccessibilityIsVoiceOverRunning())
+                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,gSheetOpen?(id)gSheetTitle:(id)gPillHost);
+        });
+    };
+    if(UIAccessibilityIsReduceMotionEnabled()){d.alpha=0;done(YES);}
+    else [UIView animateWithDuration:.2 animations:^{d.alpha=0;} completion:done];
 }
 
 static void ShowDialog(NSString *title, NSString *body, UIView *accessory, NSArray<NSString *> *buttons, void (^handler)(NSInteger)) {
-    if (!gRoot) return;
+    if(!gRoot)return;
     DismissDialog();
-    gDlgHandler = [handler copy];
-    gDlgField = accessory ? FindField(accessory) : nil;
+    gDlgHandler=[handler copy];
+    gDlgField=accessory?FindField(accessory):nil;
 
-    UIView *scrim = [[UIView alloc] initWithFrame:gRoot.view.bounds];
-    scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    scrim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
-    UIView *card = [UIView new];
-    card.translatesAutoresizingMaskIntoConstraints = NO;
-    card.backgroundColor = M3(@"surfaceContainerHigh");
-    card.layer.cornerRadius = 28;
-    M3Elevate(card, 3);
+    UIView *scrim=[[UIView alloc]initWithFrame:gRoot.view.bounds];
+    scrim.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    scrim.backgroundColor=[UIColor colorWithWhite:0 alpha:.5];
+    scrim.accessibilityViewIsModal=YES;
+    YMCDialogContentHost *host=[YMCDialogContentHost new];
+    host.translatesAutoresizingMaskIntoConstraints=NO;
+    UIView *card=[UIView new];
+    card.backgroundColor=M3(@"surfaceContainerHigh");card.layer.cornerRadius=28;
+    card.layer.cornerCurve=kCACornerCurveContinuous;
+    M3Elevate(card,3);
+    UIScrollView *scroll=[UIScrollView new];
+    scroll.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
+    scroll.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
+    scroll.clipsToBounds=YES;scroll.layer.cornerRadius=28;scroll.layer.cornerCurve=kCACornerCurveContinuous;
 
-    NSMutableArray *items = [NSMutableArray arrayWithObject:Lbl(@"headlineSmall", @"onSurface", title)];
-    if (body.length) [items addObject:Lbl(@"bodyMedium", @"onSurfaceVariant", body)];
-    if (accessory) [items addObject:accessory];
-    UIStackView *btns = [UIStackView new];
-    btns.axis = UILayoutConstraintAxisHorizontal; btns.spacing = 4; btns.alignment = UIStackViewAlignmentCenter;
-    UIView *spacer = [UIView new];
-    [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    [btns addArrangedSubview:spacer];
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        M3Button *b = [M3Button button:buttons[i] style:M3ButtonText symbol:nil];
-        b.tag = (NSInteger)i;
-        [b addTarget:[YMCActions shared] action:@selector(dialogButton:) forControlEvents:UIControlEventTouchUpInside];
-        [b.heightAnchor constraintEqualToConstant:40].active = YES;
-        [btns addArrangedSubview:b];
+    UILabel *heading=M3SettingsLabel(@"headlineSmall",@"onSurface",title);
+    heading.accessibilityTraits|=UIAccessibilityTraitHeader;
+    NSMutableArray *items=[NSMutableArray arrayWithObject:heading];
+    if(body.length)[items addObject:M3SettingsLabel(@"bodyMedium",@"onSurfaceVariant",body)];
+    if(accessory)[items addObject:accessory];
+    UIStackView *btns=[UIStackView new];
+    btns.axis=UILayoutConstraintAxisHorizontal;btns.spacing=4;btns.alignment=UIStackViewAlignmentFill;
+    NSMutableArray<M3Button *> *actionViews=[NSMutableArray array];
+    for(NSUInteger i=0;i<buttons.count;i++){
+        M3Button *button=[M3Button button:buttons[i] style:M3ButtonText symbol:nil];
+        button.tag=(NSInteger)i;
+        [button addTarget:[YMCActions shared] action:@selector(dialogButton:) forControlEvents:UIControlEventTouchUpInside];
+        [btns addArrangedSubview:button];[actionViews addObject:button];
     }
     [items addObject:btns];
-    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:items];
-    st.axis = UILayoutConstraintAxisVertical; st.spacing = 14;
-    st.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:st];
-    [scrim addSubview:card];
-    [NSLayoutConstraint activateConstraints:@[
-        [st.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24],
-        [st.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24],
-        [st.topAnchor constraintEqualToAnchor:card.topAnchor constant:24],
-        [st.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
-        [card.centerXAnchor constraintEqualToAnchor:scrim.centerXAnchor],
-        [card.centerYAnchor constraintEqualToAnchor:scrim.centerYAnchor constant:-60],
-        [card.widthAnchor constraintEqualToConstant:MIN(gRoot.view.bounds.size.width - 48, 400)],
-    ]];
+    UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:items];
+    stack.axis=UILayoutConstraintAxisVertical;stack.spacing=14;
+
+    host.card=card;host.scroll=scroll;host.stack=stack;host.buttonRow=btns;host.actions=actionViews;
+    [scroll addSubview:stack];[card addSubview:scroll];[host addSubview:card];[scrim addSubview:host];
     [gRoot.view addSubview:scrim];
-    gDlg = scrim;
-    scrim.alpha = 0;
-    card.transform = CGAffineTransformMakeScale(0.92, 0.92);
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:0 animations:^{
-        scrim.alpha = 1; card.transform = CGAffineTransformIdentity;
-    } completion:nil];
-    if (gDlgField) {
-        for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow && w != gWindow) { gPrevKey = w; break; }
+    UILayoutGuide *safe=scrim.safeAreaLayoutGuide;
+    // Let the host shrink when a software keyboard appears; the low-priority
+    // preference keeps the same full-height safe area with no keyboard.
+    NSLayoutConstraint *preferBottom=[host.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12];
+    preferBottom.priority=UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *aboveKeyboard=[host.bottomAnchor constraintLessThanOrEqualToAnchor:scrim.keyboardLayoutGuide.topAnchor constant:-12];
+    aboveKeyboard.priority=999;
+    [NSLayoutConstraint activateConstraints:@[
+        [host.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [host.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [host.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [host.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-12],
+        [host.heightAnchor constraintGreaterThanOrEqualToConstant:0],
+        preferBottom,aboveKeyboard,
+    ]];
+    gDlg=scrim;
+    gSheet.accessibilityElementsHidden=YES;
+    gPillHost.accessibilityElementsHidden=YES;
+    [gRoot.view layoutIfNeeded];
+    void (^shown)(BOOL)=^(BOOL finished){
+        if(gDlg==scrim&&UIAccessibilityIsVoiceOverRunning())
+            UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,heading);
+    };
+    if(UIAccessibilityIsReduceMotionEnabled())shown(YES);
+    else {
+        scrim.alpha=0;
+        // The card is framed by layout as the keyboard/rotation changes;
+        // fade the scrim without transforming that coordinate system.
+        [UIView animateWithDuration:.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{scrim.alpha=1;} completion:shown];
+    }
+    if(gDlgField){
+        for(UIWindow *w in gWindow.windowScene.windows)if(w.isKeyWindow&&w!=gWindow){gPrevKey=w;break;}
         [gWindow makeKeyWindow];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [gDlgField becomeFirstResponder]; });
+        UITextField *field=gDlgField;
+        // Don't steal the next dialog's focus if this one closes early.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            if(gDlg!=scrim||gDlgField!=field||UIAccessibilityIsVoiceOverRunning())return;
+            [field becomeFirstResponder];
+            [host.scroll scrollRectToVisible:CGRectInset([field convertRect:field.bounds toView:host.scroll],0,-8) animated:NO];
+        });
     }
 }
 
@@ -453,10 +558,8 @@ static void Haptic(void) {
 }
 - (void)dialogButton:(UIButton *)b {
     void (^h)(NSInteger) = gDlgHandler; gDlgHandler = nil;
-    UITextField *keep = gDlgField;
     DismissDialog();
     if (h) h(b.tag);
-    if (gDlgField == keep) gDlgField = nil;
 }
 - (void)blockChanged:(M3Switch *)s { YMCSetBlockAnalytics(s.on); Redraw(); }
 - (void)copyTrack {
@@ -531,17 +634,35 @@ static void Haptic(void) {
     vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(gRoot.view.bounds), CGRectGetMidY(gRoot.view.bounds), 1, 1);
     [gRoot presentViewController:vc animated:YES completion:nil];
 }
+@interface YMCDialogTextField : UITextField
+@end
+@implementation YMCDialogTextField
+- (CGSize)intrinsicContentSize {
+    CGSize size=[super intrinsicContentSize];
+    size.height=MAX(48,ceil(self.font.lineHeight)+16);
+    return size;
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if(![previous.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory]){
+        self.font=M3SettingsFont(@"bodyMedium",self.traitCollection);
+        [self invalidateIntrinsicContentSize];
+    }
+}
+@end
+
 static UITextField *Field(NSString *text, NSString *placeholder, UIKeyboardType kb) {
-    UITextField *tf = [UITextField new];
+    UITextField *tf = [YMCDialogTextField new];
     tf.text = text;
     tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder attributes:@{NSForegroundColorAttributeName: M3(@"onSurfaceVariant")}];
-    tf.font = M3Font(@"bodyMedium"); tf.textColor = M3(@"onSurface");
+    tf.font = M3SettingsFont(@"bodyMedium",gRoot.traitCollection); tf.adjustsFontForContentSizeCategory=YES; tf.textColor = M3(@"onSurface");
     tf.backgroundColor = M3(@"surfaceContainerHighest");
     tf.layer.cornerRadius = 12;
     tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 10)]; tf.leftViewMode = UITextFieldViewModeAlways;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo;
     tf.keyboardType = kb; tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-    [tf.heightAnchor constraintEqualToConstant:48].active = YES;
+    [tf.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+    [tf setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     return tf;
 }
 
@@ -792,12 +913,6 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 }
 @end
 
-static UILabel *Lbl(NSString *style, NSString *color, NSString *text) {
-    UILabel *l = [UILabel new];
-    l.font = M3Font(style); l.textColor = M3(color); l.text = text; l.numberOfLines = 0;
-    return l;
-}
-
 // строка настройки: заголовок, пояснение и переключатель справа
 static UIStackView *SwitchRow(NSString *headline, NSString *supporting, M3Switch *sw) {
     UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[M3SettingsLabel(@"bodyLarge", @"onSurface", headline), M3SettingsLabel(@"bodyMedium", @"onSurfaceVariant", supporting)]];
@@ -913,7 +1028,7 @@ static void BuildUI(UIWindowScene *scene) {
     gRoot = [YMCRoot new];
     gRoot.view.backgroundColor = UIColor.clearColor;
     gRoot.onLayout = ^{ Redraw(); };
-    gRoot.onEscape = ^BOOL{ if (gDlg || !gSheetOpen) return NO; SetSheetOpen(NO); return YES; };
+    gRoot.onEscape = ^BOOL{ if(gDlg){DismissDialog();return YES;} if(!gSheetOpen)return NO; SetSheetOpen(NO); return YES; };
     gWindow.rootViewController = gRoot;
     gWindow.hidden = NO;
     YMCActions *act = [YMCActions shared];
@@ -1143,7 +1258,7 @@ void YMCUIStart(BOOL safeMode) {
     if (!safeMode) { InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);}); }
     [[NSNotificationCenter defaultCenter] addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         // Allow UIKit to update the view's preferred-content-size traits first.
-        dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; Redraw(); });
+        dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; [gDlg.subviews.firstObject setNeedsLayout]; Redraw(); });
     }];
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage); LayoutPill(); }];

@@ -145,6 +145,81 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
     NSCAssert(!gPillLabel.hidden && fabs(gPillHost.frame.size.width-expanded.size.width)<.5,
               @"Capsule did not restore its original width");
 }
+static NSString *DialogBody(void) {
+    NSMutableString *body=[NSMutableString string];
+    for(NSUInteger i=0;i<14;i++)
+        [body appendFormat:@"Локальная проверка %lu. Длинное сообщение должно быть полностью доступно при прокрутке.\n",(unsigned long)i+1];
+    return body;
+}
+static YMCDialogContentHost *CheckDialogLayout(BOOL expectOverflow) {
+    [gRoot.view setNeedsLayout];[gRoot.view layoutIfNeeded];
+    NSCAssert(gDlg!=nil && gDlg.accessibilityViewIsModal && gSheet.accessibilityElementsHidden && gPillHost.accessibilityElementsHidden,@"Dialog did not isolate its accessibility focus");
+    YMCDialogContentHost *host=(YMCDialogContentHost *)gDlg.subviews.firstObject;
+    NSCAssert([host isKindOfClass:YMCDialogContentHost.class],@"Actual dialog content host missing");
+    [host setNeedsLayout];[host layoutIfNeeded];
+    CGRect safe=UIEdgeInsetsInsetRect(gRoot.view.bounds,gRoot.view.safeAreaInsets);
+    CGRect actual=[host.card convertRect:host.card.bounds toView:gRoot.view];
+    NSCAssert(!CGRectIsEmpty(actual)&&CGRectContainsRect(CGRectInset(safe,-1,-1),actual),@"Dialog outside physical safe area: %@ vs %@",NSStringFromCGRect(actual),NSStringFromCGRect(safe));
+    NSCAssert(CGRectContainsRect(CGRectInset(host.bounds,-1,-1),host.card.frame),@"Card outside keyboard-constrained host");
+    NSCAssert(host.scroll.contentSize.height>=host.scroll.bounds.size.height-1,@"Invalid scroll content size");
+    if(expectOverflow)NSCAssert(host.scroll.contentSize.height>host.scroll.bounds.size.height+10,@"Long dialog is not scrollable");
+    UILabel *title=(UILabel *)host.stack.arrangedSubviews.firstObject;
+    NSCAssert((title.accessibilityTraits&UIAccessibilityTraitHeader)!=0,@"Dialog heading missing");
+    if(Arg(@"--large")){
+        NSCAssert(title.font.pointSize>M3Font(@"headlineSmall").pointSize,@"Dialog title did not scale");
+        NSCAssert(host.buttonRow.axis==UILayoutConstraintAxisVertical,@"Dialog actions did not reflow");
+    }
+    for(UIView *item in host.stack.arrangedSubviews)if([item isKindOfClass:UILabel.class]){
+        UILabel *label=(UILabel *)item;
+        CGFloat height=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
+        NSCAssert(label.bounds.size.height>=height-1,@"Dialog text is vertically clipped");
+    }
+    for(NSUInteger i=0;i<host.actions.count;i++){
+        M3Button *b=host.actions[i];
+        CheckAction(b,UIControlEventTouchUpInside,@selector(dialogButton:));
+        NSCAssert(b.tag==(NSInteger)i,@"Dialog callback index changed");
+        NSCAssert(b.bounds.size.height>=43.5 && CGRectContainsRect(CGRectInset(b.bounds,-1,-1),b.titleLabel.frame),@"Dialog button is clipped or undersized");
+        CGRect button=[b convertRect:b.bounds toView:host.scroll];
+        [host.scroll scrollRectToVisible:button animated:NO];
+        NSCAssert(CGRectContainsRect(CGRectInset(host.scroll.bounds,-1,-1),[b convertRect:b.bounds toView:host.scroll]),@"Dialog action is unreachable: %lu",(unsigned long)i);
+    }
+    return host;
+}
+static void CheckSyntheticDialogs(BOOL keepOpen) {
+    __block NSInteger received=-1;
+    NSArray *buttons=@[@"Отмена",@"Промежуточное действие",@"Сохранить"];
+    ShowDialog(@"Проверка длинного диалога",DialogBody(),nil,buttons,^(NSInteger index){received=index;});
+    YMCDialogContentHost *host=CheckDialogLayout(YES);
+    // Exercise the real target/action and handler with a harmless callback.
+    [host.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg && received==1,@"Dialog action did not dismiss and deliver the original index");
+    UITextField *first=Field(@"локальное значение",@"Первое поле",UIKeyboardTypeDefault);
+    UITextField *second=Field(@"второе значение",@"Второе поле",UIKeyboardTypeDefault);
+    UIWindow *originalKey=nil;
+    for(UIWindow *w in gWindow.windowScene.windows)if(w.isKeyWindow){originalKey=w;break;}
+    ShowDialog(@"Проверка ввода",DialogBody(),FieldStack(@[first,second]),buttons,^(NSInteger index){
+        NSCAssert([first.text isEqualToString:@"локальное значение"]&&[second.text isEqualToString:@"второе значение"],@"Input lost while dismissing");
+        received=index;
+    });
+    NSCAssert(gDlgField==first,@"Original first field not selected");
+    host=CheckDialogLayout(YES);
+    for(UITextField *field in @[first,second]){
+        NSCAssert(field.bounds.size.height>=MAX(48,ceil(field.font.lineHeight)+16)-1,@"Dialog input is undersized");
+        if(Arg(@"--large"))NSCAssert(field.font.pointSize>M3Font(@"bodyMedium").pointSize,@"Input did not scale");
+        [host.scroll scrollRectToVisible:[field convertRect:field.bounds toView:host.scroll] animated:NO];
+        NSCAssert(CGRectContainsRect(CGRectInset(host.scroll.bounds,-1,-1),[field convertRect:field.bounds toView:host.scroll]),@"Dialog input is unreachable");
+    }
+    [host.actions[2] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg && received==2 && (!originalKey || originalKey.isKeyWindow),@"Input dialog did not preserve handler/key window");
+    // Escape is dismissal, not a destructive action index.
+    ShowDialog(@"Проверка закрытия",DialogBody(),nil,buttons,^(NSInteger index){received=99;});
+    CheckDialogLayout(YES);
+    NSCAssert([gRoot accessibilityPerformEscape] && !gDlg && received==2 && !gSheet.accessibilityElementsHidden,@"Dialog escape did not restore sheet without firing action");
+    if(keepOpen) {
+        ShowDialog(@"Проверка длинного диалога",DialogBody(),nil,buttons,nil);
+        CheckDialogLayout(YES); // ends on last action, making the overflow screenshot useful
+    }
+}
 static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && gLyricsImportStatus.hidden,@"Initial import UI wrong");
     uint64_t token=YMCImportBegin(&gLyricsImport);
@@ -213,7 +288,26 @@ static void CheckImport(void) {
     NSCAssert([gPillHost accessibilityActivate],@"Capsule failed to reopen sheet");
     FlushLayout();
     NSCAssert(!gLyricsImportStatus.hidden && [gLyricsImportStatus.messageLabel.text isEqualToString:gLyricsImportMessage],@"Import feedback lost on reopening");
-    if(Arg(@"--import")){
+    CheckSyntheticDialogs(Arg(@"--dialog"));
+    if(Arg(@"--keyboard")){
+        UITextField *input=Field(@"Локальная проверка",@"Поле ввода",UIKeyboardTypeDefault);
+        ShowDialog(@"Ввод текста",DialogBody(),input,@[@"Отмена",@"Сохранить"],nil);
+        // Explicit programmatic focus only; all user taps remain disabled.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,900*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            NSCAssert(input.isFirstResponder && gWindow.isKeyWindow,@"Actual dialog no longer auto-focuses its first field");
+            YMCDialogContentHost *host=CheckDialogLayout(YES);
+            CGRect keyboard=[gDlg convertRect:gDlg.keyboardLayoutGuide.layoutFrame toView:gRoot.view];
+            CGRect card=[host.card convertRect:host.card.bounds toView:gRoot.view];
+            NSCAssert(CGRectGetMaxY(card)<=CGRectGetMinY(keyboard)+1,@"Card overlaps the active keyboard layout guide");
+            [host.scroll scrollRectToVisible:CGRectInset([input convertRect:input.bounds toView:host.scroll],0,-4) animated:NO];
+            NSCAssert(CGRectContainsRect(CGRectInset(host.scroll.bounds,-1,-1),[input convertRect:input.bounds toView:host.scroll]),@"Focused input is offscreen");
+            NSLog(@"Dialog keyboard guide: %@ card: %@",NSStringFromCGRect(keyboard),NSStringFromCGRect(card));
+            [self finishMarker:[NSString stringWithFormat:@" focused keyboard guide=%@",NSStringFromCGRect(keyboard)]];
+        });
+        return;
+    }else if(Arg(@"--dialog")) {
+        NSCAssert(gDlg!=nil,@"Dialog screenshot fixture missing");
+    }else if(Arg(@"--import")){
         CGRect status=[gLyricsImportStatus convertRect:gLyricsImportStatus.bounds toView:gStack];
         CGRect inScroll=[gStack convertRect:status toView:gScroll];
         CGFloat end=MAX(0,gScroll.contentSize.height-gScroll.bounds.size.height+gScroll.adjustedContentInset.bottom);
@@ -222,8 +316,11 @@ static void CheckImport(void) {
     }else if(Arg(@"--capsule")) {
         NSCAssert([gRoot accessibilityPerformEscape],@"Capsule scenario failed to close sheet");
     } else [gScroll setContentOffset:CGPointZero animated:NO];
+    [self finishMarker:@""];
+}
+- (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention (synthetic); viewport=%@ category=%@ shadowEdgeError=%.9fpt",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

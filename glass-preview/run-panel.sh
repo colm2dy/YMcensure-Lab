@@ -43,5 +43,9 @@ capture portrait
 capture accessibility --large
 capture import --import
 capture landscape --landscape --import
+capture dialog --dialog
+capture dialog-accessibility --dialog --large
+capture dialog-landscape --dialog --landscape
+capture dialog-keyboard --keyboard
 
 xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate 'process == "YMcensurePanelPreview"' > build/panel-screens/runtime.log || true
