@@ -8,6 +8,36 @@ typedef struct { double period, phase, confidence; } YMCBeatGrid;
 typedef struct { double outgoingStart, incomingStart, seconds, incomingRate; bool beatAligned; } YMCMixPlan;
 typedef struct { double outgoing, incoming; } YMCMixGains;
 
+// Autocorrelation alone can rate a short rhythmic island highly even when
+// the head or tail of a mostly silent analysis window has no beat evidence.
+// Require separated near-grid transients throughout the window, and at both
+// edges, before advertising a beat grid. This is a conservative diagnostic
+// gate; syncopation, sparse introductions/outros and tempo changes may fall
+// back to the ordinary non-tempo transition.
+static inline bool YMCBeatGridHasCoverage(const float *e,size_t n,double hz,
+                                          size_t lag,double phaseFrames,double mean,double peak) {
+    const double tolerance=fmin(.08*hz,.15*lag);
+    const double threshold=fmax(1e-9,.12*peak);
+    size_t total=0,hits=0,firstHits=0;
+    unsigned recent=0;
+    // Skip partially observed edge cycles. Every accepted search range is
+    // bounded and separated from the next one by at least 70% of a beat.
+    for(double center=phaseFrames;center+tolerance<n;center+=lag){
+        if(center<tolerance)continue;
+        size_t lo=(size_t)ceil(center-tolerance);
+        size_t hi=(size_t)floor(center+tolerance);
+        bool hit=false;
+        for(size_t i=lo;i<=hi;i++){
+            if(e[i]-mean>=threshold){hit=true;break;}
+        }
+        if(total<3&&hit)++firstHits;
+        ++total;if(hit)++hits;
+        recent=((recent<<1)|(hit?1u:0u))&7u;
+    }
+    unsigned lastHits=(recent&1u)+((recent>>1)&1u)+((recent>>2)&1u);
+    return total>=4 && hits*5>=total*3 && firstHits>=2 && lastHits>=2;
+}
+
 // A periodic onset-strength envelope (not audio samples). No network or decoding.
 // Input frame rate is Hz; phase is the first estimated beat relative to this window.
 static inline YMCBeatGrid YMCBeatGridEstimate(const float *e,size_t n,double hz) {
@@ -30,15 +60,17 @@ static inline YMCBeatGrid YMCBeatGridEstimate(const float *e,size_t n,double hz)
         if(score>best){best=score;bestCorr=corr;lag=k;}
     }
     if(!lag||bestCorr<0.42)return bad;
-    double sum=0,s=0,c=0;
+    double sum=0,s=0,c=0,peak=0;
     for(size_t i=0;i<n;i++){
         double w=fmax(0,e[i]-mean),a=2*3.14159265358979323846*(i%lag)/(double)lag;
-        sum+=w;s+=w*sin(a);c+=w*cos(a);
+        sum+=w;s+=w*sin(a);c+=w*cos(a);peak=fmax(peak,w);
     }
     double concentration=sum>0?hypot(s,c)/sum:0;
     if(concentration<0.30)return bad;
     double angle=atan2(s,c);if(angle<0)angle+=2*3.14159265358979323846;
-    return (YMCBeatGrid){lag/hz,angle*lag/(2*3.14159265358979323846*hz),fmin(bestCorr,concentration)};
+    double phaseFrames=angle*lag/(2*3.14159265358979323846);
+    if(!YMCBeatGridHasCoverage(e,n,hz,lag,phaseFrames,mean,peak))return bad;
+    return (YMCBeatGrid){lag/hz,phaseFrames/hz,fmin(bestCorr,concentration)};
 }
 
 static inline YMCMixPlan YMCMixPlanForGrids(double aDuration,double bDuration,YMCBeatGrid a,YMCBeatGrid b) {

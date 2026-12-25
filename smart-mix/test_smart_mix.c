@@ -15,6 +15,33 @@ int main(void){
     YMCMixPlan p=YMCMixPlanForGrids(16,16,ga,gb);
     assert(p.beatAligned&&fabs(p.incomingRate-1.04)<.03&&fabs(p.seconds-2)<.05);
     assert(p.outgoingStart>=0&&p.outgoingStart+p.seconds<=16&&p.incomingStart+p.seconds*p.incomingRate<=16);
+    // A short rhythmic island at either end formerly had near-perfect
+    // correlation/phase while the opposite transition edge was silent.
+    float island[2000]={0};
+    for(size_t i=12;i<400;i+=50){island[i]=1;island[i+1]=.4f;}
+    YMCBeatGrid sparse=YMCBeatGridEstimate(island,2000,100);
+    assert(sparse.confidence==0);
+    assert(!YMCMixPlanForGrids(20,16,sparse,gb).beatAligned);
+    memset(island,0,sizeof(island));
+    for(size_t i=1612;i<2000;i+=50){island[i]=1;island[i+1]=.4f;}
+    sparse=YMCBeatGridEstimate(island,2000,100);
+    assert(sparse.confidence==0);
+    assert(!YMCMixPlanForGrids(16,20,ga,sparse).beatAligned);
+    // Good coverage at each edge alone is insufficient if the middle is absent.
+    memset(island,0,sizeof(island));
+    for(size_t i=12;i<2000;i+=50)if(i<200||i>=1800){island[i]=1;island[i+1]=.4f;}
+    assert(YMCBeatGridEstimate(island,2000,100).confidence==0);
+    // One missing pulse per edge or an occasional absent onset should not
+    // force a fallback when the surrounding grid is consistently supported.
+    pulse(island,2000,50,12);
+    for(size_t i=12;i<2000;i+=450){island[i]=0;island[i+1]=0;}
+    assert(YMCBeatGridEstimate(island,2000,100).confidence>.6);
+    // A periodic train followed by a substantially shifted phase lacks a
+    // coherent grid at both edges even if a long early segment is regular.
+    pulse(island,2000,50,12);
+    memset(island+1700,0,300*sizeof(float));
+    for(size_t i=1737;i<2000;i+=50){island[i]=1;island[i+1]=.4f;}
+    assert(YMCBeatGridEstimate(island,2000,100).confidence==0);
     assert(YMCBeatGridEstimate(quiet,1600,100).confidence==0);
     assert(YMCBeatGridEstimate(a,100,100).confidence==0);
     quiet[1]=NAN;assert(YMCBeatGridEstimate(quiet,1600,100).confidence==0);
@@ -23,5 +50,5 @@ int main(void){
     assert(!YMCMixPlanForGrids(NAN,16,ga,gb).beatAligned);
     for(int i=0;i<=1000;i++){YMCMixGains g=YMCMixGainsAt(i/1000.0);assert(g.outgoing>=0&&g.incoming>=0&&g.outgoing+g.incoming<=1.00000001);}
     assert(YMCMixGainsAt(0).outgoing==1&&fabs(YMCMixGainsAt(1).incoming-1)<1e-9);
-    printf("PASS: synthetic 120/115.4 BPM onset grids, phase, transition bounds, safe fallback and bounded gain\n");
+    printf("PASS: synthetic 120/115.4 BPM onset grids, phase, transition bounds, sparse/drifting grid rejection, tolerated missing pulses, safe fallback and bounded gain\n");
 }
