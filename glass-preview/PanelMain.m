@@ -291,6 +291,9 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
     NSCAssert(gSettingsButtons.count==actions.count,@"Action inventory changed");
     for(NSUInteger i=0;i<actions.count;i++)
         CheckAction(gSettingsButtons[i],UIControlEventTouchUpInside,NSSelectorFromString(actions[i]));
+    NSCAssert([gSettingsButtons.lastObject.currentTitle isEqual:@"Отчёт по журналу"]&&
+              [gSettingsButtons.lastObject.accessibilityHint containsString:@"без исходных строк"],
+              @"Log action must clearly describe sanitized sharing");
     NSArray<NSArray<NSString *> *> *pairActions=@[@[@"selfTest:",@"refresh"],@[@"exportLikes:",@"reportCensor:"],@[@"listSource:",@"userSubs:"]];
     for(NSUInteger i=0;i<pairActions.count;i++) {
         NSArray *items=gSettingsPairs[i].arrangedSubviews;
@@ -777,6 +780,8 @@ static void CheckTransitionOpen(CGFloat offset) {
 static void CheckNativeModalFocus(void (^done)(void)) {
     UIView *expectedFocus=UnderlyingFocusTarget();
     NSCAssert(VisibleSheetFocus(expectedFocus),@"Expected visible open sheet focus");
+    uint64_t shareGeneration=gSheetTransitionGeneration,shareSerial=gDialogPresentationSerial;
+    NSCAssert(LogShareTargetCurrent(gWindow,gRoot,shareGeneration,shareSerial),@"Current visible panel should permit a local report");
     UIViewController *modal=[UIViewController new];
     modal.modalPresentationStyle=UIModalPresentationPageSheet;
     modal.view.backgroundColor=M3(@"surface");
@@ -786,6 +791,7 @@ static void CheckNativeModalFocus(void (^done)(void)) {
         [gRoot presentViewController:modal animated:NO completion:nil];
     });
     NSCAssert(UnderlyingFocusTarget()==nil,@"Custom modal did not own focus");
+    NSCAssert(!LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),@"Report may present over custom modal");
     YMCDialogContentHost *host=(YMCDialogContentHost *)gDlg.subviews.firstObject;
     [host.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(handled&&!gDlg,@"Dialog did not deliver original handler");
@@ -793,8 +799,11 @@ static void CheckNativeModalFocus(void (^done)(void)) {
     // controller; its prior fade/focus completion must not target the sheet.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         NSCAssert(gRoot.presentedViewController==modal&&UnderlyingFocusTarget()==nil,@"Native presentation lost accessibility ownership after dialog dismissal");
+        NSCAssert(!LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),@"Report may present over native modal");
         [modal dismissViewControllerAnimated:NO completion:^{
             NSCAssert(!gRoot.presentedViewController&&UnderlyingFocusTarget()==expectedFocus&&VisibleSheetFocus(expectedFocus),@"Underlying focus owner not restored after native dismissal");
+            NSCAssert(!LogShareTargetCurrent(gWindow,gRoot,shareGeneration,shareSerial)&&
+                      LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),@"Report collected before another dialog may target current panel");
             done();
         }];
     });
@@ -806,7 +815,11 @@ static void CheckPillCollapseLifecycle(void) {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     NSInteger savedDock=[ud integerForKey:kDockKey];
     NSCAssert(!savedDock&&!gPillExpanded&&gSheetOpen,@"Expected initially undocked, open panel");
+    SettleUnanimatedFixtureSheet();
+    uint64_t reportGeneration=gSheetTransitionGeneration,reportSerial=gDialogPresentationSerial;
+    NSCAssert(LogShareTargetCurrent(gWindow,gRoot,reportGeneration,reportSerial),@"Current open panel should own report");
     SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    NSCAssert(!LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),@"Closed panel may share a report");
     NSCAssert(!gCollapseTimer,@"Undocked capsule scheduled collapse");
     [ud setInteger:-1 forKey:kDockKey];LayoutPill();
     NSCAssert(gPillLabel.hidden,@"Expected docked, collapsed capsule");
@@ -856,6 +869,8 @@ static void CheckPillCollapseLifecycle(void) {
     NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Undocked capsule did not reopen panel");
     SettleUnanimatedFixtureSheet();
     NSCAssert(!gCollapseTimer,@"Restored undocked panel armed timer");
+    NSCAssert(!LogShareTargetCurrent(gWindow,gRoot,reportGeneration,reportSerial)&&
+              LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),@"Reopened panel accepted stale report generation");
 }
 
 static void CheckRapidSheetTransitions(void (^done)(NSString *)) {
@@ -923,6 +938,7 @@ static NSUInteger OverlayCount(UIWindowScene *scene) {
 }
 static void CheckFreshOverlay(YMCWindow *previous,UIWindowScene *scene,CGFloat selection,NSUInteger chips) {
     NSCAssert(gWindow!=previous&&gWindow.windowScene==scene&&OverlayCount(scene)==1,@"EnsureWindow did not recreate exactly one attached overlay");
+    NSCAssert(!LogShareTargetCurrent(previous,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),@"Retired window may target rebuilt overlay with report");
     NSCAssert(!gSheetOpen&&!gSheetTransitionPending&&gSheet.hidden&&gScrim.hidden&&UnderlyingFocusTarget()==gPillHost,@"Rebuilt overlay did not start closed and focusable");
     NSCAssert(!CGRectIsEmpty(gPillHost.frame)&&!gPillDragging&&!gPillExpanded&&!gCollapseTimer,@"Retired capsule state affected rebuilt UI");
     CheckCapsule();

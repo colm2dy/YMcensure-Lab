@@ -9,6 +9,7 @@
 #import "YMCNativeGlass.h"
 #import "YMCExtras.h"
 #import "YMCCapsuleGeometry.h"
+#import "YMCSanitizedLog.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
@@ -172,11 +173,20 @@ static uint64_t gDialogReturnGeneration;
 static BOOL gSheetTransitionPending;
 static UIView *gDlg; // shared accessibility/presentation ownership
 static uint64_t gDialogPresentationSerial;
+static BOOL gLogShareBusy; // one main-thread-owned diagnostic read
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
 static id gExtrasObserver;
 #ifdef YMC_GLASS_TESTING
 static NSUInteger gExtrasTestScheduled,gExtrasTestFlushed,gExtrasTestLayouts;
 #endif
+
+static BOOL LogShareTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t generation,uint64_t serial) {
+    return window&&root&&window==gWindow&&root==gRoot&&
+        generation==gSheetTransitionGeneration&&serial==gDialogPresentationSerial&&
+        gSheetOpen&&!gSheetTransitionPending&&gSheet&&!gSheet.hidden&&gSheet.window==window&&
+        IsConnectedOverlayScene(window.windowScene)&&window.windowScene.activationState==UISceneActivationStateForegroundActive&&
+        !gDlg&&!root.presentedViewController;
+}
 
 @interface YMCActions : NSObject <UIDocumentPickerDelegate>
 @property(nonatomic,weak) UIWindow *lyricsPickerPreviousWindow;
@@ -893,11 +903,35 @@ static void Haptic(void) {
     [g impactOccurred];
 }
 - (void)shareLog {
-    NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSURL *u = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"YMcensure.log"]];
-    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[u] applicationActivities:nil];
-    vc.popoverPresentationController.sourceView = gSheet;
-    [gRoot presentViewController:vc animated:YES completion:nil];
+    if(!NSThread.isMainThread||gLogShareBusy||
+       !LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial))return;
+    gLogShareBusy=YES;
+    __weak YMCWindow *window=gWindow;
+    __weak YMCRoot *root=gRoot;
+    uint64_t generation=gSheetTransitionGeneration,serial=gDialogPresentationSerial;
+    NSString *dir=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    NSURL *url=dir.length?[NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"YMcensure.log"]]:nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        @autoreleasepool {
+            NSString *report=nil;
+            @try { report=YMCLogReportForLocalFile(url); }
+            @catch(NSException *exception) { report=nil; }
+            dispatch_async(dispatch_get_main_queue(),^{
+                gLogShareBusy=NO;
+                if(!LogShareTargetCurrent(window,root,generation,serial))return;
+                if(!report.length){
+                    ShowDialog(@"Отчёт недоступен",@"Не удалось безопасно прочитать журнал (лимит 4 МиБ). Исходный журнал остался на устройстве.",nil,@[@"Закрыть"],nil);
+                    return;
+                }
+                // Share only the generated counts, never a URL, original data,
+                // or an error containing the path. The system asks the user
+                // where to share; nothing is sent automatically.
+                UIActivityViewController *vc=[[UIActivityViewController alloc]initWithActivityItems:@[report] applicationActivities:nil];
+                vc.popoverPresentationController.sourceView=gSheet;
+                [gRoot presentViewController:vc animated:YES completion:nil];
+            });
+        }
+    });
 }
 - (void)dialogButton:(UIButton *)b {
     // An old scrim can remain during its fade. Never let a late action on
@@ -955,7 +989,7 @@ static void Haptic(void) {
             UINotificationFeedbackGenerator *ng = [UINotificationFeedbackGenerator new];
             [ng prepare]; [ng notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
             RememberDialogReturnFocus(originWindow==gWindow&&originGeneration==gSheetTransitionGeneration?origin:nil);
-            ShowDialog(@"Проверка работы", [L componentsJoinedByString:@"\n"], nil, @[@"Журнал", @"Закрыть"], ^(NSInteger i) {
+            ShowDialog(@"Проверка работы", [L componentsJoinedByString:@"\n"], nil, @[@"Отчёт", @"Закрыть"], ^(NSInteger i) {
                 if (i == 0) [[YMCActions shared] shareLog];
             });
         });
@@ -1680,7 +1714,8 @@ static void BuildUI(UIWindowScene *scene) {
     M3Button *mine = [M3Button button:@"Свои подмены" style:M3ButtonOutlined symbol:nil];
     [mine addTarget:act action:@selector(userSubs:) forControlEvents:UIControlEventTouchUpInside];
     [src addTarget:act action:@selector(listSource:) forControlEvents:UIControlEventTouchUpInside];
-    M3Button *logb = [M3Button button:@"Журнал" style:M3ButtonOutlined symbol:@"square.and.arrow.up"];
+    M3Button *logb = [M3Button button:@"Отчёт по журналу" style:M3ButtonOutlined symbol:@"square.and.arrow.up"];
+    logb.accessibilityHint=@"Поделиться только счётчиками событий, без исходных строк";
     [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
     [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];

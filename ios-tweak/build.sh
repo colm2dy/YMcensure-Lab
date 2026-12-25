@@ -13,6 +13,7 @@ xcrun --sdk iphoneos --show-sdk-version
 bash tests/test-glass-motion.sh
 bash tests/test-capsule-geometry.sh
 bash tests/test-lyrics-format.sh
+bash tests/test-sanitized-log.sh
 bash tests/test-local-media.sh
 bash tests/test-lab-rules.sh
 bash tests/test-lab-state.sh
