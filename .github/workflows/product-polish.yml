@@ -10,6 +10,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Synthetic IPA packager regression checks
+        run: python3 -B -m unittest discover -s packaging/ios -v
       - run: bash ios-tweak/build.sh
       # Keep the actual packaged dylib available beyond the visual review.
       - uses: actions/upload-artifact@v4
