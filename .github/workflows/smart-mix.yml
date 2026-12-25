@@ -18,6 +18,8 @@ jobs:
           /tmp/ymc-onset
           cc -std=c11 -O2 -Wall -Wextra -Werror test_mix_alignment.c -lm -o /tmp/ymc-alignment
           /tmp/ymc-alignment
+          cc -std=c11 -O2 -Wall -Wextra -Werror test_queue_gate.c -o /tmp/ymc-queue-gate
+          /tmp/ymc-queue-gate
       - run: |
           cd smart-mix
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCFileMixAnalysis.m test_file_analysis.m -o /tmp/ymc-file-analysis
@@ -27,7 +29,12 @@ jobs:
           cd smart-mix
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCLocalOverlap.m test_local_overlap.m -o /tmp/ymc-local-overlap
           /tmp/ymc-local-overlap
+      - name: Read-only native queue eligibility fixture
+        run: |
+          cd smart-mix
+          xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation ../ios-tweak/YMCLocalMedia.m YMCNativeQueueCandidate.m test_native_queue.m -o /tmp/ymc-native-queue
+          /tmp/ymc-native-queue
       - name: Check iOS SDK compile
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m smart-mix/YMCLocalOverlap.m
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m smart-mix/YMCLocalOverlap.m smart-mix/YMCNativeQueueCandidate.m

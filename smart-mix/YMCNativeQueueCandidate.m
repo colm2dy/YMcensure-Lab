@@ -1,0 +1,64 @@
+#import "YMCNativeQueueCandidate.h"
+
+static NSString *YMCPath(NSURL *url) {
+    if(!url.isFileURL||!url.path.length||(url.host.length&&![url.host isEqualToString:@"localhost"]))return nil;
+    return url.URLByStandardizingPath.path;
+}
+static NSDictionary *YMCImportedIdentity(NSURL *url,YMCLocalMediaStore *store) {
+    NSString *path=YMCPath(url);
+    if(!path||!store)return nil;
+    // Match the exact UUID-named file in the user's import store; other file
+    // URLs, including arbitrary app-cache files, are intentionally ineligible.
+    for(NSDictionary *record in store.tracks){
+        if(![record[@"file"] isEqual:path.lastPathComponent])continue;
+        NSURL *allowed=[store fileURLForTrack:record];
+        if(!allowed||![YMCPath(allowed) isEqual:path])return nil;
+        id identity=nil;NSNumber *size=nil;NSDate *modified=nil;
+        if(![allowed getResourceValue:&identity forKey:NSURLFileResourceIdentifierKey error:nil]||
+           ![allowed getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||
+           ![allowed getResourceValue:&modified forKey:NSURLContentModificationDateKey error:nil]||
+           !identity||!size.unsignedLongLongValue||!modified)return nil;
+        return @{@"path":path,@"fileID":identity,@"size":size,@"modified":modified,@"record":record[@"id"]};
+    }
+    return nil;
+}
+BOOL YMCQueueURLIsImported(NSURL *url,YMCLocalMediaStore *store) {
+    return YMCImportedIdentity(url,store)!=nil;
+}
+static NSURL *YMCCandidateURL(AVPlayerItem *item) {
+    AVAsset *asset=item.asset;
+    // Do not request metadata/protection/duration on unapproved service assets.
+    return [asset isKindOfClass:AVURLAsset.class]?((AVURLAsset *)asset).URL:nil;
+}
+@interface YMCNativeQueueCandidate ()
+@property(nonatomic,readwrite,strong) NSURL *outgoingURL;
+@property(nonatomic,readwrite,strong) NSURL *incomingURL;
+@property(nonatomic,weak) AVQueuePlayer *queue;
+@property(nonatomic,strong) NSArray<AVPlayerItem *> *items;
+@property(nonatomic,strong) NSDictionary *outgoingIdentity;
+@property(nonatomic,strong) NSDictionary *incomingIdentity;
+@end
+@implementation YMCNativeQueueCandidate
++ (instancetype)snapshotQueue:(AVQueuePlayer *)queue store:(YMCLocalMediaStore *)store {
+    // All item identity checks/cancellation callbacks must be serialized by the caller.
+    if(!NSThread.isMainThread||!queue||!store)return nil;
+    NSArray<AVPlayerItem *> *items=queue.items;
+    if(items.count<2||items.count>256||queue.currentItem!=items[0])return nil;
+    NSURL *out=YMCCandidateURL(items[0]),*in=YMCCandidateURL(items[1]);
+    NSDictionary *a=YMCImportedIdentity(out,store),*b=YMCImportedIdentity(in,store);
+    if(!a||!b||[a[@"record"] isEqual:b[@"record"]]||[a[@"fileID"] isEqual:b[@"fileID"]])return nil;
+    YMCNativeQueueCandidate *candidate=[self new];candidate.queue=queue;
+    candidate.items=[items copy];
+    candidate.outgoingURL=out;candidate.incomingURL=in;
+    candidate.outgoingIdentity=a;candidate.incomingIdentity=b;
+    return candidate;
+}
+- (BOOL)isCurrentForQueue:(AVQueuePlayer *)queue store:(YMCLocalMediaStore *)store {
+    if(!NSThread.isMainThread||!queue||self.queue!=queue||queue.currentItem!=self.items.firstObject)return NO;
+    NSArray<AVPlayerItem *> *items=queue.items;
+    if(items.count!=self.items.count)return NO;
+    for(NSUInteger i=0;i<items.count;i++)if(items[i]!=self.items[i])return NO;
+    return [YMCImportedIdentity(YMCCandidateURL(items[0]),store) isEqual:self.outgoingIdentity]&&
+           [YMCImportedIdentity(YMCCandidateURL(items[1]),store) isEqual:self.incomingIdentity];
+}
+@end
