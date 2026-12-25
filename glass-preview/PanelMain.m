@@ -59,6 +59,10 @@ static void CheckCapsule(void) {
     NSCAssert(CGRectEqualToRect(CGPathGetBoundingBox(gPillHost.layer.shadowPath),gPillHost.bounds),@"Shadow path is stale");
     NSCAssert(CGRectContainsRect(gRoot.view.bounds,gPillHost.frame),@"Capsule outside viewport");
 }
+static void CheckAction(UIControl *control, UIControlEvents event, SEL action) {
+    NSArray<NSString *> *names=[control actionsForTarget:[YMCActions shared] forControlEvent:event];
+    NSCAssert([names containsObject:NSStringFromSelector(action)],@"Missing production action: %@",NSStringFromSelector(action));
+}
 static void CheckGeometry(BOOL large, BOOL landscape) {
     CGRect root=gRoot.view.bounds, sheet=gSheet.frame;
     UIEdgeInsets safe=gRoot.view.safeAreaInsets;
@@ -84,6 +88,24 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
         NSCAssert(b.bounds.size.height>=43.5,@"Undersized tap target");
         NSCAssert(CGRectContainsRect(CGRectInset(b.bounds,-1,-1),b.titleLabel.frame),@"Button text escapes the control");
     }
+    NSArray<NSString *> *actions=@[@"copyTrack",@"findLyrics",@"ownLyrics",@"lyricsSource",@"importLyricsDatabase",@"openHistory",@"shareLog"];
+    NSCAssert(gSettingsButtons.count==actions.count,@"Action inventory changed");
+    for(NSUInteger i=0;i<actions.count;i++)
+        CheckAction(gSettingsButtons[i],UIControlEventTouchUpInside,NSSelectorFromString(actions[i]));
+    NSArray<NSArray<NSString *> *> *pairActions=@[@[@"selfTest",@"refresh"],@[@"exportLikes",@"reportCensor"],@[@"listSource",@"userSubs"]];
+    for(NSUInteger i=0;i<pairActions.count;i++) {
+        NSArray *items=gSettingsPairs[i].arrangedSubviews;
+        NSCAssert(items.count==pairActions[i].count,@"Paired action inventory changed");
+        for(NSUInteger j=0;j<items.count;j++)
+            CheckAction(items[j],UIControlEventTouchUpInside,NSSelectorFromString(pairActions[i][j]));
+    }
+    CheckAction(gSettingsAuthor,UIControlEventTouchUpInside,@selector(openChannel));
+    CheckAction(gSettingsChannel,UIControlEventTouchUpInside,@selector(openChannel));
+    CheckAction(gSwMain,UIControlEventValueChanged,@selector(mainChanged:));
+    CheckAction(gSwRevive,UIControlEventValueChanged,@selector(reviveChanged:));
+    CheckAction(gSwMarks,UIControlEventValueChanged,@selector(marksChanged:));
+    CheckAction(gSwBlock,UIControlEventValueChanged,@selector(blockChanged:));
+    if(@available(iOS 26.0,*))CheckAction(gSwGlass,UIControlEventValueChanged,@selector(nativeGlassChanged:));
     CGPoint bottom=CGPointMake(0,MAX(0,gScroll.contentSize.height-gScroll.bounds.size.height+gScroll.adjustedContentInset.bottom));
     [gScroll setContentOffset:bottom animated:NO];
     CGRect channel=[gSettingsChannel convertRect:gSettingsChannel.bounds toView:gScroll];
