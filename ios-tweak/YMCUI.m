@@ -765,6 +765,18 @@ static void Haptic(void) {
     ApplyPanelTransparency(value);
 }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
+- (void)nativeGlassDiagnostics {
+    if(![[NSBundle.mainBundle objectForInfoDictionaryKey:@"YMCGlassDiagnostics"] boolValue])return;
+    NSString *report=YMCNativeGlassDiagnosticsReport();
+    if(report.length){
+        ShowDialog(@"Диагностика плеера",report,nil,@[@"Закрыть",@"Копировать",@"Повторить"],^(NSInteger i){
+            if(i==1){UIPasteboard.generalPasteboard.string=report;return;}
+            if(i==2&&YMCNativeGlassDiagnosticsBegin())SetSheetOpen(NO);
+        });
+    }else ShowDialog(@"Диагностика плеера",
+        @"После запуска в течение 15 секунд откройте полноэкранный плеер, затем вернитесь сюда. Собираются только локальные счётчики известных элементов интерфейса и возможность встроить кнопку; без названий треков, аккаунта или отправки данных.",
+        nil,@[@"Отмена",@"Начать"],^(NSInteger i){if(i==1&&YMCNativeGlassDiagnosticsBegin())SetSheetOpen(NO);});
+}
 - (void)openHistory { YMCShowHistory(gRoot); }
 - (void)openChannel {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
@@ -1544,6 +1556,14 @@ static void BuildUI(UIWindowScene *scene) {
     if(@available(iOS 26.0,*)){
         UIStackView *glassRow=SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass);
         [playerRows insertObject:glassRow atIndex:0]; [switchRows addObject:glassRow];
+        // Visible only in a specifically opted-in diagnostic IPA, not the
+        // ordinary public/personal build.
+        if([[NSBundle.mainBundle objectForInfoDictionaryKey:@"YMCGlassDiagnostics"] boolValue]){
+            M3Button *diagnostic=[M3Button button:@"Диагностика плеера" style:M3ButtonOutlined symbol:@"checkmark.seal"];
+            [diagnostic addTarget:act action:@selector(nativeGlassDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+            [playerRows insertObject:diagnostic atIndex:1];
+            gSettingsButtons=[gSettingsButtons arrayByAddingObject:diagnostic];
+        }
     }
     gSettingsSwitchRows=[switchRows copy];
     UIView *playerCard = GlassGroup(playerRows);

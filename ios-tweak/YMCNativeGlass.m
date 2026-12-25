@@ -97,6 +97,123 @@ static BOOL InKnownPlayerRoot(UIView *view){
         if([KnownPlayerRoots containsObject:view])return YES;
     return NO;
 }
+// Explicit, local, memory-only diagnostic window. No new hook or network
+// operation is installed. Counts are bounded and use only our known literal
+// identifiers/scopes and fixed outcomes, never arbitrary AX data.
+typedef NS_ENUM(NSUInteger,YMCGlassOutcome){
+    YMCGlassOutcomeOutsideScope,YMCGlassOutcomeSize,YMCGlassOutcomeDisabled,YMCGlassOutcomeAncestor,
+    YMCGlassOutcomeAlreadyNative,YMCGlassOutcomeRetained,YMCGlassOutcomeUnknownShape,YMCGlassOutcomeCustom,
+    YMCGlassOutcomeNoForeground,YMCGlassOutcomeConfigured,YMCGlassOutcomeExistingMaterial,YMCGlassOutcomeForeground,YMCGlassOutcomeHostChanged
+};
+static CFTimeInterval DiagDeadline;
+static BOOL DiagStarted;
+static NSMutableDictionary<NSString *,NSMutableDictionary<NSString *,NSNumber *> *> *DiagTargets;
+static NSMutableDictionary<NSString *,NSNumber *> *DiagScopes,*DiagRows,*DiagAXOnly;
+static NSMutableSet<NSString *> *InstalledScopes;
+static NSHashTable<UIView *> *DiagAXVisited;
+static NSUInteger DiagScans,DiagPlayerScans,DiagBudgetStops,DiagDepthStops,DiagAXUnavailable;
+static NSString *OutcomeName(YMCGlassOutcome outcome){
+    static NSArray<NSString *> *names;static dispatch_once_t once;
+    dispatch_once(&once,^{names=@[@"outside-player",@"size",@"disabled",@"ancestor-lens",@"native-existing",@"retained",
+        @"unknown-shape",@"custom-background",@"no-foreground",@"applied-config",@"applied-blur",@"applied-foreground",@"host-changed"];});
+    return names[outcome];
+}
+BOOL YMCNativeGlassDiagnosticsRunning(void){
+    return DiagStarted&&CACurrentMediaTime()<DiagDeadline;
+}
+static void Bump(NSMutableDictionary<NSString *,NSNumber *> *counts,NSString *key){
+    NSUInteger n=[counts[key] unsignedIntegerValue];if(n<9999)counts[key]=@(n+1);
+}
+static BOOL DiagnosticID(NSString *identifier){
+    if(![identifier isKindOfClass:NSString.class])return NO;
+    return [IDs() containsObject:identifier?:@""]||[PlayerSettingIDs() containsObject:identifier?:@""]||
+        [identifier isEqualToString:@"native_mini_player_capsule"]||[identifier isEqualToString:@"native_player_navigation_button"];
+}
+static void NoteOutcome(NSString *identifier,YMCGlassOutcome outcome){
+    if(!YMCNativeGlassDiagnosticsRunning()||!DiagnosticID(identifier))return;
+    NSMutableDictionary *row=DiagTargets[identifier];
+    if(!row){row=[NSMutableDictionary new];DiagTargets[identifier]=row;}
+    Bump(row,OutcomeName(outcome));
+}
+static void NoteScope(NSString *name){
+    if(YMCNativeGlassDiagnosticsRunning())Bump(DiagScopes,name);
+}
+static void NoteInstalled(NSString *name){
+    if(!InstalledScopes)InstalledScopes=[NSMutableSet new];
+    [InstalledScopes addObject:name]; // name supplied only by literal existing hook list
+}
+BOOL YMCNativeGlassDiagnosticsBegin(void){
+    if(!NSThread.isMainThread)return NO;
+    if(@available(iOS 26.0,*)){}else{return NO;}
+    DiagStarted=YES;DiagDeadline=CACurrentMediaTime()+15;
+    DiagTargets=[NSMutableDictionary new];DiagScopes=[NSMutableDictionary new];
+    DiagRows=[NSMutableDictionary new];DiagAXOnly=[NSMutableDictionary new];
+    DiagAXVisited=[NSHashTable weakObjectsHashTable];
+    DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=0;
+    return YES;
+}
+static NSString *PlayerRowKind(NSDictionary<NSString *,NSArray<UIView *> *> *found){
+    NSArray *repeat=found[@"setting_buttons_component_repeat_button"],*lyrics=found[@"setting_buttons_component_lyrics_button"],*shuffle=found[@"setting_buttons_component_shuffle_button"];
+    if(!repeat.count||!lyrics.count||!shuffle.count)return @"missing-UIView";
+    if(repeat.count!=1||lyrics.count!=1||shuffle.count!=1)return @"duplicate";
+    UIView *r=repeat.firstObject,*l=lyrics.firstObject,*s=shuffle.firstObject,*parent=r.superview;
+    if(!parent||l.superview!=parent||s.superview!=parent)return @"different-parent";
+    if(![parent isKindOfClass:UIStackView.class])return @"same-parent-not-stack";
+    UIStackView *stack=(UIStackView *)parent;
+    if(stack.axis!=UILayoutConstraintAxisHorizontal)return @"stack-not-horizontal";
+    NSArray *items=stack.arrangedSubviews;
+    if(items.count!=3||items[0]!=r||items[1]!=l||items[2]!=s)return @"stack-other-order-or-items";
+    if(![r isKindOfClass:UIControl.class]||![l isKindOfClass:UIControl.class]||![s isKindOfClass:UIControl.class])return @"stack-custom-views";
+    CGFloat margins=stack.layoutMarginsRelativeArrangement?stack.layoutMargins.left+stack.layoutMargins.right:0;
+    CGFloat spacing=MAX(0,stack.spacing);
+    if(stack.bounds.size.width-margins-spacing*3<176)return @"stack-no-room-44";
+    if(r.bounds.size.width<44||l.bounds.size.width<44||s.bounds.size.width<44||
+        r.bounds.size.height<44||l.bounds.size.height<44||s.bounds.size.height<44)return @"stack-existing-target-small";
+    return @"direct-stack-candidate"; // diagnostic only; no row insertion
+}
+// Inspect only a public explicit array from an already scoped root. No
+// accessibilityElementCount/atIndex, labels, values, private AX tree or
+// additional layout. Nested arrays cap at 100 entries and depth 14.
+static void CountExplicitAX(id node,NSUInteger depth,NSUInteger *budget,NSSet<NSString *> *matchedViews){
+    if(!node||!*budget||depth>14)return;
+    --*budget;
+    if([node isKindOfClass:NSArray.class]){
+        for(id item in (NSArray *)node){if(!*budget)break;CountExplicitAX(item,depth+1,budget,matchedViews);}
+    }else if(![node isKindOfClass:UIView.class]&&[node respondsToSelector:@selector(accessibilityIdentifier)]){
+        NSString *identifier=[(id<UIAccessibilityIdentification>)node accessibilityIdentifier];
+        if([PlayerSettingIDs() containsObject:identifier?:@""]&&![matchedViews containsObject:identifier])Bump(DiagAXOnly,identifier);
+    }
+}
+static void ProbeExplicitAX(UIView *root,NSDictionary *rowViews){
+    if(!YMCNativeGlassDiagnosticsRunning()||[DiagAXVisited containsObject:root])return;
+    [DiagAXVisited addObject:root];
+    NSArray *elements=root.accessibilityElements;
+    if(![elements isKindOfClass:NSArray.class]||!elements.count){if(DiagAXUnavailable<9999)DiagAXUnavailable++;return;}
+    NSUInteger budget=100;CountExplicitAX(elements,0,&budget,[NSSet setWithArray:rowViews.allKeys]);
+}
+NSString *YMCNativeGlassDiagnosticsReport(void){
+    if(!DiagStarted)return @"";
+    NSMutableString *report=[NSMutableString stringWithFormat:@"Проверка стекла · %@\nТолько локальные агрегированные счётчики проверок UI (не уникальные кнопки).\nСтекло: %@ · уменьшение прозрачности: %@\nПроходов: %lu · корней плеера: %lu · лимит прохода: %lu · глубина: %lu\n",
+        YMCNativeGlassDiagnosticsRunning()?@"идёт":@"готово",YMCNativeGlassEnabled()?@"вкл.":@"выкл.",UIAccessibilityIsReduceTransparencyEnabled()?@"вкл.":@"выкл.",
+        (unsigned long)DiagScans,(unsigned long)DiagPlayerScans,(unsigned long)DiagBudgetStops,(unsigned long)DiagDepthStops];
+    [report appendString:@"\nУстановленные области (вызовы):\n"];
+    for(NSString *name in [InstalledScopes.allObjects sortedArrayUsingSelector:@selector(compare:)])
+        [report appendFormat:@"%@: %@\n",name,DiagScopes[name]?:@0];
+    [report appendString:@"\nРазрешённые UI-ID (результаты):\n"];
+    for(NSString *identifier in [DiagTargets.allKeys sortedArrayUsingSelector:@selector(compare:)]){
+        NSDictionary *row=DiagTargets[identifier];NSMutableArray *parts=[NSMutableArray array];
+        for(NSString *key in [row.allKeys sortedArrayUsingSelector:@selector(compare:)])[parts addObject:[NSString stringWithFormat:@"%@ %@",key,row[key]]];
+        [report appendFormat:@"%@: %@\n",identifier,[parts componentsJoinedByString:@", "]];
+    }
+    if(!DiagTargets.count)[report appendString:@"Не обнаружены UIView с разрешёнными ID.\n"];
+    [report appendString:@"\nРяд Repeat / Текст / Shuffle:\n"];
+    for(NSString *kind in [DiagRows.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",kind,DiagRows[kind]];
+    if(!DiagRows.count)[report appendString:@"Полный корень плеера не наблюдался.\n"];
+    [report appendString:@"\nЯвные AX без совпавшего UIView в проходе (три известных ID):\n"];
+    for(NSString *identifier in [DiagAXOnly.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",identifier,DiagAXOnly[identifier]];
+    [report appendFormat:@"Явный AX-массив недоступен: %lu. Отсутствие совпадения не доказывает отсутствие элемента.\n",(unsigned long)DiagAXUnavailable];
+    return report;
+}
 static BOOL IsHostContainerName(NSString *name){
     return ([name containsString:@"MusicPlayerLandingMaple"]&&[name containsString:@"PlayerNavBar"])
         || ([name containsString:@"MusicWaveScreenMaple"]&&[name containsString:@"WaveScreenNavigationBar"]);
@@ -262,19 +379,25 @@ static void YMCStyleNativeControl(UIView *v){
     if(@available(iOS 26.0,*)){
         if(!NativeGlassAllowed()){Restore(v);return;}
         NSString *identifier=Target(v);
-        if(!identifier||!Fits(v,identifier)){Restore(v);return;}
-        if(([v isKindOfClass:UIControl.class]&&!((UIControl *)v).enabled)||AncestorLens(v)){Restore(v);return;}
+        if(!identifier){
+            if(YMCNativeGlassDiagnosticsRunning()&&[PlayerSettingIDs() containsObject:v.accessibilityIdentifier?:@""])
+                NoteOutcome(v.accessibilityIdentifier,YMCGlassOutcomeOutsideScope);
+            Restore(v);return;
+        }
+        if(!Fits(v,identifier)){NoteOutcome(identifier,YMCGlassOutcomeSize);Restore(v);return;}
+        if([v isKindOfClass:UIControl.class]&&!((UIControl *)v).enabled){NoteOutcome(identifier,YMCGlassOutcomeDisabled);Restore(v);return;}
+        if(AncestorLens(v)){NoteOutcome(identifier,YMCGlassOutcomeAncestor);Restore(v);return;}
         YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
         if(state){
             if(state.added){
-                if(ExistingGlass(v,state.added,0)){Restore(v);return;}
+                if(ExistingGlass(v,state.added,0)){NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);Restore(v);return;}
                 if(state.configuredButton){
                     UIButton *button=(UIButton *)v;
                     UIButtonConfiguration *current=button.configuration;
                     // Host replaced its backplate or geometry independently
                     // of our cleared colors. Retire only the overlay; don't
                     // restore stale material fields or guess the new shape.
-                    if(!ConfigGeometryOwned(button,state)){Restore(v);return;}
+                    if(!ConfigGeometryOwned(button,state)){NoteOutcome(identifier,YMCGlassOutcomeHostChanged);Restore(v);return;}
                     if(!current||!EffectMatches(current.background.visualEffect,state.appliedEffect)||
                         !ColorMatches(current.background.backgroundColor,state.appliedConfigBackground)||
                         !ColorMatches(current.baseBackgroundColor,state.appliedBaseColor)){
@@ -285,20 +408,20 @@ static void YMCStyleNativeControl(UIView *v){
                     state.added.frame=v.bounds;
                     CGFloat half=MIN(v.bounds.size.width,v.bounds.size.height)/2;
                     state.added.layer.cornerRadius=(state.configuredButton&&!state.configuredCapsule)?MIN(state.configuredRadius,half):half;
-                    return;
+                    NoteOutcome(identifier,YMCGlassOutcomeRetained);return;
                 }
             }
-            if(state.backgroundEffectView&&EffectMatches(state.backgroundEffectView.effect,state.appliedEffect))return;
+            if(state.backgroundEffectView&&EffectMatches(state.backgroundEffectView.effect,state.appliedEffect)){NoteOutcome(identifier,YMCGlassOutcomeRetained);return;}
             // Host supplied a new appearance; never restore a stale configuration.
             Restore(v);
         }
-        if(ExistingGlass(v,nil,0))return;
+        if(ExistingGlass(v,nil,0)){NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);return;}
         if([v isKindOfClass:UIButton.class]){
             UIButton *b=(UIButton *)v;UIButtonConfiguration *configuration=b.configuration;
-            if(configuration&&[configuration.background.visualEffect isKindOfClass:UIGlassEffect.class])return;
+            if(configuration&&[configuration.background.visualEffect isKindOfClass:UIGlassEffect.class]){NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);return;}
             // An explicit host image/custom background owns the backplate;
             // an inserted effect behind it would be obscured or alter it.
-            if(configuration&&(configuration.background.image||configuration.background.customView))return;
+            if(configuration&&(configuration.background.image||configuration.background.customView)){NoteOutcome(identifier,YMCGlassOutcomeCustom);return;}
             if(configuration){
                 state=[YMCGlassState new];state.configuredButton=YES;
                 state.oldEffect=configuration.background.visualEffect;
@@ -315,7 +438,7 @@ static void YMCStyleNativeControl(UIView *v){
                 // Keep the native button's shape and put one clipped, non-interactive
                 // material behind its normal content instead.
                 state.configuredRadius=MAX(configuration.background.cornerRadius,v.layer.cornerRadius);
-                if(!state.configuredCapsule&&state.configuredRadius<=0)return; // avoid guessing an unknown host shape
+                if(!state.configuredCapsule&&state.configuredRadius<=0){NoteOutcome(identifier,YMCGlassOutcomeUnknownShape);return;} // avoid guessing
                 CGFloat half=MIN(v.bounds.size.width,v.bounds.size.height)/2;
                 CGFloat radius=state.configuredCapsule?half:MIN(state.configuredRadius,half);
                 state.added=MaterialFor(v,glass,radius,state.configuredCapsule);
@@ -325,39 +448,56 @@ static void YMCStyleNativeControl(UIView *v){
                 state.appliedEffect=b.configuration.background.visualEffect;
                 state.appliedBaseColor=b.configuration.baseBackgroundColor;
                 state.appliedConfigBackground=b.configuration.background.backgroundColor;
-                [v insertSubview:state.added atIndex:0];return;
+                [v insertSubview:state.added atIndex:0];NoteOutcome(identifier,YMCGlassOutcomeConfigured);return;
             }
-            if([b backgroundImageForState:UIControlStateNormal])return;
+            if([b backgroundImageForState:UIControlStateNormal]){NoteOutcome(identifier,YMCGlassOutcomeCustom);return;}
         }
         UIVisualEffectView *existing=FullSizeBlur(v);
         if(existing){
             state=[YMCGlassState new];state.backgroundEffectView=existing;state.oldEffect=existing.effect;
-            state.appliedEffect=NewGlass(v.backgroundColor);Record(v,state,identifier,@"existing material");existing.effect=state.appliedEffect;return;
+            state.appliedEffect=NewGlass(v.backgroundColor);Record(v,state,identifier,@"existing material");existing.effect=state.appliedEffect;NoteOutcome(identifier,YMCGlassOutcomeExistingMaterial);return;
         }
         // Never paint over a custom-drawn bitmap/layer. Only insert under a
         // real foreground UIKit button/icon/label hierarchy.
-        if(v.layer.contents||!HasForeground(v,0))return;
-        if([v isKindOfClass:UIVisualEffectView.class])return;
+        if(v.layer.contents){NoteOutcome(identifier,YMCGlassOutcomeCustom);return;}
+        if(!HasForeground(v,0)){NoteOutcome(identifier,YMCGlassOutcomeNoForeground);return;}
+        if([v isKindOfClass:UIVisualEffectView.class]){NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);return;}
         state=[YMCGlassState new];state.oldBackground=v.backgroundColor;state.clearedBackground=v.backgroundColor!=nil;
         UIGlassEffect *glass=NewGlass(v.backgroundColor);
         UIVisualEffectView *material=MaterialFor(v,glass,MIN(v.bounds.size.width,v.bounds.size.height)/2,YES);
         state.added=material;Record(v,state,identifier,@"behind foreground");
         if(state.clearedBackground)v.backgroundColor=UIColor.clearColor;
-        [v insertSubview:material atIndex:0];
+        [v insertSubview:material atIndex:0];NoteOutcome(identifier,YMCGlassOutcomeForeground);
     }
 }
-static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget) {
-    if(!v||depth>14||!*budget||v.hidden||v.alpha<.05)return;
+static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictionary<NSString *,NSMutableArray<UIView *> *> *rowViews) {
+    if(!v||!*budget||v.hidden||v.alpha<.05)return;
+    if(depth>14){if(YMCNativeGlassDiagnosticsRunning()&&DiagDepthStops<9999)DiagDepthStops++;return;}
     --*budget;
+    if(rowViews){
+        NSString *identifier=v.accessibilityIdentifier;
+        if([PlayerSettingIDs() containsObject:identifier?:@""]&&InKnownPlayerRoot(v)){
+            NSMutableArray *same=rowViews[identifier];
+            if(!same){same=[NSMutableArray new];rowViews[identifier]=same;}
+            if(same.count<2)[same addObject:v]; // only enough to detect ambiguity
+        }
+    }
     YMCStyleNativeControl(v);
     YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
-    for(UIView *child in v.subviews.copy)if(child!=state.added)Scan(child,depth+1,budget);
+    for(UIView *child in v.subviews.copy){if(!*budget)break;if(child!=state.added)Scan(child,depth+1,budget,rowViews);}
 }
 void YMCNativeGlassStyleTree(UIView *root){
     if(!NSThread.isMainThread)return;
     RememberRoot(root);
     if(!NativeGlassAllowed())return;
-    NSUInteger budget=900;Scan(root,0,&budget);
+    BOOL diagnostic=YMCNativeGlassDiagnosticsRunning();
+    BOOL player=diagnostic&&[KnownPlayerRoots containsObject:root];
+    if(diagnostic&&DiagScans<9999)DiagScans++;
+    if(player&&DiagPlayerScans<9999)DiagPlayerScans++;
+    NSMutableDictionary *rowViews=player?[NSMutableDictionary new]:nil;
+    NSUInteger budget=900;Scan(root,0,&budget,rowViews);
+    if(diagnostic&&!budget&&DiagBudgetStops<9999)DiagBudgetStops++;
+    if(player&&YMCNativeGlassDiagnosticsRunning()){Bump(DiagRows,PlayerRowKind(rowViews));ProbeExplicitAX(root,rowViews);}
 }
 static void RefreshNativeGlass(void){
     if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{RefreshNativeGlass();});return;}
@@ -379,6 +519,7 @@ void YMCNativeGlassTestSetReduceTransparency(BOOL reduced){
     RefreshNativeGlass();
 }
 void YMCNativeGlassTestMarkPlayerScope(UIView *root){RememberPlayerRoot(root);}
+void YMCNativeGlassTestFinishDiagnostics(void){DiagDeadline=0;}
 #endif
 static void Schedule(UIView *root) {
     if(!root.window)return;
@@ -395,27 +536,30 @@ static void HookController(NSString *name) {
     Class cls=NSClassFromString(name);if(!cls||![cls isSubclassOfClass:UIViewController.class])return;
     SEL layout=@selector(viewDidLayoutSubviews);Method m=class_getInstanceMethod(cls,layout);if(!m)return;
     IMP old=method_getImplementation(m);
-    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc){((void(*)(id,SEL))old)(vc,layout);if([vc isMemberOfClass:cls]&&vc.isViewLoaded){if(IsPlayerScopeName(name))RememberPlayerRoot(vc.view);Schedule(vc.view);}});
+    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc){((void(*)(id,SEL))old)(vc,layout);if([vc isMemberOfClass:cls]&&vc.isViewLoaded){NoteScope(name);if(IsPlayerScopeName(name))RememberPlayerRoot(vc.view);Schedule(vc.view);}});
     if(!class_addMethod(cls,layout,hook,method_getTypeEncoding(m)))class_replaceMethod(cls,layout,hook,method_getTypeEncoding(m));
     SEL appear=@selector(viewDidAppear:);Method am=class_getInstanceMethod(cls,appear);if(!am)return;
     IMP previous=method_getImplementation(am);
     IMP a=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc,BOOL animated){
         ((void(*)(id,SEL,BOOL))previous)(vc,appear,animated);
         if([vc isMemberOfClass:cls]){
+            NoteScope(name);
             if(IsPlayerScopeName(name))RememberPlayerRoot(vc.view);
             Schedule(vc.view);__weak UIViewController *weak=vc;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(weak.viewIfLoaded.window)Schedule(weak.view);});
         }
     });
     if(!class_addMethod(cls,appear,a,method_getTypeEncoding(am)))class_replaceMethod(cls,appear,a,method_getTypeEncoding(am));
+    NoteInstalled(name);
     if(Log)Log([@"native glass scope: " stringByAppendingString:name]);
 }
 static void HookView(NSString *name){
     Class cls=NSClassFromString(name);if(!cls||![cls isSubclassOfClass:UIView.class])return;
     SEL layout=@selector(layoutSubviews);Method m=class_getInstanceMethod(cls,layout);if(!m)return;
     IMP old=method_getImplementation(m);
-    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIView *v){((void(*)(id,SEL))old)(v,layout);if([v isMemberOfClass:cls])Schedule(v);});
+    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIView *v){((void(*)(id,SEL))old)(v,layout);if([v isMemberOfClass:cls]){NoteScope(name);Schedule(v);}});
     if(!class_addMethod(cls,layout,hook,method_getTypeEncoding(m)))class_replaceMethod(cls,layout,hook,method_getTypeEncoding(m));
+    NoteInstalled(name);
     if(Log)Log([@"native glass scope: " stringByAppendingString:name]);
 }
 void YMCNativeGlassInstall(void (^logger)(NSString *)){
