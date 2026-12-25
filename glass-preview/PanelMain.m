@@ -361,10 +361,71 @@ static YMCDialogContentHost *CheckDialogLayout(BOOL expectOverflow) {
         NSCAssert(b.tag==(NSInteger)i,@"Dialog callback index changed");
         NSCAssert(b.bounds.size.height>=43.5 && CGRectContainsRect(CGRectInset(b.bounds,-1,-1),b.titleLabel.frame),@"Dialog button is clipped or undersized");
         CGRect button=[b convertRect:b.bounds toView:host.scroll];
+        CGRect before=host.scroll.bounds;
         [host.scroll scrollRectToVisible:button animated:NO];
-        NSCAssert(CGRectContainsRect(CGRectInset(host.scroll.bounds,-1,-1),[b convertRect:b.bounds toView:host.scroll]),@"Dialog action is unreachable: %lu",(unsigned long)i);
+        CGRect after=host.scroll.bounds, buttonAfter=[b convertRect:b.bounds toView:host.scroll];
+        NSCAssert(CGRectContainsRect(CGRectInset(after,-1,-1),buttonAfter),
+            @"Dialog action is unreachable: %lu target=%@ actual=%@ viewportBefore=%@ viewportAfter=%@ content=%@ insets=%@ host=%@ keyboard=%@",
+            (unsigned long)i,NSStringFromCGRect(button),NSStringFromCGRect(buttonAfter),NSStringFromCGRect(before),NSStringFromCGRect(after),
+            NSStringFromCGSize(host.scroll.contentSize),NSStringFromUIEdgeInsets(host.scroll.adjustedContentInset),NSStringFromCGRect(host.frame),
+            NSStringFromCGRect(gDlg.keyboardLayoutGuide.layoutFrame));
     }
     return host;
+}
+// The keyboard is provided by UIKit asynchronously (including its remote
+// input service). A wall-clock sleep after ShowDialog can expire while the
+// keyboard guide is still resizing the scroll viewport. Sample only readiness
+// geometry; never retry or relax a failed action/field/overlap assertion.
+static NSDictionary<NSString *, NSValue *> *KeyboardLayoutSnapshot(UIView *dialog,YMCDialogContentHost *host) {
+    CALayer *hostPresentation=host.layer.presentationLayer?:host.layer;
+    CALayer *cardPresentation=host.card.layer.presentationLayer?:host.card.layer;
+    CALayer *scrollPresentation=host.scroll.layer.presentationLayer?:host.scroll.layer;
+    return @{
+        @"guide":[NSValue valueWithCGRect:dialog.keyboardLayoutGuide.layoutFrame],
+        @"safe":[NSValue valueWithCGRect:dialog.safeAreaLayoutGuide.layoutFrame],
+        @"host":[NSValue valueWithCGRect:host.frame],
+        @"card":[NSValue valueWithCGRect:host.card.frame],
+        @"scroll":[NSValue valueWithCGRect:host.scroll.bounds],
+        @"stack":[NSValue valueWithCGRect:host.stack.frame],
+        @"content":[NSValue valueWithCGSize:host.scroll.contentSize],
+        @"insets":[NSValue valueWithUIEdgeInsets:host.scroll.adjustedContentInset],
+        @"viewport":[NSValue valueWithCGSize:host.lastViewport],
+        @"hostPresentation":[NSValue valueWithCGRect:hostPresentation.frame],
+        @"cardPresentation":[NSValue valueWithCGRect:cardPresentation.frame],
+        @"scrollPresentation":[NSValue valueWithCGRect:scrollPresentation.bounds],
+    };
+}
+static void AwaitStableKeyboardLayout(UIView *dialog,UITextField *input,CFTimeInterval deadline,
+    NSDictionary<NSString *,NSValue *> *previous,NSUInteger stable,NSUInteger probes,void (^ready)(void)) {
+    NSCAssert(gDlg==dialog&&gDlgField==input,@"Keyboard fixture lost its dialog/field before the check");
+    YMCDialogContentHost *host=(YMCDialogContentHost *)dialog.subviews.firstObject;
+    NSCAssert([host isKindOfClass:YMCDialogContentHost.class],@"Keyboard fixture lost its actual content host");
+    // Process pending UIKit layout without invalidating the geometry again.
+    [gRoot.view layoutIfNeeded];[dialog layoutIfNeeded];[host layoutIfNeeded];
+    [host.scroll layoutIfNeeded];[host.stack layoutIfNeeded];
+    NSDictionary<NSString *,NSValue *> *snapshot=KeyboardLayoutSnapshot(dialog,host);
+    CGRect guide=dialog.keyboardLayoutGuide.layoutFrame,safe=dialog.safeAreaLayoutGuide.layoutFrame;
+    BOOL focused=input.isFirstResponder&&gWindow.isKeyWindow&&input.window==gWindow;
+    // The hidden keyboard guide can include the bottom safe-area inset.
+    // Require a genuine obstruction of the safe viewport, not that inset.
+    BOOL visibleKeyboard=!CGRectIsEmpty(guide)&&CGRectGetMinY(guide)<CGRectGetMaxY(safe)-1;
+    stable=(focused&&visibleKeyboard)?((stable&&[snapshot isEqualToDictionary:previous])?stable+1:1):0;
+    probes++;
+    if(CACurrentMediaTime()>=deadline){
+        NSCAssert(NO,@"Keyboard fixture did not settle: focused=%d visibleKeyboard=%d stable=%lu probes=%lu geometry=%@",
+            focused,visibleKeyboard,(unsigned long)stable,(unsigned long)probes,snapshot);
+        return;
+    }
+    // Four consecutive samples across main-loop turns, spanning at least
+    // 360ms unchanged. The deadline bounds the wait even on slow runners.
+    if(stable>=4){
+        NSLog(@"Keyboard fixture settled: probes=%lu geometry=%@",(unsigned long)probes,snapshot);
+        ready();
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        AwaitStableKeyboardLayout(dialog,input,deadline,snapshot,stable,probes,ready);
+    });
 }
 static void SettleUnanimatedFixtureSheet(void) {
     FlushLayout();
@@ -1230,14 +1291,16 @@ static void CheckImport(void) {
         UITextField *input=Field(@"Локальная проверка",@"Поле ввода",@"Пример",UIKeyboardTypeDefault);
         ShowDialog(@"Ввод текста",DialogBody(),FieldStack(@[input]),@[@"Отмена",@"Сохранить"],nil);
         // Explicit programmatic focus only; all user taps remain disabled.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,900*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        AwaitStableKeyboardLayout(gDlg,input,CACurrentMediaTime()+6,nil,0,0,^{
             NSCAssert(input.isFirstResponder && gWindow.isKeyWindow,@"Actual dialog no longer auto-focuses its first field");
             YMCDialogContentHost *host=CheckDialogLayout(YES);
             CGRect keyboard=[gDlg convertRect:gDlg.keyboardLayoutGuide.layoutFrame toView:gRoot.view];
             CGRect card=[host.card convertRect:host.card.bounds toView:gRoot.view];
-            NSCAssert(CGRectGetMaxY(card)<=CGRectGetMinY(keyboard)+1,@"Card overlaps the active keyboard layout guide");
+            NSCAssert(CGRectGetMaxY(card)<=CGRectGetMinY(keyboard)+1,@"Card overlaps the active keyboard layout guide: card=%@ guide=%@",NSStringFromCGRect(card),NSStringFromCGRect(keyboard));
             [host.scroll scrollRectToVisible:CGRectInset([input convertRect:input.bounds toView:host.scroll],0,-4) animated:NO];
-            NSCAssert(CGRectContainsRect(CGRectInset(host.scroll.bounds,-1,-1),[input convertRect:input.bounds toView:host.scroll]),@"Focused input is offscreen");
+            NSCAssert(CGRectContainsRect(CGRectInset(host.scroll.bounds,-1,-1),[input convertRect:input.bounds toView:host.scroll]),
+                @"Focused input is offscreen: input=%@ viewport=%@ content=%@",NSStringFromCGRect([input convertRect:input.bounds toView:host.scroll]),
+                NSStringFromCGRect(host.scroll.bounds),NSStringFromCGSize(host.scroll.contentSize));
             NSLog(@"Dialog keyboard guide: %@ card: %@",NSStringFromCGRect(keyboard),NSStringFromCGRect(card));
             [self finishMarker:[NSString stringWithFormat:@" focused keyboard guide=%@",NSStringFromCGRect(keyboard)]];
         });
