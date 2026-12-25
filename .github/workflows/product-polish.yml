@@ -34,3 +34,23 @@ jobs:
           path: glass-preview/build/panel-screens/
           if-no-files-found: warn
           retention-days: 7
+      - name: Native glass compatibility visual A/B
+        run: bash glass-preview/run-compatibility.sh
+      - name: Record incomplete glass diagnostic coverage
+        if: always()
+        run: |
+          if [[ ! -s glass-preview/build/compatibility-probe/pixel-report.json ]]; then
+            mkdir -p glass-preview/build/compatibility-probe
+            echo "NOT COVERED: glass compatibility A/B did not complete; see job logs." > glass-preview/build/compatibility-probe/not-covered.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: glass-compatibility-probe
+          path: |
+            glass-preview/build/compatibility-probe/*.png
+            glass-preview/build/compatibility-probe/*.json
+            glass-preview/build/compatibility-probe/*.plist
+            glass-preview/build/compatibility-probe/*.txt
+          if-no-files-found: warn
+          retention-days: 7
