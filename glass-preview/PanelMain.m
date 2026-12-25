@@ -278,6 +278,67 @@ static void CheckSyntheticDialogs(BOOL keepOpen) {
         CheckDialogLayout(YES); // ends on last action, making the overflow screenshot useful
     }
 }
+static void CheckListStatus(NSString *title,NSString *pill,NSString *dotRole) {
+    FlushLayout();
+    NSCAssert([gStatusTitle.text isEqualToString:title],@"Wrong list status: %@ (expected %@)",gStatusTitle.text,title);
+    NSCAssert([gPillLabel.text hasSuffix:pill] && [gPillHost.accessibilityValue hasPrefix:pill],@"Capsule disagrees with status: %@",gPillLabel.text);
+    NSCAssert([[gDot.backgroundColor resolvedColorWithTraitCollection:gDot.traitCollection] isEqual:
+        [M3(dotRole) resolvedColorWithTraitCollection:gDot.traitCollection]],@"Status dot role disagrees with state");
+    NSCAssert((gStatusTitle.accessibilityTraits&UIAccessibilityTraitHeader)!=0,@"Status heading is not accessible");
+    M3GlassTestSetReduceTransparency(gStatusCard,NO);
+    NSCAssert(SheetFillContrast(gStatusCard.contentView.backgroundColor,gStatusTitle.textColor,gStatusCard.traitCollection)>=4.5,
+        @"List status title contrast insufficient");
+    NSCAssert(SheetFillContrast(gStatusCard.contentView.backgroundColor,gStatusSub.textColor,gStatusCard.traitCollection)>=4.5,
+        @"List status text contrast insufficient");
+    for(UILabel *label in @[gStatusTitle,gStatusSub]){
+        CGFloat ideal=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
+        NSCAssert(label.bounds.size.height>=ideal-1,@"List status text is clipped: %@",title);
+    }
+}
+static void CheckStatusStates(void) {
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSCAssert(gSafeMode && YMCEnabled(),@"Safe-mode fixture baseline missing");
+    CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error");
+    NSCAssert(gSwMain.on&&[gStatusSub.text containsString:@"сохранённые настройки"]&&[gStatusSub.text containsString:@"перезапуска"],@"Safe mode misrepresented saved switch");
+    gSafeMode=NO;
+    [ud setBool:NO forKey:kEnabledKey];
+    CheckListStatus(@"Подмена выключена",@"подмена выключена",@"outline");
+    [ud setBool:YES forKey:kEnabledKey];
+    CheckListStatus(@"Ожидание списка",@"ожидание списка",@"warn");
+    ApplyListResult(-1,@"DEMO initial error");
+    CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error");
+    NSCAssert(!gListDate&&[gStatusSub.text containsString:@"успешного результата за этот запуск ещё не было"],@"Initial failure presented as old success");
+    ApplyListResult(0,nil);
+    CheckListStatus(@"Получен пустой список",@"список пуст",@"warn");
+    NSCAssert([gStatusSub.text containsString:@"0 записей"],@"Successful empty result was not distinguished");
+    NSDate *emptyDate=gListDate;
+    ApplyListResult(-1,@"DEMO error");
+    CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error");
+    NSCAssert(gListCount==0&&gListDate==emptyDate&&[gStatusSub.text containsString:@"0 записей"],@"Empty previous result was lost after error");
+    ApplyListResult(37,nil);
+    CheckListStatus(@"Список получен",@"список получен",@"good");
+    NSCAssert([gStatusSub.text containsString:@"37 записей"]&&[gStatusSub.text containsString:@"не подтверждает воспроизведение"],@"Ready status overstated callback");
+    NSDate *readyDate=gListDate;
+    ApplyListResult(-1,@"DEMO raw error");
+    CheckListStatus(@"Ошибка обновления списка",@"ошибка обновления",@"error");
+    NSCAssert(gListCount==37&&gListDate==readyDate&&[gStatusSub.text containsString:@"37 записей"]&&
+        ![gStatusSub.text containsString:@"DEMO raw error"],@"Retained success was lost or raw error exposed");
+    ApplyListResult(8,nil);
+    CheckListStatus(@"Список получен",@"список получен",@"good");
+    NSCAssert(gListError==nil&&gListCount==8&&[gStatusSub.text containsString:@"8 записей"],@"Successful callback failed to clear error");
+    gSafeMode=YES;
+    CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error");
+    NSCAssert(gSwMain.on,@"Status rewrote saved preference in safe mode");
+
+    // Preserve the default safe-mode baseline for all other screenshots;
+    // dedicated DEMO captures show actual states driven by synthetic results.
+    gSafeMode=!(Arg(@"--status-ready")||Arg(@"--status-error")||Arg(@"--status-empty"));
+    gListCount=0;gListDate=nil;gListError=nil;
+    if(Arg(@"--status-ready")||Arg(@"--status-error"))ApplyListResult(37,nil);
+    if(Arg(@"--status-error"))ApplyListResult(-1,@"DEMO failure");
+    if(Arg(@"--status-empty"))ApplyListResult(0,nil);
+    FlushLayout();
+}
 static void CheckAnalyticsBreakdown(void) {
     NSCAssert([gAnalyticsCountLabel.text isEqualToString:@"За этот запуск · заблокировано попыток: 0"],@"Zero privacy counter missing");
     NSString *scope=gAnalyticsScopeLabel.text;
@@ -415,7 +476,7 @@ static void CheckImport(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self checkPanel];});
 }
 - (void)checkPanel {
-    FlushLayout(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    FlushLayout(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
     CheckImport();
     NSCAssert([gRoot accessibilityPerformEscape],@"Escape did not close actual sheet");
     NSCAssert(!gSheetOpen,@"Sheet failed to close");
@@ -458,7 +519,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material and passive groups, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material and passive groups, callback status transitions/retention (synthetic), analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

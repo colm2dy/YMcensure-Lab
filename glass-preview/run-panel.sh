@@ -42,6 +42,9 @@ capture capsule --capsule
 capture portrait
 capture sheet-light --light
 capture analytics --analytics
+capture status-ready --status-ready
+capture status-error --status-error
+capture status-empty --status-empty
 capture accessibility --large
 capture import --import
 capture landscape --landscape --import

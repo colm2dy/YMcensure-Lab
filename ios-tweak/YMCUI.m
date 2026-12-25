@@ -21,7 +21,7 @@ static NSTimer *gCollapseTimer;
 #pragma mark - состояние
 
 static BOOL gSafeMode;
-static NSInteger gListCount;          // 0 — ещё нет
+static NSInteger gListCount;          // число записей в последнем успешном результате
 static NSString *gListError;
 static NSDate *gListDate;
 static NSInteger gSubstituted;
@@ -50,12 +50,17 @@ BOOL YMCMarksEnabled(void) {
 
 static void Redraw(void);
 
+// Main-thread presentation state. A failure does not erase the last
+// successful count/date; a successful result with zero entries is still
+// a result. This does not inspect requests or verify playback.
+static void ApplyListResult(NSInteger count, NSString *error) {
+    if(count>=0){gListCount=count;gListError=nil;gListDate=[NSDate date];}
+    else gListError=error?:@"ошибка";
+    Redraw();
+}
+
 void YMCNoteList(NSInteger count, NSString *error) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (count >= 0) { gListCount = count; gListError = nil; gListDate = [NSDate date]; }
-        else gListError = error ?: @"ошибка";
-        Redraw();
-    });
+    dispatch_async(dispatch_get_main_queue(),^{ApplyListResult(count,error);});
 }
 
 void YMCNoteSubstitution(NSString *tid) {
@@ -134,16 +139,36 @@ static BOOL gSheetOpen;
 - (void)pillTap;
 @end
 
-// 0 — работает, 1 — ждём список, 2 — безопасный режим, 3 — выключен
-static int StatusKind(NSString **word) {
-    if (gSafeMode) { *word = @"безопасный режим"; return 2; }
-    if (!YMCEnabled()) { *word = @"выключен"; return 3; }
-    if (gListCount <= 0) { *word = gListError ? @"нет списка" : @"загрузка…"; return 1; }
-    *word = @"работает"; return 0;
+typedef NS_ENUM(NSInteger,YMCSheetStatus){
+    YMCSheetStatusSafe,
+    YMCSheetStatusDisabled,
+    YMCSheetStatusWaiting,
+    YMCSheetStatusError,
+    YMCSheetStatusErrorRetained,
+    YMCSheetStatusEmpty,
+    YMCSheetStatusReady
+};
+
+static YMCSheetStatus StatusKind(NSString **word) {
+    if(gSafeMode){*word=@"безопасный режим";return YMCSheetStatusSafe;}
+    if(!YMCEnabled()){*word=@"подмена выключена";return YMCSheetStatusDisabled;}
+    if(gListError){
+        if(gListCount>0&&gListDate){*word=@"ошибка обновления";return YMCSheetStatusErrorRetained;}
+        *word=@"ошибка списка";return YMCSheetStatusError;
+    }
+    if(!gListDate){*word=@"ожидание списка";return YMCSheetStatusWaiting;}
+    if(gListCount==0){*word=@"список пуст";return YMCSheetStatusEmpty;}
+    *word=@"список получен";return YMCSheetStatusReady;
 }
 
-static UIColor *KindDot(int k) {
-    return k == 0 ? M3(@"good") : k == 1 ? M3(@"warn") : k == 2 ? M3(@"error") : M3(@"outline");
+static UIColor *KindDot(YMCSheetStatus kind) {
+    switch(kind){
+        case YMCSheetStatusReady:return M3(@"good");
+        case YMCSheetStatusSafe:case YMCSheetStatusError:case YMCSheetStatusErrorRetained:return M3(@"error");
+        case YMCSheetStatusWaiting:case YMCSheetStatusEmpty:return M3(@"warn");
+        case YMCSheetStatusDisabled:return M3(@"outline");
+    }
+    return M3(@"outline");
 }
 
 static void SetSheetOpen(BOOL open);
@@ -159,9 +184,9 @@ static void SetPillFrame(CGRect frame) {
 
 static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
-    NSString *word; int k = StatusKind(&word);
+    NSString *word; YMCSheetStatus k=StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
-    BOOL pulseAllowed = k == 0 && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
+    BOOL pulseAllowed = k==YMCSheetStatusReady && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
     if (pulseAllowed && ![gDot.layer animationForKey:@"pulse"]) {
         CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         pulse.fromValue = @1; pulse.toValue = @1.55;
@@ -172,7 +197,7 @@ static void LayoutPill(void) {
     // Status can change while a pan is in progress. Do not snap back to the saved frame.
     if (gPillDragging) return;
     gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
-    BOOL badge = (gCurrentTid != nil) || (RecentSubstitution() && YMCEnabled() && !gSafeMode);
+    BOOL badge = !gSafeMode && YMCEnabled() && (gCurrentTid!=nil || RecentSubstitution());
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger dock = [ud integerForKey:kDockKey];
     BOOL collapsed = dock != 0 && !gPillExpanded;
@@ -220,29 +245,42 @@ static void SetPillExpanded(BOOL e) {
 static void LayoutSheet(void) {
     if (!gSheet || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
-    UIColor *bg, *fg;
-    NSString *title, *sub;
-    NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"HH:mm:ss";
-    if (k == 0) {
-        bg = M3(@"goodContainer"); fg = M3(@"onGoodContainer");
-        title = @"Всё работает";
-        NSMutableString *s = [NSMutableString stringWithFormat:@"В базе %ld треков · обновлено %@\nПодмен за этот запуск: %ld", (long)gListCount, gListDate ? [f stringFromDate:gListDate] : @"—", (long)gSubstituted];
-        if (gCurrentTid) [s appendFormat:@"\nСейчас играет оригинал: трек %@", gCurrentTid];
-        else if (gLastTid) [s appendFormat:@"\nПоследняя подмена: трек %@", gLastTid];
-        else [s appendString:@"\nВключите трек из списка, чтобы проверить подмену"];
-        sub = s;
-    } else if (k == 1) {
-        bg = M3(@"warnContainer"); fg = M3(@"onWarnContainer");
-        title = gListError ? @"Список замен не загружен" : @"Загружаю список замен…";
-        sub = gListError ? [NSString stringWithFormat:@"Ошибка: %@. Проверьте сеть и нажмите «Обновить список».", gListError] : @"Это занимает несколько секунд.";
-    } else if (k == 2) {
-        bg = M3(@"errorContainer"); fg = M3(@"onErrorContainer");
-        title = @"Безопасный режим";
-        sub = @"Прошлый запуск закрылся с ошибкой, перехват отключён. Перезапустите приложение.";
-    } else {
-        bg = M3(@"surfaceContainerHighest"); fg = M3(@"onSurface");
-        title = @"Мод выключен";
-        sub = @"Подмена не работает, пока выключен переключатель «Подмена цензуры».";
+    UIColor *bg=M3(@"surfaceContainerHighest"), *fg=M3(@"onSurface");
+    NSString *title=@"", *sub=@"";
+    NSString *lastResult=gListDate?[NSDateFormatter localizedStringFromDate:gListDate dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle]:@"—";
+    switch(k){
+        case YMCSheetStatusSafe:
+            bg=M3(@"errorContainer");fg=M3(@"onErrorContainer");
+            title=@"Безопасный режим";
+            sub=@"Перехват отключён на этот запуск. Переключатели отражают сохранённые настройки; включённые функции смогут примениться после обычного перезапуска приложения.";
+            break;
+        case YMCSheetStatusDisabled:
+            title=@"Подмена выключена";
+            sub=@"Переключатель «Подмена цензуры» выключен. Остальные сохранённые настройки не изменены.";
+            break;
+        case YMCSheetStatusWaiting:
+            bg=M3(@"warnContainer");fg=M3(@"onWarnContainer");
+            title=@"Ожидание списка";
+            sub=@"За этот запуск результат получения списка ещё не поступил. Состояние сети и воспроизведение не проверены.";
+            break;
+        case YMCSheetStatusError:
+        case YMCSheetStatusErrorRetained:
+            bg=M3(@"errorContainer");fg=M3(@"onErrorContainer");
+            title=k==YMCSheetStatusErrorRetained?@"Ошибка обновления списка":@"Ошибка получения списка";
+            if(gListDate)
+                sub=[NSString stringWithFormat:@"После последнего успешного результата (%ld записей · %@) получена ошибка. Доступность списка не подтверждена. Можно повторить обновление.",(long)gListCount,lastResult];
+            else sub=@"Получена ошибка; успешного результата за этот запуск ещё не было. Можно повторить обновление.";
+            break;
+        case YMCSheetStatusEmpty:
+            bg=M3(@"warnContainer");fg=M3(@"onWarnContainer");
+            title=@"Получен пустой список";
+            sub=[NSString stringWithFormat:@"Последний результат: 0 записей · %@. Это не состояние загрузки. Можно повторить обновление.",lastResult];
+            break;
+        case YMCSheetStatusReady:
+            bg=M3(@"goodContainer");fg=M3(@"onGoodContainer");
+            title=@"Список получен";
+            sub=[NSString stringWithFormat:@"Последний результат: %ld записей · %@\nОтмечено подмен за этот запуск: %ld\nРезультат списка не подтверждает воспроизведение.",(long)gListCount,lastResult,(long)gSubstituted];
+            break;
     }
     M3GlassTint(gStatusCard, bg, 0.55);
     gStatusTitle.text = title; gStatusTitle.textColor = fg;
@@ -1110,6 +1148,7 @@ static void BuildUI(UIWindowScene *scene) {
 
     // статус-карточка: статус + сведения о сборке в одной стеклянной панели
     gStatusTitle = M3SettingsLabel(@"titleMedium", @"onSurface", @"");
+    gStatusTitle.accessibilityTraits|=UIAccessibilityTraitHeader;
     gStatusSub = M3SettingsLabel(@"bodyMedium", @"onSurface", @"");
     gInfoRow = [UIStackView new];
     gInfoRow.axis = UILayoutConstraintAxisHorizontal; gInfoRow.spacing = 8; gInfoRow.alignment = UIStackViewAlignmentCenter;

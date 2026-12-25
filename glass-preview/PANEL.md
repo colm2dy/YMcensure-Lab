@@ -11,3 +11,5 @@ The production dialog itself is now exercised using long synthetic text, three r
 The fixture runs independently from IPA creation in the existing approved simulator workflow. No visual test can substitute for manually checking integration with Yandex Music on an authorized device.
 
 The protection row reads only the existing blocked-attempt total. Synthetic zero and nonzero totals verify correct display, retention when the toggle is off, and unchanged status chips. The two recognized families and four known domain rules are static scope, not live per-family counters. The fixture never logs a host or sends a request. Its scope text explicitly distinguishes blocked request attempts from unique trackers and ad-specific classification.
+
+Synthetic list-result transitions exercise the real UI callback reducer (no requests): safe, disabled, awaiting first callback, empty success, error, healthy positive result, error retaining prior count, and recovery. The fixture checks status color roles, text contrast, clipping, capsule consistency, no playback claims and safe-mode preference retention. Dedicated DEMO screenshots show ready, retained-error and empty states.
