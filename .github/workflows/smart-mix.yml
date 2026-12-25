@@ -1,0 +1,26 @@
+name: Smart Mix local prototype tests
+on:
+  push:
+    branches: [bro/smart-mix]
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd smart-mix
+          cc -std=c11 -O2 -Wall -Wextra -Werror test_smart_mix.c -lm -o /tmp/ymc-smart-mix
+          /tmp/ymc-smart-mix
+          cc -std=c11 -O2 -Wall -Wextra -Werror test_onset_envelope.c -lm -o /tmp/ymc-onset
+          /tmp/ymc-onset
+      - run: |
+          cd smart-mix
+          xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCFileMixAnalysis.m test_file_analysis.m -o /tmp/ymc-file-analysis
+          /tmp/ymc-file-analysis
+      - name: Check iOS SDK compile
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m
