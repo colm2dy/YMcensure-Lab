@@ -1,0 +1,69 @@
+#ifndef YMC_SMART_MIX_PLAN_H
+#define YMC_SMART_MIX_PLAN_H
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef struct { double period, phase, confidence; } YMCBeatGrid;
+typedef struct { double outgoingStart, incomingStart, seconds, incomingRate; bool beatAligned; } YMCMixPlan;
+typedef struct { double outgoing, incoming; } YMCMixGains;
+
+// A periodic onset-strength envelope (not audio samples). No network or decoding.
+// Input frame rate is Hz; phase is the first estimated beat relative to this window.
+static inline YMCBeatGrid YMCBeatGridEstimate(const float *e,size_t n,double hz) {
+    YMCBeatGrid bad={0,0,0};
+    if (!e || !isfinite(hz) || hz<25 || hz>200 || n<(size_t)(hz*5) || n>(size_t)(hz*180)) return bad;
+    double mean=0, energy=0;
+    for(size_t i=0;i<n;i++){ if(!isfinite(e[i])||e[i]<0) return bad; mean+=e[i]; }
+    mean/=n;
+    for(size_t i=0;i<n;i++){double x=e[i]-mean;energy+=x*x;}
+    if(energy<1e-8) return bad;
+    size_t minLag=(size_t)ceil(hz*60/175),maxLag=(size_t)floor(hz*60/65);
+    double best=-1, bestCorr=0;size_t lag=0;
+    for(size_t k=minLag;k<=maxLag;k++){
+        double cross=0,aa=0,bb=0;
+        for(size_t i=k;i<n;i++){double a=e[i]-mean,b=e[i-k]-mean;cross+=a*b;aa+=a*a;bb+=b*b;}
+        if(aa*bb<=0)continue;
+        double corr=cross/sqrt(aa*bb), bpm=60*hz/k;
+        // Prefer conventional half/double-time interpretation only when nearly tied.
+        double score=corr-0.045*fabs(log(bpm/120));
+        if(score>best){best=score;bestCorr=corr;lag=k;}
+    }
+    if(!lag||bestCorr<0.42)return bad;
+    double sum=0,s=0,c=0;
+    for(size_t i=0;i<n;i++){
+        double w=fmax(0,e[i]-mean),a=2*3.14159265358979323846*(i%lag)/(double)lag;
+        sum+=w;s+=w*sin(a);c+=w*cos(a);
+    }
+    double concentration=sum>0?hypot(s,c)/sum:0;
+    if(concentration<0.30)return bad;
+    double angle=atan2(s,c);if(angle<0)angle+=2*3.14159265358979323846;
+    return (YMCBeatGrid){lag/hz,angle*lag/(2*3.14159265358979323846*hz),fmin(bestCorr,concentration)};
+}
+
+static inline YMCMixPlan YMCMixPlanForGrids(double aDuration,double bDuration,YMCBeatGrid a,YMCBeatGrid b) {
+    YMCMixPlan fallback={0,0,0,1,false};
+    if(!isfinite(aDuration)||!isfinite(bDuration)||aDuration<1||bDuration<1)return fallback;
+    fallback.seconds=fmin(3,fmin(aDuration/2,bDuration/2));
+    fallback.outgoingStart=aDuration-fallback.seconds;
+    if(!isfinite(a.period)||!isfinite(b.period)||!isfinite(a.phase)||!isfinite(b.phase)||
+       a.period<.32||a.period>1||b.period<.32||b.period>1||a.phase<0||b.phase<0||
+       a.phase>=a.period||b.phase>=b.period||a.confidence<.60||b.confidence<.60||
+       !isfinite(a.confidence)||!isfinite(b.confidence))return fallback;
+    double rate=b.period/a.period;
+    if(rate<.92||rate>1.08)return fallback;
+    double endBeat=a.phase+floor((aDuration-a.phase)/a.period)*a.period;
+    double length=4*a.period,start=endBeat-length,in=b.phase;
+    if(start<0||in+length*rate>bDuration||endBeat>aDuration+1e-8||in>.8)return fallback;
+    return (YMCMixPlan){start,in,length,rate,true};
+}
+
+// Peak-safe equal-power-shaped law. Normalize overlapping gain sum <=1 for
+// correlated signals; do not make a promise of perceptual loudness normalization.
+static inline YMCMixGains YMCMixGainsAt(double progress) {
+    double p=isfinite(progress)?fmax(0,fmin(1,progress)):0;
+    const double halfPi=1.57079632679489661923;
+    double a=cos(p*halfPi),b=sin(p*halfPi),sum=fmax(1,a+b);
+    return (YMCMixGains){a/sum,b/sum};
+}
+#endif
