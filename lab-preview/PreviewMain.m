@@ -1,10 +1,26 @@
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import "../ios-tweak/YMCLocalPlayerVC.h"
 #import "../ios-tweak/YMCLocalMedia.h"
 #import "../ios-tweak/YMCTheme.h"
 #import <string.h>
 
 // The preview is a separate app/sandbox for UI smoke testing; no Yandex services, tweak hooks or streamed media.
+// Only the separate simulator harness drives these UI actions for screenshots.
+// The production dylib is not changed.
+@protocol LabDemoControls <UITableViewDelegate>
+@property(nonatomic,readonly) UITableView *table;
+@property(nonatomic,readonly) UISegmentedControl *tabs;
+@property(nonatomic,readonly) UIScrollView *playerView;
+@property(nonatomic,readonly) AVAudioPlayer *audio;
+- (void)changeTab;
+- (void)updatePlaybackUI;
+- (void)showLabMenu;
+- (void)showCollections;
+- (void)showStats;
+- (void)reloadLyrics;
+@end
+
 @interface LabPreviewRoot : UIViewController
 @property(nonatomic) BOOL openedPreview;
 @end
@@ -25,7 +41,33 @@
     [super viewDidAppear:animated];
     if([NSProcessInfo.processInfo.arguments containsObject:@"--auto-open"] && !_openedPreview){_openedPreview=YES;[self open];}
 }
-- (void)open {YMCShowLocalPlayer(self);}
+- (void)open {
+    YMCShowLocalPlayer(self);
+    NSArray *args=NSProcessInfo.processInfo.arguments;
+    NSUInteger index=[args indexOfObject:@"--demo-screen"];
+    if(index==NSNotFound || index+1>=args.count)return;
+    NSString *screen=args[index+1];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        UIViewController<LabDemoControls> *player=(id)self.presentedViewController;
+        if(!player || [player.table numberOfRowsInSection:0]==0)return;
+        [player tableView:player.table didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        [player.audio pause]; player.audio.currentTime=73; [player updatePlaybackUI];
+        if([screen isEqualToString:@"library"] || [screen isEqualToString:@"collections"]){
+            player.tabs.selectedSegmentIndex=1; [player changeTab];
+            if([screen isEqualToString:@"collections"])[player showCollections];
+        } else if([screen isEqualToString:@"queue"]){
+            player.tabs.selectedSegmentIndex=2; [player changeTab];
+        } else if([screen isEqualToString:@"settings"]){
+            [player showLabMenu];
+        } else if([screen isEqualToString:@"stats"]){
+            [player showStats];
+        } else if([screen isEqualToString:@"lyrics"]){
+            [player reloadLyrics]; [player.view layoutIfNeeded];
+            UIScrollView *scroll=player.playerView;
+            [scroll setContentOffset:CGPointMake(0,MAX(0,scroll.contentSize.height-scroll.bounds.size.height+scroll.adjustedContentInset.bottom)) animated:NO];
+        }
+    });
+}
 @end
 
 @interface LabPreviewScene : UIResponder <UIWindowSceneDelegate>

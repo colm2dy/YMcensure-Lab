@@ -1,0 +1,20 @@
+name: Lab native screenshots
+on:
+  push:
+    branches: [bro/demo-screens]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash lab-preview/capture-screens.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-screens
+          path: lab-preview/build/screens/*.png
+          if-no-files-found: error
+          retention-days: 7
