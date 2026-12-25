@@ -39,7 +39,18 @@ NSString *YMCLyricsSource(void) { FORBID(); return nil; }
 BOOL YMCSetLyricsSource(NSString *s) { FORBID(); return NO; }
 NSDictionary *YMCUserLyrics(NSString *tid) { FORBID(); return nil; }
 NSDictionary *YMCSourceLyrics(NSString *tid) { FORBID(); return nil; }
-BOOL YMCSetUserLyrics(NSString *tid,NSString *t) { FORBID(); return NO; }
+static BOOL FixtureManualLyricsEnabled;
+static NSUInteger FixtureManualLyricsWrites;
+static NSString *FixtureManualLyricsID,*FixtureManualLyricsPayload;
+BOOL YMCSetUserLyrics(NSString *tid,NSString *t) {
+    if(!FixtureManualLyricsEnabled){FORBID();return NO;}
+    // No backend or clipboard. Only the exact synthetic save/delete calls
+    // expected in the explicitly enabled fixture may pass this stub.
+    NSCAssert([tid isEqual:@"42"]&&(!t||[t isEqual:@"DEMO_KEEP"]),@"Unexpected synthetic manual-text write");
+    FixtureManualLyricsWrites++;
+    FixtureManualLyricsID=[tid copy];FixtureManualLyricsPayload=[t copy];
+    return YES;
+}
 NSInteger YMCImportLyricsDatabaseData(NSData *data) { FORBID(); return -1; }
 NSString *YMCListURL(void) { FORBID(); return nil; }
 void YMCSetListURL(NSString *s) { FORBID(); }
@@ -484,6 +495,92 @@ static void CheckDialogFocusWhileScrolled(void) {
         @"Old fade may not post focus after sheet reopens");
     RememberDialogReturnFocus(nil);
 }
+static YMCDialogContentHost *ManualLyricsFixtureDialog(NSString *title) {
+    YMCDialogContentHost *host=(YMCDialogContentHost *)gDlg.subviews.firstObject;
+    NSCAssert([host isKindOfClass:YMCDialogContentHost.class]&&
+              [((UILabel *)host.stack.arrangedSubviews.firstObject).text isEqual:title],
+              @"Expected manual-text confirmation/refusal");
+    return host;
+}
+static NSString *ManualLyricsFixtureBody(YMCDialogContentHost *host) {
+    NSCAssert(host.stack.arrangedSubviews.count>=3&&[host.stack.arrangedSubviews[1] isKindOfClass:UILabel.class],
+              @"Expected manual-text explanation");
+    return ((UILabel *)host.stack.arrangedSubviews[1]).text;
+}
+static void ManualLyricsFixtureCloseMessage(NSString *title) {
+    YMCDialogContentHost *host=ManualLyricsFixtureDialog(title);
+    NSCAssert(host.actions.count==1,@"Message is not a write confirmation");
+    [host.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg,@"Manual-text message did not close");
+}
+static void CheckManualLyricsConfirmations(void) {
+    // Exercise the real local UI helper and its existing dialog target/action.
+    // Never invoke ownLyrics or read UIPasteboard; the writer stub is synthetic.
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!gDlg&&gSheetOpen&&!FixtureManualLyricsEnabled,@"Expected fresh panel for manual text fixture");
+    FixtureManualLyricsEnabled=YES;FixtureManualLyricsWrites=0;
+
+    ConfirmOwnLyricsSave(@"42",@"DEMO_CANCEL");
+    YMCDialogContentHost *pending=ManualLyricsFixtureDialog(@"Сохранить текст?");
+    NSCAssert(FixtureManualLyricsWrites==0&&pending.actions.count==2&&
+              [pending.actions.lastObject.currentTitle isEqual:@"Сохранить"],@"Paste wrote before explicit save");
+    M3Button *cancelledSave=pending.actions.lastObject;
+    void (^cancelledHandler)(NSInteger)=[gDlgHandler copy];
+    [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg&&FixtureManualLyricsWrites==0,@"Cancel overwrote a local text");
+
+    NSMutableString *track=[@" 42 " mutableCopy],*text=[@"  DEMO_KEEP  " mutableCopy];
+    ConfirmOwnLyricsSave(track,text);
+    pending=ManualLyricsFixtureDialog(@"Сохранить текст?");
+    NSString *body=ManualLyricsFixtureBody(pending);
+    NSCAssert([body containsString:@"ID трека: 42"]&&[body containsString:@"Длина текста: 9"]&&
+              [body containsString:@"заменит"]&&![body containsString:@"DEMO_KEEP"]&&
+              FixtureManualLyricsWrites==0,@"Confirmation must show captured ID/length, not payload");
+    [cancelledSave sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureManualLyricsWrites==0&&gDlg.subviews.firstObject==pending,@"Cancelled button reached replacement confirmation");
+    [track setString:@"77"];[text setString:@"DEMO_CHANGED"];
+    M3Button *retiredSave=pending.actions.lastObject;
+    [retiredSave sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureManualLyricsWrites==1&&[FixtureManualLyricsID isEqual:@"42"]&&
+              [FixtureManualLyricsPayload isEqual:@"DEMO_KEEP"],@"Save lost its captured immutable input");
+    [retiredSave sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureManualLyricsWrites==1,@"Retired save wrote again");
+    ManualLyricsFixtureCloseMessage(@"Текст сохранён");
+    cancelledHandler(1); // simulate a retained late decision, after its dialog was replaced
+    NSCAssert(FixtureManualLyricsWrites==1&&!gDlg,@"Retired confirmation serial wrote again");
+
+    ConfirmOwnLyricsSave(@"12/3",@"DEMO_INVALID");
+    ManualLyricsFixtureCloseMessage(@"Неверный ID");
+    ConfirmOwnLyricsSave(@"42",@" \n ");
+    ManualLyricsFixtureCloseMessage(@"Буфер пуст");
+    NSString *limit=[@"" stringByPaddingToLength:128*1024 withString:@"X" startingAtIndex:0];
+    ConfirmOwnLyricsSave(@"42",[limit stringByAppendingString:@"X"]);
+    ManualLyricsFixtureCloseMessage(@"Текст слишком большой");
+    ConfirmOwnLyricsSave(@"42",limit);
+    pending=ManualLyricsFixtureDialog(@"Сохранить текст?");
+    NSCAssert([ManualLyricsFixtureBody(pending) containsString:@"131072"],@"Exact size limit did not reach confirmation");
+    [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureManualLyricsWrites==1&&!gDlg,@"Refused or cancelled input modified text");
+
+    ConfirmOwnLyricsDelete(@"12/3");
+    ManualLyricsFixtureCloseMessage(@"Неверный ID");
+    ConfirmOwnLyricsDelete(@" 42 ");
+    pending=ManualLyricsFixtureDialog(@"Удалить свой текст?");
+    body=ManualLyricsFixtureBody(pending);
+    NSCAssert([body containsString:@"ID трека: 42"]&&[body containsString:@"ручной текст"]&&
+              [body containsString:@"Импортированные"],@"Deletion scope is ambiguous");
+    [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureManualLyricsWrites==1&&!gDlg,@"Cancel deleted a local text");
+    ConfirmOwnLyricsDelete(@"42");
+    pending=ManualLyricsFixtureDialog(@"Удалить свой текст?");
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(FixtureManualLyricsWrites==2&&[FixtureManualLyricsID isEqual:@"42"]&&
+              !FixtureManualLyricsPayload,@"Only explicit delete may pass nil");
+    ManualLyricsFixtureCloseMessage(@"Готово");
+    FixtureManualLyricsEnabled=NO;FixtureManualLyricsID=nil;FixtureManualLyricsPayload=nil;
+    NSLog(@"PASS: manual-text paste/save confirmation, immutable capture, invalid/empty/size refusal, explicit deletion and stale action");
+}
+
 static void CheckSyntheticDialogs(BOOL keepOpen) {
     __block NSInteger received=-1;
     NSArray *buttons=@[@"Отмена",@"Промежуточное действие",@"Сохранить"];
@@ -1324,6 +1421,7 @@ static void CheckImport(void) {
     FlushLayout();
     NSCAssert(!gLyricsImportStatus.hidden && [gLyricsImportStatus.messageLabel.text isEqualToString:gLyricsImportMessage],@"Import feedback lost on reopening");
     CheckDialogFocusWhileScrolled();
+    if(Arg(@"--transition"))CheckManualLyricsConfirmations();
     CheckSyntheticDialogs(Arg(@"--dialog"));
     if(Arg(@"--keyboard")){
         UITextField *input=Field(@"Локальная проверка",@"Поле ввода",@"Пример",UIKeyboardTypeDefault);

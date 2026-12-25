@@ -10,6 +10,7 @@
 #import "YMCExtras.h"
 #import "YMCCapsuleGeometry.h"
 #import "YMCSanitizedLog.h"
+#import "YMCLyricsFormat.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
@@ -853,6 +854,62 @@ static void Haptic(void) {
 @end
 
 
+// Explicit local manual-text decisions. The initial Paste action only
+// captures validated immutable data; the second dialog owns any mutation.
+// Do not use pasted content in dialog/log/report text.
+static NSString *OwnLyricsValidID(NSString *raw) {
+    if(![raw isKindOfClass:NSString.class])return nil;
+    NSString *clean=[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return ValidLyricsID(clean)?[clean copy]:nil;
+}
+static void OwnLyricsInvalidID(void) {
+    ShowDialog(@"Неверный ID",@"Введите числовой ID трека (до 24 цифр). Тексты не изменены.",nil,@[@"OK"],nil);
+}
+static void ConfirmOwnLyricsMutation(NSString *track,NSString *payload) {
+    // A nil payload is used only by the explicit delete action. Save always
+    // passes a nonempty validated immutable snapshot.
+    BOOL deleting=payload==nil;
+    NSString *body=deleting
+        ?[NSString stringWithFormat:@"ID трека: %@. Удалится только добавленный вами ручной текст этого ID. Импортированные и другие тексты не изменятся; текст из другого источника может остаться видимым.",track]
+        :[NSString stringWithFormat:@"ID трека: %@. Длина текста: %lu символов. Сохранение заменит ранее добавленный вами ручной текст этого ID, если он есть. Импортированная база и другие записи не изменятся.",track,(unsigned long)payload.length];
+    __weak YMCWindow *window=gWindow;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    ShowDialog(deleting?@"Удалить свой текст?":@"Сохранить текст?",body,nil,@[@"Отмена",deleting?@"Удалить":@"Сохранить"],^(NSInteger choice) {
+        if(choice!=1||!window||window!=gWindow||!IsConnectedOverlayScene(window.windowScene)||
+           generation!=gSheetTransitionGeneration||serial!=gDialogPresentationSerial||
+           !gSheetOpen||gSheetTransitionPending||gDlg||gRoot.presentedViewController)return;
+        // dialogButton has already cleared the current handler and dismissed
+        // its modal. A retired or repeated button cannot invoke another save.
+        BOOL ok=YMCSetUserLyrics(track,payload);
+        if(deleting){
+            ShowDialog(ok?@"Готово":@"Не получилось",ok?@"Ручная запись удалена, если она была. Другие источники текста не изменены.":@"Не удалось изменить локальные тексты.",nil,@[@"OK"],nil);
+        }else{
+            ShowDialog(ok?@"Текст сохранён":@"Не удалось сохранить",ok?@"Откройте текст трека заново. Если клиент запомнил старый ответ, переключите трек.":@"Не удалось сохранить локальный текст. Проверьте свободное место.",nil,@[@"OK"],nil);
+        }
+    });
+    serial=gDialogPresentationSerial;
+}
+static void ConfirmOwnLyricsSave(NSString *rawID,NSString *clipboardText) {
+    NSString *track=OwnLyricsValidID(rawID);
+    if(!track){OwnLyricsInvalidID();return;}
+    if([clipboardText isKindOfClass:NSString.class]&&clipboardText.length>128*1024){
+        ShowDialog(@"Текст слишком большой",@"Максимум 131 072 символа. Тексты не изменены.",nil,@[@"OK"],nil);
+        return;
+    }
+    NSString *payload=[LyricsString(clipboardText) copy];
+    if(!payload){
+        ShowDialog(@"Буфер пуст",@"Скопируйте обычный текст или LRC и повторите. Тексты не изменены.",nil,@[@"OK"],nil);
+        return;
+    }
+    ConfirmOwnLyricsMutation(track,payload);
+}
+static void ConfirmOwnLyricsDelete(NSString *rawID) {
+    NSString *track=OwnLyricsValidID(rawID);
+    if(!track){OwnLyricsInvalidID();return;}
+    ConfirmOwnLyricsMutation(track,nil);
+}
+
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
 - (void)togglePanel { SetSheetOpen(!gSheetOpen); }
@@ -1209,25 +1266,14 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     NSString *tid = YMCSeenIdForNowPlaying();
     if (!tid.length) tid = gCurrentTid;
     UITextField *identifier = Field(tid, @"ID трека", @"ID трека из ссылки", UIKeyboardTypeNumberPad);
-    ShowDialog(@"Свои тексты", @"Вставьте из буфера обмена обычный текст или LRC для точного ID. Сохранение заменяет только ваш локальный текст этого трека.", FieldStack(@[identifier]), @[@"Отмена", @"Удалить", @"Вставить"], ^(NSInteger i) {
-        if (i == 0) return;
-        NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (i == 1) {
-            ShowDialog(@"Удалить свой текст?", @"Другие тексты и основная база не изменятся.", nil, @[@"Отмена", @"Удалить"], ^(NSInteger j) {
-                if (j != 1) return;
-                BOOL ok = YMCSetUserLyrics(track, nil);
-                ShowDialog(ok ? @"Удалено" : @"Не получилось", ok ? @"Свой текст этого трека убран." : @"Проверьте ID и свободное место.", nil, @[@"OK"], nil);
-            });
-            return;
-        }
-        if (i != 2) return;
-        NSString *text = UIPasteboard.generalPasteboard.string;
-        if (![text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
-            ShowDialog(@"Буфер пуст", @"Скопируйте текст или LRC и повторите.", nil, @[@"OK"], nil);
-            return;
-        }
-        BOOL ok = YMCSetUserLyrics(track, text);
-        ShowDialog(ok ? @"Текст сохранён" : @"Не удалось сохранить", ok ? @"Откройте текст трека заново. Если клиент запомнил старый ответ, переключите трек." : @"Проверьте ID трека, свободное место и размер текста (до 128 тысяч символов).", nil, @[@"OK"], nil);
+    ShowDialog(@"Свои тексты", @"Вставьте из буфера обмена обычный текст или LRC для точного ID. Затем проверьте ID и подтвердите сохранение.", FieldStack(@[identifier]), @[@"Отмена", @"Удалить", @"Вставить"], ^(NSInteger i) {
+        if(i!=1&&i!=2)return;
+        // Refuse an invalid ID before opening a second dialog or accessing
+        // the pasteboard. Cancel never reads the pasteboard or writes text.
+        NSString *track=OwnLyricsValidID(identifier.text);
+        if(!track){OwnLyricsInvalidID();return;}
+        if(i==1){ConfirmOwnLyricsDelete(track);return;}
+        ConfirmOwnLyricsSave(track,UIPasteboard.generalPasteboard.string);
     });
 }
 
