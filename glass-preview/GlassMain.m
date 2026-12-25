@@ -71,7 +71,10 @@
         NSCAssert(self.taps==self.targets.count,@"original actions must still fire");
         NSCAssert(![self.unknown.configuration.background.visualEffect isKindOfClass:UIGlassEffect.class],@"unknown button modified");
     }
+    UIButton *wave=self.targets[8];UIButtonConfiguration *updated=wave.configuration;updated.title=@"Моя волна · state";wave.configuration=updated;
     YMCSetNativeGlassEnabled(NO);
+    NSCAssert([wave.configuration.title isEqual:@"Моя волна · state"],@"native state update must survive restoration");
+    UIButtonConfiguration *normal=wave.configuration;normal.title=@"Моя волна";wave.configuration=normal;
     for(NSUInteger i=0;i<self.targets.count;i++){
         UIButton *b=self.targets[i];UIButtonConfiguration *old=configs[i];NSCAssert([b.configuration.baseBackgroundColor isEqual:old.baseBackgroundColor],@"original fill not restored");
     }

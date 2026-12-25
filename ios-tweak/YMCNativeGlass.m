@@ -113,13 +113,22 @@ static UIGlassEffect *NewGlass(UIColor *color) API_AVAILABLE(ios(26.0)){
     }
     return glass;
 }
+static BOOL EffectMatches(UIVisualEffect *a,UIVisualEffect *b){return a&&b&&(a==b||[a isEqual:b]);}
 static void Restore(UIView *v){
     YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
     if(s.oldConfig&&[v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
-        if(b.configuration.background.visualEffect==s.appliedEffect)b.configuration=s.oldConfig;
+        if(EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)){
+            // Preserve any native state/title/icon changes made while glass was enabled.
+            UIButtonConfiguration *current=[b.configuration copy];
+            UIBackgroundConfiguration *background=[current.background copy];
+            background.visualEffect=s.oldConfig.background.visualEffect;
+            if([background.backgroundColor isEqual:UIColor.clearColor])background.backgroundColor=s.oldConfig.background.backgroundColor;
+            if([current.baseBackgroundColor isEqual:UIColor.clearColor])current.baseBackgroundColor=s.oldConfig.baseBackgroundColor;
+            current.background=background;b.configuration=current;
+        }
     }
-    if(s.backgroundEffectView.effect==s.appliedEffect)s.backgroundEffectView.effect=s.oldEffect;
+    if(EffectMatches(s.backgroundEffectView.effect,s.appliedEffect))s.backgroundEffectView.effect=s.oldEffect;
     [s.added removeFromSuperview];
     if(s.clearedBackground&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=s.oldBackground;
     objc_setAssociatedObject(v,&kStyleState,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -138,9 +147,12 @@ static void Style(UIView *v){
         if(!identifier||!Fits(v,identifier)){Restore(v);return;}
         YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
         if(state){
-            if(state.added){state.added.frame=v.bounds;state.added.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;return;}
-            if(state.oldConfig&&((UIButton *)v).configuration.background.visualEffect==state.appliedEffect)return;
-            if(state.backgroundEffectView.effect==state.appliedEffect)return;
+            if(state.added){
+                if(ExistingGlass(v,state.added,0)){Restore(v);return;}
+                state.added.frame=v.bounds;state.added.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;return;
+            }
+            if(state.oldConfig&&EffectMatches(((UIButton *)v).configuration.background.visualEffect,state.appliedEffect))return;
+            if(EffectMatches(state.backgroundEffectView.effect,state.appliedEffect))return;
             // Host supplied a new appearance; never restore a stale configuration.
             Restore(v);
         }
