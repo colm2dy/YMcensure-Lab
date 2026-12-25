@@ -13,6 +13,7 @@ static void Forbidden(NSString *name) {
     abort();
 }
 #define FORBID() Forbidden([NSString stringWithUTF8String:__func__])
+NSString *const YMCExtrasChanged = @"YMCPanelFixtureExtrasChanged";
 void YMCLogExt(NSString *text) { NSLog(@"[panel fixture] %@",text); }
 NSInteger YMCProvisionDaysLeft(void) { return 12; }
 NSString *YMCAppVersion(void) { return @"DEMO"; }
