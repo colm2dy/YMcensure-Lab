@@ -164,6 +164,9 @@ static YMCImportPresentation gLyricsImport;
 static NSString *gLyricsImportMessage;
 static BOOL gSheetOpen;
 static uint64_t gSheetTransitionGeneration;
+static __weak UIView *gDialogReturnFocus;
+static __weak UIWindow *gDialogReturnWindow;
+static uint64_t gDialogReturnGeneration;
 static BOOL gSheetTransitionPending;
 static UIView *gDlg; // shared accessibility/presentation ownership
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
@@ -468,11 +471,42 @@ static void Redraw(void) {
     UpdateExtrasUI(); ApplyPanelTransparency(PanelTransparencyChoice()); LayoutPill(); LayoutSheet();
 }
 
+// Never ask VoiceOver to focus an offscreen settings element: doing so
+// can scroll the underlying panel away from the user's current location.
+static BOOL VisibleSheetFocus(UIView *view) {
+    if(!view||!gWindow||view.window!=gWindow||!gScroll||![view isDescendantOfView:gScroll]||
+        !view.isAccessibilityElement||([view isKindOfClass:UIControl.class]&&!((UIControl *)view).enabled))return NO;
+    for(UIView *v=view;v;v=v.superview){
+        if(v.hidden||v.alpha<.05||v.accessibilityElementsHidden)return NO;
+        if(v==gSheet)break;
+    }
+    CGRect frame=[view convertRect:view.bounds toView:gScroll];
+    return !CGRectIsEmpty(frame)&&CGRectContainsRect(CGRectInset(gScroll.bounds,-.5,-.5),frame);
+}
+static void RememberDialogReturnFocus(UIView *source) {
+    gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
+    if(!gSheetOpen||gSheetTransitionPending||gDlg||!VisibleSheetFocus(source))return;
+    gDialogReturnFocus=source;gDialogReturnWindow=gWindow;gDialogReturnGeneration=gSheetTransitionGeneration;
+}
+static UIView *FirstVisibleSheetFocus(UIView *view,BOOL controlsOnly){
+    if(!view||view.hidden||view.alpha<.05||view.accessibilityElementsHidden)return nil;
+    if(view.isAccessibilityElement){
+        if((!controlsOnly||[view isKindOfClass:UIControl.class])&&VisibleSheetFocus(view))return view;
+        return nil; // do not focus internals of a single accessibility element
+    }
+    for(UIView *child in view.subviews){UIView *candidate=FirstVisibleSheetFocus(child,controlsOnly);if(candidate)return candidate;}
+    return nil;
+}
 // Only the actual unobscured underlying surface may receive a focus reset.
 // A custom dialog or native presented controller owns its own focus instead.
 static UIView *UnderlyingFocusTarget(void) {
     if(!gRoot||gSheetTransitionPending||gDlg||gRoot.presentedViewController)return nil;
-    if(gSheetOpen&&!gSheet.hidden&&!gSheet.accessibilityElementsHidden)return gSheetTitle;
+    if(gSheetOpen&&!gSheet.hidden&&!gSheet.accessibilityElementsHidden){
+        UIView *origin=gDialogReturnFocus;
+        if(gDialogReturnWindow==gWindow&&gDialogReturnGeneration==gSheetTransitionGeneration&&VisibleSheetFocus(origin))return origin;
+        if(VisibleSheetFocus(gSheetTitle))return gSheetTitle;
+        return FirstVisibleSheetFocus(gStack,YES)?:FirstVisibleSheetFocus(gStack,NO);
+    }
     if(!gSheetOpen&&gSheet.hidden&&!gPillHost.accessibilityElementsHidden)return gPillHost;
     return nil;
 }
@@ -498,6 +532,7 @@ static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
 static void SetSheetOpen(BOOL open) {
     if(!gSheet||open==gSheetOpen)return;
     uint64_t generation=++gSheetTransitionGeneration;
+    gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
     gSheetTransitionPending=YES;
     BOOL reduce=UIAccessibilityIsReduceMotionEnabled();
     if(open){
@@ -765,7 +800,8 @@ static void Haptic(void) {
     ApplyPanelTransparency(value);
 }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
-- (void)nativeGlassDiagnostics {
+- (void)nativeGlassDiagnostics:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     if(!YMCNativeGlassDiagnosticsAvailable())return;
     NSString *report=YMCNativeGlassDiagnosticsReport();
     if(report.length){
@@ -803,7 +839,8 @@ static void Haptic(void) {
     if (h) h(b.tag);
 }
 - (void)blockChanged:(M3Switch *)s { YMCSetBlockAnalytics(s.on); Redraw(); }
-- (void)copyTrack {
+- (void)copyTrack:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     NSString *text = YMCNowPlayingShareText();
     if (!text.length) {
         ShowDialog(@"Нет трека", @"Включите песню, чтобы скопировать название и ссылку.", nil, @[@"OK"], nil);
@@ -813,7 +850,10 @@ static void Haptic(void) {
     Haptic();
     ShowDialog(@"Трек скопирован", text, nil, @[@"OK"], nil);
 }
-- (void)selfTest {
+- (void)selfTest:(UIButton *)sender {
+    __weak UIButton *origin=sender;
+    __weak UIWindow *originWindow=gWindow;
+    uint64_t originGeneration=gSheetTransitionGeneration;
     Haptic();
     NSInteger lc = gListCount, subs = gSubstituted; NSString *lerr = gListError; BOOL ph = gPlayerHooked;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -845,13 +885,15 @@ static void Haptic(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UINotificationFeedbackGenerator *ng = [UINotificationFeedbackGenerator new];
             [ng prepare]; [ng notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
+            RememberDialogReturnFocus(originWindow==gWindow&&originGeneration==gSheetTransitionGeneration?origin:nil);
             ShowDialog(@"Проверка работы", [L componentsJoinedByString:@"\n"], nil, @[@"Журнал", @"Закрыть"], ^(NSInteger i) {
                 if (i == 0) [[YMCActions shared] shareLog];
             });
         });
     });
 }
-- (void)exportLikes {
+- (void)exportLikes:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     ShowDialog(@"«Мне нравится» в файл", @"Мод соберёт ваши лайки с названиями и ссылками на треки. Выберите формат файла.", nil, @[@"CSV", @"JSON", @"Отмена"], ^(NSInteger i) {
         if (i > 1) return;
         YMCExportLikes(i == 1, gRoot, ^(NSString *msg) {
@@ -859,7 +901,8 @@ static void Haptic(void) {
         });
     });
 }
-- (void)reportCensor {
+- (void)reportCensor:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     NSString *text = YMCCensorReportText();
     if (!text) {
         ShowDialog(@"Сообщить о цензуре", @"Сначала включите трек, о котором хотите сообщить: название берётся из плеера.", nil, @[@"OK"], nil);
@@ -876,9 +919,10 @@ static void Haptic(void) {
     [gRoot presentViewController:vc animated:YES completion:nil];
 }
 
-static UITextField *Field(NSString *text, NSString *placeholder, UIKeyboardType kb) {
+static UITextField *Field(NSString *text, NSString *caption, NSString *placeholder, UIKeyboardType kb) {
     UITextField *tf = [YMCDialogTextField new];
     tf.text = text;
+    tf.accessibilityLabel=caption;
     tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder attributes:@{NSForegroundColorAttributeName: M3(@"onSurfaceVariant")}];
     tf.font = M3SettingsFont(@"bodyMedium",gRoot.traitCollection); tf.adjustsFontForContentSizeCategory=YES; tf.textColor = M3(@"onSurface");
     tf.backgroundColor = M3(@"surfaceContainerHighest");
@@ -891,15 +935,24 @@ static UITextField *Field(NSString *text, NSString *placeholder, UIKeyboardType 
     return tf;
 }
 
-static UIStackView *FieldStack(NSArray<UIView *> *fields) {
-    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:fields];
-    s.axis = UILayoutConstraintAxisVertical; s.spacing = 10;
+static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
+    NSMutableArray *rows=[NSMutableArray new];
+    for(UITextField *field in fields){
+        UILabel *caption=M3SettingsLabel(@"labelLarge",@"onSurfaceVariant",field.accessibilityLabel?:@"");
+        caption.isAccessibilityElement=NO; // the field has the identical stable label
+        UIStackView *row=[[UIStackView alloc]initWithArrangedSubviews:@[caption,field]];
+        row.axis=UILayoutConstraintAxisVertical;row.spacing=4;
+        [rows addObject:row];
+    }
+    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    s.axis = UILayoutConstraintAxisVertical; s.spacing = 12;
     return s;
 }
 
-- (void)lyricsSource {
-    UITextField *source = Field(YMCLyricsSource(), @"https://.../{id}.json", UIKeyboardTypeURL);
-    ShowDialog(@"Источник текстов", @"Подключите свой разрешённый HTTPS-источник. Шаблон: {id} для ID Яндекса или {title}, {artist}, {duration_ms} для поиска по версии трека. Передаются только выбранные поля, без данных аккаунта. Пустое поле отключает источник.", source, @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
+- (void)lyricsSource:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
+    UITextField *source = Field(YMCLyricsSource(), @"HTTPS-источник", @"https://.../{id}.json", UIKeyboardTypeURL);
+    ShowDialog(@"Источник текстов", @"Подключите свой разрешённый HTTPS-источник. Шаблон: {id} для ID Яндекса или {title}, {artist}, {duration_ms} для поиска по версии трека. Передаются только выбранные поля, без данных аккаунта. Пустое поле отключает источник.", FieldStack(@[source]), @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
         if(i!=1)return;
         if(!YMCSetLyricsSource(source.text)){
             ShowDialog(@"Неверный адрес",@"HTTPS: один {id} или все три поля {title}, {artist}, {duration_ms}. Например https://example.com/lyrics?title={title}&artist={artist}&duration={duration_ms}.",nil,@[@"OK"],nil);return;
@@ -908,7 +961,8 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     });
 }
 
-- (void)importLyricsDatabase {
+- (void)importLyricsDatabase:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     if(YMCImportBusy(gLyricsImport))return;
     NSInteger count=YMCImportedLyricsCount();
     NSString *status=count>=0?[NSString stringWithFormat:@"Сейчас записей: %ld. ",(long)count]:@"Текущая импортированная база недоступна. ";
@@ -998,7 +1052,7 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
             Redraw();
             // Do not steal focus or replace a dialog if the user moved on.
             UIView *focus=UnderlyingFocusTarget();
-            if(focus&&focus==gSheetTitle&&UIAccessibilityIsVoiceOverRunning())
+            if(focus&&gSheetOpen&&UIAccessibilityIsVoiceOverRunning())
                 UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,gLyricsImportMessage);
         });
     });
@@ -1031,9 +1085,10 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     [gRoot presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)findLyrics {
-    UITextField *identifier = Field(YMCSeenIdForNowPlaying() ?: gCurrentTid, @"ID трека из ссылки", UIKeyboardTypeNumberPad);
-    ShowDialog(@"Найти текст", @"Проверяет ручной текст, импортированную базу и подключённый источник. Работает даже если штатная кнопка скрыта.", identifier, @[@"Отмена", @"Найти"], ^(NSInteger i) {
+- (void)findLyrics:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
+    UITextField *identifier = Field(YMCSeenIdForNowPlaying() ?: gCurrentTid, @"ID трека", @"ID трека из ссылки", UIKeyboardTypeNumberPad);
+    ShowDialog(@"Найти текст", @"Проверяет ручной текст, импортированную базу и подключённый источник. Работает даже если штатная кнопка скрыта.", FieldStack(@[identifier]), @[@"Отмена", @"Найти"], ^(NSInteger i) {
         if (i != 1) return;
         NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1046,11 +1101,12 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     });
 }
 
-- (void)ownLyrics {
+- (void)ownLyrics:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     NSString *tid = YMCSeenIdForNowPlaying();
     if (!tid.length) tid = gCurrentTid;
-    UITextField *identifier = Field(tid, @"ID трека из ссылки", UIKeyboardTypeNumberPad);
-    ShowDialog(@"Свои тексты", @"Вставьте из буфера обмена обычный текст или LRC для точного ID. Сохранение заменяет только ваш локальный текст этого трека.", identifier, @[@"Отмена", @"Удалить", @"Вставить"], ^(NSInteger i) {
+    UITextField *identifier = Field(tid, @"ID трека", @"ID трека из ссылки", UIKeyboardTypeNumberPad);
+    ShowDialog(@"Свои тексты", @"Вставьте из буфера обмена обычный текст или LRC для точного ID. Сохранение заменяет только ваш локальный текст этого трека.", FieldStack(@[identifier]), @[@"Отмена", @"Удалить", @"Вставить"], ^(NSInteger i) {
         if (i == 0) return;
         NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (i == 1) {
@@ -1072,9 +1128,10 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     });
 }
 
-- (void)listSource {
-    UITextField *main = Field(YMCListURL(), @"Основной список (https)", UIKeyboardTypeURL);
-    UITextField *extra = Field(YMCExtraListURL(), @"Дополнительный список (необязательно)", UIKeyboardTypeURL);
+- (void)listSource:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
+    UITextField *main = Field(YMCListURL(), @"Основной список", @"https://…", UIKeyboardTypeURL);
+    UITextField *extra = Field(YMCExtraListURL(), @"Дополнительный список (необязательно)", @"https://…", UIKeyboardTypeURL);
     ShowDialog(@"Источники списка", @"Основной заменяет стандартный. Дополнительный добавляется к нему: удобно для своей базы замен в таком же формате.", FieldStack(@[main, extra]), @[@"Отмена", @"Сбросить", @"Сохранить"], ^(NSInteger i) {
         if (i == 1) { YMCSetListURL(nil); YMCSetExtraListURL(nil); if (gRefresh) gRefresh(); return; }
         if (i != 2) return;
@@ -1088,10 +1145,11 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
         if (gRefresh) gRefresh();
     });
 }
-- (void)userSubs {
+- (void)userSubs:(UIButton *)sender {
+    RememberDialogReturnFocus(sender);
     NSString *tid = YMCSeenIdForNowPlaying();
-    UITextField *idf = Field(tid ?: @"", @"ID трека (число из ссылки на трек)", UIKeyboardTypeNumberPad);
-    UITextField *urlf = Field(@"", @"Ссылка на оригинал: https://…/файл.mp3", UIKeyboardTypeURL);
+    UITextField *idf = Field(tid ?: @"", @"ID трека", @"Число из ссылки на трек", UIKeyboardTypeNumberPad);
+    UITextField *urlf = Field(@"", @"Ссылка на оригинал", @"https://…/файл.mp3", UIKeyboardTypeURL);
     NSString *body = [NSString stringWithFormat:@"Своих подмен: %ld. Для играющего трека ID подставлен сам. Нужна прямая https-ссылка на файл с оригиналом (mp3, m4a или flac).%@",
                       (long)YMCUserSubsCount(), tid ? @"" : @" Включите трек, чтобы ID подставился."];
     ShowDialog(@"Свои подмены", body, FieldStack(@[idf, urlf]), @[@"Закрыть", @"Очистить", @"Добавить"], ^(NSInteger i) {
@@ -1322,6 +1380,7 @@ static void StartRebuiltChooserCheck(void) {
 
 static void ResetOverlayForRebuild(void) {
     ++gSheetTransitionGeneration;
+    gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
     gSheetTransitionPending=NO;gSheetOpen=NO;
     YMCWindow *oldWindow=gWindow;
     YMCRoot *oldRoot=gRoot;
@@ -1500,15 +1559,15 @@ static void BuildUI(UIWindowScene *scene) {
     for (UILabel *heading in @[section, playerSection, dataSection]) heading.accessibilityTraits |= UIAccessibilityTraitHeader;
 
     M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
-    [copy addTarget:act action:@selector(copyTrack) forControlEvents:UIControlEventTouchUpInside];
+    [copy addTarget:act action:@selector(copyTrack:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *own = [M3Button button:@"Свои тексты" style:M3ButtonOutlined symbol:@"text.alignleft"];
-    [own addTarget:act action:@selector(ownLyrics) forControlEvents:UIControlEventTouchUpInside];
+    [own addTarget:act action:@selector(ownLyrics:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *find = [M3Button button:@"Найти текст" style:M3ButtonOutlined symbol:@"magnifyingglass"];
-    [find addTarget:act action:@selector(findLyrics) forControlEvents:UIControlEventTouchUpInside];
+    [find addTarget:act action:@selector(findLyrics:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *lyrics = [M3Button button:@"Источник текстов" style:M3ButtonOutlined symbol:@"link"];
-    [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
+    [lyrics addTarget:act action:@selector(lyricsSource:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *importLyrics = [M3Button button:@"Импорт базы текстов" style:M3ButtonOutlined symbol:@"square.and.arrow.down"];
-    [importLyrics addTarget:act action:@selector(importLyricsDatabase) forControlEvents:UIControlEventTouchUpInside];
+    [importLyrics addTarget:act action:@selector(importLyricsDatabase:) forControlEvents:UIControlEventTouchUpInside];
     gLyricsImportButton=importLyrics;
     gLyricsImportStatus=[M3ImportStatusView new];
  
@@ -1517,17 +1576,17 @@ static void BuildUI(UIWindowScene *scene) {
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
     [hist addTarget:act action:@selector(openHistory) forControlEvents:UIControlEventTouchUpInside];
     M3Button *test = [M3Button button:@"Проверка" style:M3ButtonTonal symbol:@"checkmark.seal"];
-    [test addTarget:act action:@selector(selfTest) forControlEvents:UIControlEventTouchUpInside];
+    [test addTarget:act action:@selector(selfTest:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *refresh = [M3Button button:@"Обновить" style:M3ButtonTonal symbol:@"arrow.clockwise"];
     [refresh addTarget:act action:@selector(refresh) forControlEvents:UIControlEventTouchUpInside];
     M3Button *likes = [M3Button button:@"Лайки в файл" style:M3ButtonOutlined symbol:nil];
-    [likes addTarget:act action:@selector(exportLikes) forControlEvents:UIControlEventTouchUpInside];
+    [likes addTarget:act action:@selector(exportLikes:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *report = [M3Button button:@"О цензуре" style:M3ButtonOutlined symbol:@"flag"];
-    [report addTarget:act action:@selector(reportCensor) forControlEvents:UIControlEventTouchUpInside];
+    [report addTarget:act action:@selector(reportCensor:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *src = [M3Button button:@"Источники" style:M3ButtonOutlined symbol:@"link"];
     M3Button *mine = [M3Button button:@"Свои подмены" style:M3ButtonOutlined symbol:nil];
-    [mine addTarget:act action:@selector(userSubs) forControlEvents:UIControlEventTouchUpInside];
-    [src addTarget:act action:@selector(listSource) forControlEvents:UIControlEventTouchUpInside];
+    [mine addTarget:act action:@selector(userSubs:) forControlEvents:UIControlEventTouchUpInside];
+    [src addTarget:act action:@selector(listSource:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *logb = [M3Button button:@"Журнал" style:M3ButtonOutlined symbol:@"square.and.arrow.up"];
     [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
@@ -1560,7 +1619,7 @@ static void BuildUI(UIWindowScene *scene) {
         // ordinary public/personal build.
         if(YMCNativeGlassDiagnosticsAvailable()){
             M3Button *diagnostic=[M3Button button:@"Диагностика плеера" style:M3ButtonOutlined symbol:@"checkmark.seal"];
-            [diagnostic addTarget:act action:@selector(nativeGlassDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+            [diagnostic addTarget:act action:@selector(nativeGlassDiagnostics:) forControlEvents:UIControlEventTouchUpInside];
             [playerRows insertObject:diagnostic atIndex:1];
             gSettingsButtons=[gSettingsButtons arrayByAddingObject:diagnostic];
         }

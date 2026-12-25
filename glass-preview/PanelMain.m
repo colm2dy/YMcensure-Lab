@@ -262,11 +262,11 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
         NSCAssert(b.bounds.size.height>=43.5,@"Undersized tap target");
         NSCAssert(CGRectContainsRect(CGRectInset(b.bounds,-1,-1),b.titleLabel.frame),@"Button text escapes the control");
     }
-    NSArray<NSString *> *actions=@[@"copyTrack",@"findLyrics",@"ownLyrics",@"lyricsSource",@"importLyricsDatabase",@"openHistory",@"shareLog"];
+    NSArray<NSString *> *actions=@[@"copyTrack:",@"findLyrics:",@"ownLyrics:",@"lyricsSource:",@"importLyricsDatabase:",@"openHistory",@"shareLog"];
     NSCAssert(gSettingsButtons.count==actions.count,@"Action inventory changed");
     for(NSUInteger i=0;i<actions.count;i++)
         CheckAction(gSettingsButtons[i],UIControlEventTouchUpInside,NSSelectorFromString(actions[i]));
-    NSArray<NSArray<NSString *> *> *pairActions=@[@[@"selfTest",@"refresh"],@[@"exportLikes",@"reportCensor"],@[@"listSource",@"userSubs"]];
+    NSArray<NSArray<NSString *> *> *pairActions=@[@[@"selfTest:",@"refresh"],@[@"exportLikes:",@"reportCensor:"],@[@"listSource:",@"userSubs:"]];
     for(NSUInteger i=0;i<pairActions.count;i++) {
         NSArray *items=gSettingsPairs[i].arrangedSubviews;
         NSCAssert(items.count==pairActions[i].count,@"Paired action inventory changed");
@@ -341,6 +341,25 @@ static YMCDialogContentHost *CheckDialogLayout(BOOL expectOverflow) {
     }
     return host;
 }
+static void CheckDialogFocusWhileScrolled(void) {
+    FlushLayout();
+    M3Button *origin=gSettingsButtons.lastObject;
+    [gScroll scrollRectToVisible:[origin convertRect:origin.bounds toView:gScroll] animated:NO];
+    NSCAssert(VisibleSheetFocus(origin)&&!VisibleSheetFocus(gSheetTitle),@"Fixture needs visible lower button/offscreen title");
+    CGFloat offset=gScroll.contentOffset.y;
+    RememberDialogReturnFocus(origin);
+    ShowDialog(@"DEMO",@"Локальная проверка возврата фокуса",nil,@[@"OK"],nil);
+    NSCAssert(UnderlyingFocusTarget()==nil,@"Dialog must own accessibility focus");
+    YMCDialogContentHost *host=CheckDialogLayout(YES);
+    [host.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(UnderlyingFocusTarget()==origin&&fabs(gScroll.contentOffset.y-offset)<1,
+        @"Dialog return must retain initiating control and scroll location");
+    // The same anchor is no longer valid when it scrolls out of view.
+    [gScroll setContentOffset:CGPointZero animated:NO];
+    UIView *fallback=UnderlyingFocusTarget();
+    NSCAssert(fallback&&fallback!=origin&&VisibleSheetFocus(fallback),@"Offscreen return target must use reachable fallback");
+    RememberDialogReturnFocus(nil);
+}
 static void CheckSyntheticDialogs(BOOL keepOpen) {
     __block NSInteger received=-1;
     NSArray *buttons=@[@"Отмена",@"Промежуточное действие",@"Сохранить"];
@@ -355,17 +374,31 @@ static void CheckSyntheticDialogs(BOOL keepOpen) {
     [stale sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(gDlg==replacement && received==1,@"Stale button reached the replacement handler");
     NSCAssert([gRoot accessibilityPerformEscape] && !gDlg,@"Replacement dialog did not close");
-    UITextField *first=Field(@"локальное значение",@"Первое поле",UIKeyboardTypeDefault);
-    UITextField *second=Field(@"второе значение",@"Второе поле",UIKeyboardTypeDefault);
+    UITextField *first=Field(@"локальное значение",@"Первое поле",@"Пример A",UIKeyboardTypeDefault);
+    UITextField *second=Field(@"второе значение",@"Второе поле",@"Пример B",UIKeyboardTypeDefault);
+    UIStackView *fieldStack=FieldStack(@[first,second]);
     UIWindow *originalKey=nil;
     for(UIWindow *w in gWindow.windowScene.windows)if(w.isKeyWindow){originalKey=w;break;}
-    ShowDialog(@"Проверка ввода",DialogBody(),FieldStack(@[first,second]),buttons,^(NSInteger index){
+    ShowDialog(@"Проверка ввода",DialogBody(),fieldStack,buttons,^(NSInteger index){
         NSCAssert([first.text isEqualToString:@"локальное значение"]&&[second.text isEqualToString:@"второе значение"],@"Input lost while dismissing");
         received=index;
     });
     NSCAssert(gDlgField==first,@"Original first field not selected");
     host=CheckDialogLayout(YES);
-    for(UITextField *field in @[first,second]){
+    NSArray<NSString *> *captions=@[@"Первое поле",@"Второе поле"];
+    for(NSUInteger i=0;i<fieldStack.arrangedSubviews.count;i++){
+        UIStackView *row=(UIStackView *)fieldStack.arrangedSubviews[i];
+        UITextField *field=@[first,second][i];
+        UILabel *caption=(UILabel *)row.arrangedSubviews.firstObject;
+        NSCAssert(row.arrangedSubviews.count==2&&row.arrangedSubviews.lastObject==field&&
+            [caption.text isEqualToString:field.accessibilityLabel]&&!caption.isAccessibilityElement&&
+            [caption.text isEqualToString:captions[i]],
+            @"Visible caption, AX label and actual input must remain aligned");
+        NSCAssert(caption.bounds.size.height>0&&caption.bounds.size.height>=[caption sizeThatFits:CGSizeMake(caption.bounds.size.width,CGFLOAT_MAX)].height-1,
+            @"Field caption clipped/wrapped incorrectly");
+        if(Arg(@"--large"))NSCAssert(caption.font.pointSize>M3Font(@"labelLarge").pointSize,@"Caption did not scale");
+        [host.scroll scrollRectToVisible:[caption convertRect:caption.bounds toView:host.scroll] animated:NO];
+        NSCAssert(CGRectIntersectsRect(host.scroll.bounds,[caption convertRect:caption.bounds toView:host.scroll]),@"Caption unreachable");
         NSCAssert(field.bounds.size.height>=MAX(48,ceil(field.font.lineHeight)+16)-1,@"Dialog input is undersized");
         if(Arg(@"--large"))NSCAssert(field.font.pointSize>M3Font(@"bodyMedium").pointSize,@"Input did not scale");
         [host.scroll scrollRectToVisible:[field convertRect:field.bounds toView:host.scroll] animated:NO];
@@ -552,13 +585,14 @@ static void CheckExtrasCoalescing(void (^done)(NSString *)) {
 }
 static void CheckTransitionOpen(CGFloat offset) {
     NSCAssert(gSheetOpen&&!gSheetTransitionPending&&!gSheet.hidden&&!gScrim.hidden&&gScrim.alpha>.99,@"Latest open transition did not settle visible");
-    NSCAssert(gSheet.accessibilityViewIsModal&&gPillHost.accessibilityElementsHidden&&UnderlyingFocusTarget()==gSheetTitle,
+    NSCAssert(gSheet.accessibilityViewIsModal&&gPillHost.accessibilityElementsHidden&&VisibleSheetFocus(UnderlyingFocusTarget()),
         @"Open transition did not retain underlying focus ownership");
     NSCAssert(fabs(CGRectGetMaxY(gSheet.frame)-CGRectGetMaxY(gRoot.view.bounds))<1,@"Open sheet settled outside viewport");
     NSCAssert(fabs(gScroll.contentOffset.y-offset)<1,@"Sheet scroll position changed during transition");
 }
 static void CheckNativeModalFocus(void (^done)(void)) {
-    NSCAssert(UnderlyingFocusTarget()==gSheetTitle,@"Expected open sheet to own underlying focus");
+    UIView *expectedFocus=UnderlyingFocusTarget();
+    NSCAssert(VisibleSheetFocus(expectedFocus),@"Expected visible open sheet focus");
     UIViewController *modal=[UIViewController new];
     modal.modalPresentationStyle=UIModalPresentationPageSheet;
     modal.view.backgroundColor=M3(@"surface");
@@ -576,7 +610,7 @@ static void CheckNativeModalFocus(void (^done)(void)) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         NSCAssert(gRoot.presentedViewController==modal&&UnderlyingFocusTarget()==nil,@"Native presentation lost accessibility ownership after dialog dismissal");
         [modal dismissViewControllerAnimated:NO completion:^{
-            NSCAssert(!gRoot.presentedViewController&&UnderlyingFocusTarget()==gSheetTitle,@"Underlying focus owner not restored after native dismissal");
+            NSCAssert(!gRoot.presentedViewController&&UnderlyingFocusTarget()==expectedFocus&&VisibleSheetFocus(expectedFocus),@"Underlying focus owner not restored after native dismissal");
             done();
         }];
     });
@@ -713,7 +747,7 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
     FlushLayout();
 
     __block BOOL oldHandlerCalled=NO;
-    UITextField *field=Field(@"DEMO",@"Локальное поле",UIKeyboardTypeDefault);
+    UITextField *field=Field(@"DEMO",@"Локальное поле",@"Пример",UIKeyboardTypeDefault);
     ShowDialog(@"DEMO",@"Локальная проверка отсоединения",field,@[@"OK"],^(NSInteger index){oldHandlerCalled=YES;});
     UIView *oldDialog=gDlg;
     NSCAssert(oldDialog&&gDlgField==field,@"Expected inert custom dialog before detachment");
@@ -987,10 +1021,11 @@ static void CheckImport(void) {
     NSCAssert([gPillHost accessibilityActivate],@"Capsule failed to reopen sheet");
     FlushLayout();
     NSCAssert(!gLyricsImportStatus.hidden && [gLyricsImportStatus.messageLabel.text isEqualToString:gLyricsImportMessage],@"Import feedback lost on reopening");
+    CheckDialogFocusWhileScrolled();
     CheckSyntheticDialogs(Arg(@"--dialog"));
     if(Arg(@"--keyboard")){
-        UITextField *input=Field(@"Локальная проверка",@"Поле ввода",UIKeyboardTypeDefault);
-        ShowDialog(@"Ввод текста",DialogBody(),input,@[@"Отмена",@"Сохранить"],nil);
+        UITextField *input=Field(@"Локальная проверка",@"Поле ввода",@"Пример",UIKeyboardTypeDefault);
+        ShowDialog(@"Ввод текста",DialogBody(),FieldStack(@[input]),@[@"Отмена",@"Сохранить"],nil);
         // Explicit programmatic focus only; all user taps remain disabled.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,900*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             NSCAssert(input.isFirstResponder && gWindow.isKeyWindow,@"Actual dialog no longer auto-focuses its first field");
@@ -1023,7 +1058,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);
