@@ -481,6 +481,75 @@ static void CheckAnalyticsBreakdown(void) {
     }
     [gScroll setContentOffset:CGPointZero animated:NO];
 }
+static void MockExtrasBurst(NSInteger first,NSUInteger count,BOOL changeCount) {
+    for(NSUInteger i=0;i<count;i++){
+        if(changeCount)MockBlockedCount=first+(NSInteger)i;
+        [NSNotificationCenter.defaultCenter postNotificationName:YMCExtrasChanged object:nil];
+    }
+}
+static BOOL DisplayedExtrasCount(NSInteger value) {
+    return [gAnalyticsCountLabel.text isEqualToString:[NSString stringWithFormat:@"За этот запуск · заблокировано попыток: %ld",(long)value]];
+}
+static void CheckExtrasCoalescing(void (^done)(NSString *)) {
+    FlushLayout();
+    // Let unrelated fixture layouts settle; use only synthetic observer
+    // traffic through the same registration used in production.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        NSCAssert(gSheetOpen&&!gExtrasRefreshScheduled,@"Observer fixture did not start idle with open panel");
+        NSUInteger scheduled=gExtrasTestScheduled,flushed=gExtrasTestFlushed,layouts=gExtrasTestLayouts;
+        MockExtrasBurst(100,200,YES);
+        NSCAssert(gExtrasTestScheduled==scheduled+1&&gExtrasTestFlushed==flushed&&gExtrasRefreshScheduled,@"Burst scheduled more than one render or rendered synchronously");
+        CGFloat original=PanelTransparencyChoice(),before=ColorAlpha(M3GlassTestContentTint(gSheet));
+        gPanelTransparencySlider.value=(float)(original<.5?.81:.19);
+        CGFloat moved=gPanelTransparencySlider.value;
+        [gPanelTransparencySlider sendActionsForControlEvents:UIControlEventValueChanged];
+        NSCAssert(PanelTransparencyChoice()==moved&&fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-before)>.01&&gExtrasTestFlushed==flushed,@"Pending extras timer delayed explicit slider action");
+        gPanelTransparencySlider.value=(float)original;
+        [gPanelTransparencySlider sendActionsForControlEvents:UIControlEventValueChanged];
+
+        // Another burst before the scheduled flush must share that window.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,40*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            MockExtrasBurst(300,100,YES);
+            NSCAssert(gExtrasTestScheduled==scheduled+1,@"Additional events restarted or multiplied pending refresh");
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,260*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            NSCAssert(DisplayedExtrasCount(399)&&!gExtrasDirty&&!gExtrasRefreshScheduled,@"First trailing refresh lost latest count");
+            NSCAssert(gExtrasTestFlushed-flushed<=1&&gExtrasTestLayouts-layouts<=1,@"First burst was not bounded");
+            // Any unrelated direct layout may have consumed the first dirty
+            // flag. This second stable burst must exercise the timer itself.
+            NSUInteger scheduled2=gExtrasTestScheduled,flushed2=gExtrasTestFlushed,layouts2=gExtrasTestLayouts;
+            MockExtrasBurst(400,180,YES);
+            NSCAssert(gExtrasTestScheduled==scheduled2+1&&gExtrasTestFlushed==flushed2,@"Trailing burst was not scheduled");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,260*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                NSCAssert(DisplayedExtrasCount(579)&&!gExtrasRefreshScheduled,@"Second trailing refresh lost latest count");
+                NSCAssert(gExtrasTestFlushed==flushed2+1&&gExtrasTestLayouts==layouts2+1,@"Second burst did not produce exactly one targeted layout (flushes=%lu layouts=%lu)",(unsigned long)(gExtrasTestFlushed-flushed2),(unsigned long)(gExtrasTestLayouts-layouts2));
+
+                // Notifications without a changed presentation should not
+                // cause another sheet layout.
+                NSUInteger unchangedFlush=gExtrasTestFlushed,unchangedLayout=gExtrasTestLayouts;
+                MockExtrasBurst(0,100,NO);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,260*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    NSCAssert(DisplayedExtrasCount(579)&&gExtrasTestFlushed==unchangedFlush+1&&gExtrasTestLayouts==unchangedLayout,@"Unchanged extras performed needless layout");
+                    NSCAssert([gRoot accessibilityPerformEscape]&&!gSheetOpen,@"Could not close panel for hidden observer test");
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                        NSUInteger hiddenScheduled=gExtrasTestScheduled,hiddenFlushed=gExtrasTestFlushed,hiddenLayouts=gExtrasTestLayouts;
+                        MockExtrasBurst(580,120,YES);
+                        NSCAssert(gExtrasTestScheduled==hiddenScheduled,@"Hidden sheet scheduled observer layout");
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                            NSCAssert(gExtrasTestScheduled==hiddenScheduled&&gExtrasTestFlushed==hiddenFlushed&&gExtrasTestLayouts==hiddenLayouts,@"Hidden observer generated work");
+                            NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen&&DisplayedExtrasCount(699),@"Opening sheet did not refresh latest hidden count immediately");
+                            NSString *result=[NSString stringWithFormat:@" observer: 700 synthetic notifications, scheduled=%lu flushed=%lu targetedLayouts=%lu hiddenLayouts=0 slider immediate",
+                               (unsigned long)(gExtrasTestScheduled-scheduled),(unsigned long)(gExtrasTestFlushed-flushed),(unsigned long)(gExtrasTestLayouts-layouts)];
+                            NSLog(@"%@",result);
+                            MockBlockedCount=23;FlushLayout();
+                            done(result);
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
 static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && gLyricsImportStatus.hidden,@"Initial import UI wrong");
     uint64_t token=YMCImportBegin(&gLyricsImport);
@@ -572,6 +641,8 @@ static void CheckImport(void) {
     }
     // Real UI, no YMCUIStart, player/native hook installation or refresh handler.
     gSafeMode=YES; BuildUI(self.scene);
+    // Install only this local UI observer, never YMCUIStart/hook installation.
+    InstallExtrasObserver();
     // The fixture exercises only explicit programmatic interactions below.
     gRoot.view.userInteractionEnabled=NO;
     gRoot.overrideUserInterfaceStyle=Arg(@"--light")?UIUserInterfaceStyleLight:UIUserInterfaceStyleDark;
@@ -584,6 +655,11 @@ static void CheckImport(void) {
 }
 - (void)checkPanel {
     FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    if(Arg(@"--analytics")){
+        CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
+    }else [self finishPanelChecks:@""];
+}
+- (void)finishPanelChecks:(NSString *)extrasResult {
     CheckImport();
     NSCAssert([gRoot accessibilityPerformEscape],@"Escape did not close actual sheet");
     NSCAssert(!gSheetOpen,@"Sheet failed to close");
@@ -622,7 +698,7 @@ static void CheckImport(void) {
     }else if(Arg(@"--capsule")) {
         NSCAssert([gRoot accessibilityPerformEscape],@"Capsule scenario failed to close sheet");
     } else [gScroll setContentOffset:CGPointZero animated:NO];
-    [self finishMarker:@""];
+    [self finishMarker:extrasResult];
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];

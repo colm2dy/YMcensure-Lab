@@ -33,7 +33,7 @@ static NSString *gCurrentTid;         // трек, который сейчас �
 static void (^gRefresh)(void);
 static BOOL gPlayerHooked;
 static NSString *gInfoSig;
-static void UpdateExtrasUI(void);
+static BOOL UpdateExtrasUI(void);
 
 BOOL YMCEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:kEnabledKey];
@@ -161,6 +161,11 @@ static M3ImportStatusView *gLyricsImportStatus;
 static YMCImportPresentation gLyricsImport;
 static NSString *gLyricsImportMessage;
 static BOOL gSheetOpen;
+static BOOL gExtrasDirty, gExtrasRefreshScheduled;
+static id gExtrasObserver;
+#ifdef YMC_GLASS_TESTING
+static NSUInteger gExtrasTestScheduled,gExtrasTestFlushed,gExtrasTestLayouts;
+#endif
 
 @interface YMCActions : NSObject <UIDocumentPickerDelegate>
 @property(nonatomic,weak) UIWindow *lyricsPickerPreviousWindow;
@@ -415,6 +420,41 @@ static void LayoutSheet(void) {
     gScroll.contentInset = UIEdgeInsetsMake(0, 0, si.bottom, 0);
 }
 
+// Only extras notifications are coalesced. UI status/import/slider and
+// explicit button actions retain their existing immediate update paths.
+static void ScheduleExtrasRefresh(void) {
+    gExtrasDirty=YES;
+    // Nothing affected by UpdateExtrasUI is visible when the sheet is shut.
+    // Keep the dirty state; opening synchronously reads the latest values.
+    if(!gSheetOpen||!gSheet||gExtrasRefreshScheduled)return;
+    gExtrasRefreshScheduled=YES;
+#ifdef YMC_GLASS_TESTING
+    gExtrasTestScheduled++;
+#endif
+    // Throttle, rather than restart a debounce on every notification.
+    // The pending block reads current state, never a stale event snapshot.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        gExtrasRefreshScheduled=NO;
+        if(!gExtrasDirty||!gSheetOpen||!gSheet)return;
+#ifdef YMC_GLASS_TESTING
+        gExtrasTestFlushed++;
+#endif
+        if(UpdateExtrasUI()){
+#ifdef YMC_GLASS_TESTING
+            gExtrasTestLayouts++;
+#endif
+            LayoutSheet();
+        }
+    });
+}
+
+static void InstallExtrasObserver(void) {
+    if(gExtrasObserver)return;
+    gExtrasObserver=[[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+        ScheduleExtrasRefresh();
+    }];
+}
+
 static void Redraw(void) {
     M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage);
     UpdateExtrasUI(); ApplyPanelTransparency(PanelTransparencyChoice()); LayoutPill(); LayoutSheet();
@@ -424,6 +464,9 @@ static void SetSheetOpen(BOOL open) {
     if (!gSheet || open == gSheetOpen) return;
     BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     if (open) {
+        // Refresh hidden/coalesced extras before the opening animation, so the
+        // user never waits for a timer to see their current count/settings.
+        UpdateExtrasUI();
         gScrim.hidden = NO; gSheet.hidden = NO;
         gPillHost.accessibilityElementsHidden = YES;
         gSheet.accessibilityViewIsModal = YES;
@@ -1129,15 +1172,19 @@ static UIStackView *ChipRow(NSArray<NSString *> *titles, NSArray<NSNumber *> *ta
     return row;
 }
 
-static void UpdateExtrasUI(void) {
-    if (!gInfoRow) return;
+static BOOL UpdateExtrasUI(void) {
+    if(!gInfoRow)return NO;
+    // Explicit redraws also consume pending extras state. A timer that wakes
+    // later can therefore skip work if no newer notification has arrived.
+    gExtrasDirty=NO;
+    BOOL changed=NO;
     BOOL blockAnalytics=YMCBlockAnalytics();
-    if(gSwBlock.on!=blockAnalytics)[gSwBlock setOn:blockAnalytics animated:YES];
+    if(gSwBlock.on!=blockAnalytics){[gSwBlock setOn:blockAnalytics animated:YES];changed=YES;}
     // Existing process-lifetime count only: blocked attempts may include
     // retries. No per-family attribution, host or payload inspection.
     NSInteger blocked=YMCBlockedCount();
     NSString *total=[NSString stringWithFormat:@"За этот запуск · заблокировано попыток: %ld",(long)blocked];
-    if(![gAnalyticsCountLabel.text isEqualToString:total])gAnalyticsCountLabel.text=total;
+    if(![gAnalyticsCountLabel.text isEqualToString:total]){gAnalyticsCountLabel.text=total;changed=YES;}
 
     // сведения: сборка, подпись, версия
 #ifndef YMC_BUILD_SHA
@@ -1154,13 +1201,14 @@ static void UpdateExtrasUI(void) {
                                              : @[[NSString stringWithFormat:@"Версия %@ не проверена", YMCAppVersion()], @(M3ChipError)]];
     NSMutableString *sig = [NSMutableString string];
     for (NSArray *s in specs) [sig appendFormat:@"%@|%@;", s[0], s[1]];
-    if ([sig isEqualToString:gInfoSig]) return;
-    gInfoSig = [sig copy];
+    if([sig isEqualToString:gInfoSig])return changed;
+    gInfoSig=[sig copy];
     for (UIView *v in gInfoRow.arrangedSubviews) { [gInfoRow removeArrangedSubview:v]; [v removeFromSuperview]; }
     for (NSArray *s in specs) [gInfoRow addArrangedSubview:[M3Chip chip:s[0] style:(M3ChipStyle)[s[1] integerValue]]];
     gInfoFill = [UIView new];
     [gInfoFill setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     [gInfoRow addArrangedSubview:gInfoFill];
+    return YES;
 }
 
 static void BuildUI(UIWindowScene *scene) {
@@ -1436,7 +1484,7 @@ void YMCUIStart(BOOL safeMode) {
         // Allow UIKit to update the view's preferred-content-size traits first.
         dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; [gDlg.subviews.firstObject setNeedsLayout]; Redraw(); });
     }];
-    [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
+    InstallExtrasObserver();
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n){Redraw();}];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage); LayoutPill(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
