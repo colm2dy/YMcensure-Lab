@@ -82,6 +82,23 @@ static NSSet<NSString *> *PlayerSettingIDs(void){
         @"setting_buttons_component_lyrics_button"
     ]];});return ids;
 }
+// Diagnostic evidence only, never added to Target() styling allowlist.
+static NSSet<NSString *> *PlayerContentIDs(void){
+    static NSSet *ids;static dispatch_once_t once;
+    dispatch_once(&once,^{ids=[NSSet setWithArray:@[
+        @"big_player_component_active_lyrics_line",
+        @"big_player_component_lyrics_line",
+        @"big_player_component_sync_lyrics",
+        @"big_player_component_fullscreen_track_lyrics",
+        @"big_player_component_text_lyrics",
+        @"big_player_component_track_lyrics",
+        @"big_player_component_artwork",
+        @"big_player_component_title",
+        @"big_player_component_subtitle",
+        @"main_player_header_now_playing_title",
+        @"main_player_header_now_playing_subtitle"
+    ]];});return ids;
+}
 static BOOL IsPlayerScopeName(NSString *name){
     return [name isEqualToString:@"MusicPlayerLandingMaple.PlayerViewController"]||
            [name isEqualToString:@"MusicLegacyMaple.YPPlayerDetailsViewController"]||
@@ -107,8 +124,8 @@ typedef NS_ENUM(NSUInteger,YMCGlassOutcome){
 };
 static CFTimeInterval DiagDeadline;
 static BOOL DiagStarted;
-static NSMutableDictionary<NSString *,NSMutableDictionary<NSString *,NSNumber *> *> *DiagTargets;
-static NSMutableDictionary<NSString *,NSNumber *> *DiagScopes,*DiagRows,*DiagAXOnly;
+static NSMutableDictionary<NSString *,NSMutableDictionary<NSString *,NSNumber *> *> *DiagTargets,*DiagContent;
+static NSMutableDictionary<NSString *,NSNumber *> *DiagScopes,*DiagRows,*DiagAXOnly,*DiagContentAXOnly;
 static NSMutableSet<NSString *> *InstalledScopes;
 static NSHashTable<UIView *> *DiagAXVisited;
 static NSUInteger DiagScans,DiagPlayerScans,DiagBudgetStops,DiagDepthStops,DiagAXUnavailable;
@@ -135,6 +152,25 @@ static void NoteOutcome(NSString *identifier,YMCGlassOutcome outcome){
     if(!row){row=[NSMutableDictionary new];DiagTargets[identifier]=row;}
     Bump(row,OutcomeName(outcome));
 }
+// Fixed UIKit class buckets. Do not read text/attributedText/image, AX
+// label/value, font contents, lyric timing/index, or raw class/hierarchy.
+static void NotePlayerContent(UIView *view,NSString *identifier){
+    if(!YMCNativeGlassDiagnosticsRunning()||![PlayerContentIDs() containsObject:identifier?:@""])return;
+    NSMutableDictionary *counts=DiagContent[identifier];
+    if(!counts){counts=[NSMutableDictionary new];DiagContent[identifier]=counts;}
+    Bump(counts,@"seen");
+    if([view isKindOfClass:UILabel.class]){
+        Bump(counts,@"UILabel");
+        Bump(counts,((UILabel *)view).adjustsFontForContentSizeCategory?@"dynamic-type":@"fixed-type");
+    }else if([view isKindOfClass:UIImageView.class])Bump(counts,@"UIImageView");
+    else if([view isKindOfClass:UIScrollView.class])Bump(counts,@"UIScrollView");
+    else if([view isKindOfClass:UIControl.class])Bump(counts,@"UIControl");
+    else Bump(counts,@"other-UIView");
+    // Mere viewport intersection, not proof of actual visibility or hit
+    // testing; the existing scan skips hidden/low-alpha subtrees.
+    UIWindow *window=view.window;
+    if(window&&!CGRectIsEmpty(view.bounds)&&CGRectIntersectsRect([view convertRect:view.bounds toView:window],window.bounds))Bump(counts,@"in-window");
+}
 static void NoteScope(NSString *name){
     if(YMCNativeGlassDiagnosticsRunning())Bump(DiagScopes,name);
 }
@@ -156,8 +192,8 @@ BOOL YMCNativeGlassDiagnosticsBegin(void){
     if(!YMCNativeGlassDiagnosticsAvailable())return NO;
 #endif
     DiagStarted=YES;DiagDeadline=CACurrentMediaTime()+15;
-    DiagTargets=[NSMutableDictionary new];DiagScopes=[NSMutableDictionary new];
-    DiagRows=[NSMutableDictionary new];DiagAXOnly=[NSMutableDictionary new];
+    DiagTargets=[NSMutableDictionary new];DiagScopes=[NSMutableDictionary new];DiagContent=[NSMutableDictionary new];
+    DiagRows=[NSMutableDictionary new];DiagAXOnly=[NSMutableDictionary new];DiagContentAXOnly=[NSMutableDictionary new];
     DiagAXVisited=[NSHashTable weakObjectsHashTable];
     DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=0;
     return YES;
@@ -194,15 +230,18 @@ static void CountExplicitAX(id node,NSUInteger depth,NSUInteger *budget,NSSet<NS
         for(NSUInteger i=0;i<count&&*budget;i++)CountExplicitAX(items[i],depth+1,budget,matchedViews);
     }else if(![node isKindOfClass:UIView.class]&&[node respondsToSelector:@selector(accessibilityIdentifier)]){
         NSString *identifier=[(id<UIAccessibilityIdentification>)node accessibilityIdentifier];
-        if([PlayerSettingIDs() containsObject:identifier?:@""]&&![matchedViews containsObject:identifier])Bump(DiagAXOnly,identifier);
+        if(![matchedViews containsObject:identifier?:@""]){
+            if([PlayerSettingIDs() containsObject:identifier?:@""])Bump(DiagAXOnly,identifier);
+            else if([PlayerContentIDs() containsObject:identifier?:@""])Bump(DiagContentAXOnly,identifier);
+        }
     }
 }
-static void ProbeExplicitAX(UIView *root,NSDictionary *rowViews){
+static void ProbeExplicitAX(UIView *root,NSSet<NSString *> *matchedViews){
     if(!YMCNativeGlassDiagnosticsRunning()||[DiagAXVisited containsObject:root])return;
     [DiagAXVisited addObject:root];
     NSArray *elements=root.accessibilityElements;
     if(![elements isKindOfClass:NSArray.class]||!elements.count){if(DiagAXUnavailable<9999)DiagAXUnavailable++;return;}
-    NSUInteger budget=100;CountExplicitAX(elements,0,&budget,[NSSet setWithArray:rowViews.allKeys]);
+    NSUInteger budget=100;CountExplicitAX(elements,0,&budget,matchedViews);
 }
 NSString *YMCNativeGlassDiagnosticsReport(void){
     if(!DiagStarted)return @"";
@@ -224,7 +263,17 @@ NSString *YMCNativeGlassDiagnosticsReport(void){
     if(!DiagRows.count)[report appendString:@"Полный корень плеера не наблюдался.\n"];
     [report appendString:@"\nЯвные AX без совпавшего UIView в проходе (три известных ID):\n"];
     for(NSString *identifier in [DiagAXOnly.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",identifier,DiagAXOnly[identifier]];
-    [report appendFormat:@"Явный AX-массив недоступен: %lu. Отсутствие совпадения не доказывает отсутствие элемента.\n",(unsigned long)DiagAXUnavailable];
+    [report appendString:@"\nСодержимое плеера (только известные UI-ID, тип UIKit и попадание в окно):\n"];
+    for(NSString *identifier in [DiagContent.allKeys sortedArrayUsingSelector:@selector(compare:)]){
+        NSDictionary *counts=DiagContent[identifier];NSMutableArray *parts=[NSMutableArray array];
+        for(NSString *key in [counts.allKeys sortedArrayUsingSelector:@selector(compare:)])[parts addObject:[NSString stringWithFormat:@"%@ %@",key,counts[key]]];
+        [report appendFormat:@"%@: %@\n",identifier,[parts componentsJoinedByString:@", "]];
+    }
+    if(!DiagContent.count)[report appendString:@"Не обнаружены известные UIView текста/обложки/заголовков.\n"];
+    [report appendString:@"Явные AX текста/обложки/заголовков без совпавшего UIView в проходе:\n"];
+    for(NSString *identifier in [DiagContentAXOnly.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",identifier,DiagContentAXOnly[identifier]];
+    if(!DiagContentAXOnly.count)[report appendString:@"Нет совпадений в доступной пробе.\n"];
+    [report appendFormat:@"Явный AX-массив недоступен: %lu. AX проверяется один раз на корень. Отсутствие совпадения не доказывает отсутствие элемента. Тексты/изображения и их значения не читаются.\n",(unsigned long)DiagAXUnavailable];
     return report;
 }
 static BOOL IsHostContainerName(NSString *name){
@@ -483,7 +532,7 @@ static void YMCStyleNativeControl(UIView *v){
         [v insertSubview:material atIndex:0];NoteOutcome(identifier,YMCGlassOutcomeForeground);
     }
 }
-static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictionary<NSString *,NSMutableArray<UIView *> *> *rowViews) {
+static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictionary<NSString *,NSMutableArray<UIView *> *> *rowViews,NSMutableSet<NSString *> *contentViews) {
     if(!v||!*budget||v.hidden||v.alpha<.05)return;
     if(depth>14){if(YMCNativeGlassDiagnosticsRunning()&&DiagDepthStops<9999)DiagDepthStops++;return;}
     --*budget;
@@ -494,10 +543,14 @@ static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictiona
             if(!same){same=[NSMutableArray new];rowViews[identifier]=same;}
             if(same.count<2)[same addObject:v]; // only enough to detect ambiguity
         }
+        if([PlayerContentIDs() containsObject:identifier?:@""]&&InKnownPlayerRoot(v)){
+            [contentViews addObject:identifier];
+            NotePlayerContent(v,identifier);
+        }
     }
     YMCStyleNativeControl(v);
     YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
-    for(UIView *child in v.subviews.copy){if(!*budget)break;if(child!=state.added)Scan(child,depth+1,budget,rowViews);}
+    for(UIView *child in v.subviews.copy){if(!*budget)break;if(child!=state.added)Scan(child,depth+1,budget,rowViews,contentViews);}
 }
 void YMCNativeGlassStyleTree(UIView *root){
     if(!NSThread.isMainThread)return;
@@ -508,9 +561,14 @@ void YMCNativeGlassStyleTree(UIView *root){
     if(diagnostic&&DiagScans<9999)DiagScans++;
     if(player&&DiagPlayerScans<9999)DiagPlayerScans++;
     NSMutableDictionary *rowViews=player?[NSMutableDictionary new]:nil;
-    NSUInteger budget=900;Scan(root,0,&budget,rowViews);
+    NSMutableSet *contentViews=player?[NSMutableSet new]:nil;
+    NSUInteger budget=900;Scan(root,0,&budget,rowViews,contentViews);
     if(diagnostic&&!budget&&DiagBudgetStops<9999)DiagBudgetStops++;
-    if(player&&YMCNativeGlassDiagnosticsRunning()){Bump(DiagRows,PlayerRowKind(rowViews));ProbeExplicitAX(root,rowViews);}
+    if(player&&YMCNativeGlassDiagnosticsRunning()){
+        Bump(DiagRows,PlayerRowKind(rowViews));
+        [contentViews addObjectsFromArray:rowViews.allKeys];
+        ProbeExplicitAX(root,contentViews);
+    }
 }
 static void RefreshNativeGlass(void){
     if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{RefreshNativeGlass();});return;}

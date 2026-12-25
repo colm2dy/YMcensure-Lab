@@ -197,9 +197,22 @@ static NSUInteger AddedGlassCount(UIView *v){
             UIButton *b=[self button:@"repeat" identifier:identifier width:52 height:52 yellow:NO];
             [row addArrangedSubview:b];
         }
+        UILabel *active=[[UILabel alloc]initWithFrame:CGRectMake(4,64,140,30)];
+        active.accessibilityIdentifier=@"big_player_component_active_lyrics_line";active.text=@"NEVER_READ_PLACEHOLDER_LINE";
+        active.adjustsFontForContentSizeCategory=YES;[scope addSubview:active];
+        UIImageView *art=[[UIImageView alloc]initWithFrame:CGRectMake(152,64,28,28)];
+        art.accessibilityIdentifier=@"big_player_component_artwork";[scope addSubview:art];
+        UIScrollView *sync=[[UIScrollView alloc]initWithFrame:CGRectMake(184,64,40,28)];
+        sync.accessibilityIdentifier=@"big_player_component_sync_lyrics";[scope addSubview:sync];
+        UILabel *hidden=[[UILabel alloc]initWithFrame:CGRectMake(0,0,20,20)];hidden.hidden=YES;
+        hidden.accessibilityIdentifier=@"big_player_component_lyrics_line";[scope addSubview:hidden];
+        UILabel *outside=[[UILabel alloc]initWithFrame:CGRectMake(0,220,150,30)];
+        outside.accessibilityIdentifier=@"big_player_component_subtitle";[self.view addSubview:outside];
         [scope layoutIfNeeded];[row layoutIfNeeded];
-        YMCNativeGlassStyleTree(scope);
+        YMCNativeGlassStyleTree(scope);YMCNativeGlassStyleTree(outside);
         NSCAssert(row.arrangedSubviews.count==3,@"Diagnostic mutated host row instead of observing eligibility");
+        NSCAssert([active.text isEqualToString:@"NEVER_READ_PLACEHOLDER_LINE"]&&AddedGlassCount(active)==0&&AddedGlassCount(art)==0&&AddedGlassCount(sync)==0,
+            @"Read-only content diagnostic changed native content");
 
         UIView *axScope=[[UIView alloc]initWithFrame:CGRectMake(0,110,280,100)];[self.view addSubview:axScope];
         YMCNativeGlassTestMarkPlayerScope(axScope);
@@ -207,16 +220,24 @@ static NSUInteger AddedGlassCount(UIView *v){
         known.accessibilityIdentifier=ids[2];known.accessibilityLabel=@"NEVER_READ_SYNTHETIC_LABEL";
         UIAccessibilityElement *unknown=[[UIAccessibilityElement alloc]initWithAccessibilityContainer:axScope];
         unknown.accessibilityIdentifier=@"NEVER_RECORD_UNKNOWN_ID";unknown.accessibilityLabel=@"NEVER_READ_UNKNOWN_LABEL";
-        axScope.accessibilityElements=@[known,unknown];
+        UIAccessibilityElement *lyricsAX=[[UIAccessibilityElement alloc]initWithAccessibilityContainer:axScope];
+        lyricsAX.accessibilityIdentifier=@"big_player_component_fullscreen_track_lyrics";lyricsAX.accessibilityLabel=@"NEVER_READ_LYRICS_AX";
+        axScope.accessibilityElements=@[known,unknown,lyricsAX];
         YMCNativeGlassStyleTree(axScope);YMCNativeGlassStyleTree(axScope); // explicit AX sampled once per root
         YMCNativeGlassTestFinishDiagnostics();
         NSString *report=YMCNativeGlassDiagnosticsReport();
         NSCAssert(!YMCNativeGlassDiagnosticsRunning()&&[report containsString:@"direct-stack-candidate"]&&
             [report containsString:@"missing-UIView"],@"Known direct stack vs absent UIKit row not distinguished");
         NSCAssert([report containsString:@"setting_buttons_component_shuffle_button: 1"],@"Exact AX-only known match was not bounded to one read");
-        NSCAssert(![report containsString:@"NEVER_"],@"Diagnostic retained unknown AX ID or label");
+        NSCAssert([report containsString:@"big_player_component_active_lyrics_line: UILabel 1, dynamic-type 1, in-window 1, seen 1"]&&
+            [report containsString:@"big_player_component_artwork: UIImageView 1, in-window 1, seen 1"]&&
+            [report containsString:@"big_player_component_sync_lyrics: UIScrollView 1, in-window 1, seen 1"]&&
+            [report containsString:@"big_player_component_fullscreen_track_lyrics: 1"],@"Exact content type/viewport/AX evidence absent");
+        NSCAssert(![report containsString:@"big_player_component_subtitle"]&&![report containsString:@"big_player_component_lyrics_line:"],
+            @"Out-of-scope or hidden content was collected");
+        NSCAssert(![report containsString:@"NEVER_"],@"Diagnostic retained unknown AX ID, label or placeholder text");
         NSCAssert(row.arrangedSubviews.count==3,@"Diagnostic inserted an unverified fourth button");
-        [scope removeFromSuperview];[axScope removeFromSuperview];
+        [scope removeFromSuperview];[axScope removeFromSuperview];[outside removeFromSuperview];
     }
 }
 - (void)viewDidAppear:(BOOL)animated{
@@ -355,7 +376,7 @@ static NSUInteger AddedGlassCount(UIView *v){
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, no insertion or unknown labels; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, exact scoped content class/viewport/AX evidence without reading text, no insertion or unknown labels; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>
