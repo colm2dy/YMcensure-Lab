@@ -14,7 +14,7 @@ cp Info.plist "$out/Info.plist"
 xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=15.0 -fobjc-arc -Wall \
   -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework ImageIO \
   -framework AVFoundation -framework UniformTypeIdentifiers -framework MediaPlayer \
-  PreviewMain.m ../ios-tweak/YMCLocalPlayerVC.m ../ios-tweak/YMCLocalMedia.m ../ios-tweak/YMCLabState.m ../ios-tweak/YMCTheme.m \
+  PreviewMain.m ../ios-tweak/YMCLocalPlayerVC.m ../ios-tweak/YMCNativeIntegration.m ../ios-tweak/YMCLocalMedia.m ../ios-tweak/YMCLabState.m ../ios-tweak/YMCTheme.m \
   -o "$out/YMcensureLabPreview"
 codesign --force --sign - "$out"
 file "$out/YMcensureLabPreview"

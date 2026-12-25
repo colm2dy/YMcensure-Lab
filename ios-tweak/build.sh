@@ -22,5 +22,5 @@ clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -O2 -W
   -DYMC_BUILD_SHA="\"$BUILD_SHA\"" -DYMC_BUILD_DATE="\"$BUILD_DATE\"" \
   -dynamiclib -framework Foundation -framework JavaScriptCore -framework Security -framework UIKit -framework AVFoundation -framework CoreGraphics -framework QuartzCore -framework MediaPlayer -framework UniformTypeIdentifiers -framework ImageIO \
   -install_name @executable_path/YMcensure.dylib \
-  -o YMcensure.dylib Tweak.m YMCUI.m YMCHistory.m YMCHistoryVC.m YMCRevive.m YMCTheme.m YMCExtras.m YMCLocalMedia.m YMCLocalPlayerVC.m YMCLabState.m fishhook.c
+  -o YMcensure.dylib Tweak.m YMCUI.m YMCHistory.m YMCHistoryVC.m YMCRevive.m YMCTheme.m YMCExtras.m YMCLocalMedia.m YMCLocalPlayerVC.m YMCNativeIntegration.m YMCLabState.m fishhook.c
 file YMcensure.dylib; ls -l YMcensure.dylib

@@ -52,6 +52,11 @@ static UIImage *CoverImage(NSURL *url) {
 }
 
 @interface YMCLocalPlayerVC : UIViewController <UITableViewDataSource,UITableViewDelegate,UIDocumentPickerDelegate,AVAudioPlayerDelegate,UISearchBarDelegate>
+@property(nonatomic) BOOL embedded;
+@property(nonatomic) YMCLocalPage embeddedPage;
+@property(nonatomic,copy) void (^returnToHost)(void);
+@property(nonatomic,strong) UILabel *heading;
+@property(nonatomic,strong) UIButton *settingsButton;
 @property(nonatomic,strong) YMCLocalMediaStore *store;
 @property(nonatomic,strong) AVAudioPlayer *audio;
 @property(nonatomic,strong) AVAudioPlayer *incomingAudio;
@@ -180,11 +185,11 @@ static UIColor *LabCoverAccent(UIImage *image) {
         [safe.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
         [safe.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
     ]];
-    UIButton *close = IconButton(@"xmark", @"Закрыть локальный плеер", self, @selector(close));
+    UIButton *close = IconButton(self.embedded ? @"chevron.backward" : @"xmark", self.embedded ? @"Вернуться к Яндекс Музыке" : @"Закрыть локальный плеер", self, @selector(close));
     self.importButton = IconButton(@"plus", @"Импортировать треки из Файлов", self, @selector(importFiles));
     self.importButton.enabled = self.store != nil;
-    UILabel *heading = Text(22, UIFontWeightBold, M3(@"onSurface")); heading.text = @"Моя музыка"; heading.textAlignment = NSTextAlignmentCenter;
-    UIButton *gear = IconButton(@"slider.horizontal.3", @"Оформление и статистика", self, @selector(showLabMenu));
+    UILabel *heading = Text(22, UIFontWeightBold, M3(@"onSurface")); self.heading=heading; heading.text = @"Моя музыка"; heading.textAlignment = NSTextAlignmentCenter;
+    UIButton *gear = IconButton(@"slider.horizontal.3", @"Оформление и статистика", self, @selector(showLabMenu)); self.settingsButton=gear;
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[close, heading, gear, self.importButton]];
     header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter;
     self.tabs = [[UISegmentedControl alloc] initWithItems:@[@"Плеер", @"Медиатека", @"Очередь"]];
@@ -199,6 +204,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
     UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.tabs,meta,self.body]];
     root.axis = UILayoutConstraintAxisVertical; root.spacing = 12; Put(root,safe,0);
     [self createLibrary]; [self createPlayer]; [self createQueue]; [self changeTab]; [self refresh];
+    if(self.embedded)[self configureEmbeddedPage:self.embeddedPage];
     if (!self.store) self.status.text = error.localizedDescription ?: @"Медиатека недоступна";
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
@@ -331,7 +337,19 @@ static UIColor *LabCoverAccent(UIImage *image) {
     if(tab!=1)[self.search resignFirstResponder];
     if(tab==2)[self.queueTable reloadData];
 }
-- (void)openPlayer { self.tabs.selectedSegmentIndex = 0; [self changeTab]; }
+- (void)configureEmbeddedPage:(YMCLocalPage)page {
+    self.embedded=YES; self.embeddedPage=page;
+    if(!self.isViewLoaded)return;
+    self.tabs.hidden=YES;
+    self.tabs.selectedSegmentIndex=page;
+    self.heading.text=page==YMCLocalPageLibrary?@"Мои файлы":page==YMCLocalPageQueue?@"Локальная очередь":@"Сейчас играет";
+    self.importButton.hidden=page!=YMCLocalPageLibrary;
+    self.settingsButton.hidden=YES;
+    [self changeTab]; [self refresh];
+}
+// Selection in the host downloads page starts audio without jumping to a custom screen.
+// The native Player and Queue pages offer corresponding local views.
+- (void)openPlayer { if(self.embedded)return; self.tabs.selectedSegmentIndex = 0; [self changeTab]; }
 - (NSArray<NSString *> *)idsForTracks:(NSArray<NSDictionary *> *)tracks {
     NSMutableArray *ids=[NSMutableArray array];for(NSDictionary *t in tracks)if(t[@"id"])[ids addObject:t[@"id"]];return ids.copy;
 }
@@ -743,15 +761,16 @@ static UIColor *LabCoverAccent(UIImage *image) {
     [a addAction:[UIAlertAction actionWithTitle:@"Удалить пресет" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *x){[self.lab deleteAppearancePreset:preset[@"id"]];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
-- (void)showStats {
+- (NSString *)statsText {
     [self.lab flush];NSDictionary *stats=self.lab.statistics;
     double seconds=0;NSInteger plays=0;
     for(NSDictionary *v in stats.allValues){seconds+=[v[@"seconds"] doubleValue];plays+=[v[@"plays"] integerValue];}
     NSArray *keys=[stats.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return [stats[b][@"seconds"] compare:stats[a][@"seconds"]];}];
     NSMutableString *message=[NSMutableString stringWithFormat:@"Время: %ld мин\nЗапусков треков: %ld",(long)(seconds/60),(long)plays];
     NSUInteger count=0;for(NSString *key in keys){NSDictionary *track=[self trackForID:key];if(!track)continue;[message appendFormat:@"\n%lu. %@ · %ld мин",(unsigned long)++count,track[@"title"],(long)([stats[key][@"seconds"] doubleValue]/60)];if(count>=5)break;}
-    [self alert:@"Твоя статистика" message:message];
+    return message.copy;
 }
+- (void)showStats { [self alert:@"Твоя статистика" message:[self statsText]]; }
 
 - (void)updateLyricAt:(double)position {
     if(!self.lyricsOpen||self.lyricsCard.hidden)return;
@@ -933,10 +952,11 @@ static UIColor *LabCoverAccent(UIImage *image) {
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    if (self.isBeingDismissed || self.presentingViewController == nil) { [self cancelCrossfade];[self.audio pause];[self.lab flush]; [self.tick invalidate]; self.tick = nil; }
+    if (self.isBeingDismissed || (!self.embedded && self.presentingViewController == nil)) { [self cancelCrossfade];[self.audio pause];[self.lab flush]; [self.tick invalidate]; self.tick = nil; }
 }
 
 - (void)close {
+    if(self.embedded){if(self.returnToHost)self.returnToHost(); return;}
     [self cancelCrossfade];[self.audio pause]; [self.lab flush]; [self.tick invalidate]; self.tick = nil;
     UIWindow *previous = self.previousKeyWindow;
     [self dismissViewControllerAnimated:YES completion:^{[previous makeKeyWindow];}];
@@ -954,4 +974,59 @@ void YMCShowLocalPlayer(UIViewController *presenter) {
     for (UIWindow *w in window.windowScene.windows) if (w.isKeyWindow && w != window) { vc.previousKeyWindow = w; break; }
     [window makeKeyWindow];
     [presenter presentViewController:vc animated:YES completion:nil];
+}
+
+
+// Embedded session is owned once; transfer only after detaching from the old host.
+static YMCLocalPlayerVC *NativeSession(void) {
+    static YMCLocalPlayerVC *vc;
+    if(!vc){vc=[YMCLocalPlayerVC new];vc.embedded=YES;vc.embeddedPage=YMCLocalPageLibrary;}
+    return vc;
+}
+UIViewController *YMCNativeLocalController(void){return NativeSession();}
+void YMCNativeLocalConfigure(YMCLocalPage page, void (^returnToHost)(void)){
+    YMCLocalPlayerVC *vc=NativeSession();vc.returnToHost=returnToHost;[vc configureEmbeddedPage:page];[vc loadViewIfNeeded];
+}
+void YMCNativeLocalPause(void) {
+    YMCLocalPlayerVC *vc=NativeSession();if(!vc.isViewLoaded)return;
+    [vc cancelCrossfade]; [vc.audio pause]; [vc updatePlaybackUI]; [vc.lab flush]; [vc.tick invalidate]; vc.tick=nil;
+}
+UIMenu *YMCNativeLocalSettingsMenu(UIViewController *presenter) {
+    YMCLocalPlayerVC *vc=NativeSession();[vc loadViewIfNeeded];__weak UIViewController *weakPresenter=presenter;
+    NSArray *keys=@[@"background",@"cover",@"alignment",@"accent",@"crossfade"];
+    NSArray *names=@[@"Фон",@"Форма обложки",@"Выравнивание",@"Акцент",@"Плавный переход"];
+    NSArray *choices=@[@[@"Стекло",@"Северное сияние",@"Обложка",@"AMOLED"],@[@"Скруглённая",@"Квадрат",@"Круг"],@[@"По центру",@"Слева"],@[@"Золотой",@"От обложки"],@[@"Выкл.",@"1 сек",@"2 сек",@"3 сек",@"4 сек",@"5 сек",@"6 сек"]];
+    NSMutableArray *menus=[NSMutableArray array];
+    for(NSUInteger i=0;i<keys.count;i++){
+        NSString *key=keys[i];NSMutableArray *actions=[NSMutableArray array];
+        for(NSUInteger j=0;j<[choices[i] count];j++){
+            UIAction *a=[UIAction actionWithTitle:choices[i][j] image:nil identifier:nil handler:^(__unused UIAction *action){
+                [vc.lab setAppearanceValue:j forKey:key];if([key isEqual:@"crossfade"])[vc cancelCrossfade];[vc applyAppearance];
+            }];
+            a.state=[vc.lab.appearance[key] integerValue]==j?UIMenuElementStateOn:UIMenuElementStateOff;[actions addObject:a];
+        }
+        [menus addObject:[UIMenu menuWithTitle:names[i] children:actions]];
+    }
+    NSMutableArray *presets=[NSMutableArray array];
+    [presets addObject:[UIAction actionWithTitle:@"Сохранить текущий стиль" image:[UIImage systemImageNamed:@"plus"] identifier:nil handler:^(__unused UIAction *a){
+        UIViewController *host=weakPresenter;if(!host||host.presentedViewController)return;
+        UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Название пресета" message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [dialog addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Aurora";}];__weak UIAlertController *weakDialog=dialog;
+        [dialog addAction:[UIAlertAction actionWithTitle:@"Сохранить" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *x){[vc.lab saveAppearancePreset:weakDialog.textFields.firstObject.text?:@""];}]];
+        [dialog addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];[host presentViewController:dialog animated:YES completion:nil];
+    }]];
+    for(NSDictionary *preset in vc.lab.presets){
+        NSString *identifier=preset[@"id"];
+        [presets addObject:[UIMenu menuWithTitle:preset[@"name"] children:@[
+            [UIAction actionWithTitle:@"Применить" image:nil identifier:nil handler:^(__unused UIAction *a){[vc.lab applyAppearancePreset:identifier];[vc applyAppearance];}],
+            [UIAction actionWithTitle:@"Удалить" image:nil identifier:nil handler:^(__unused UIAction *a){[vc.lab deleteAppearancePreset:identifier];}]
+        ]]];
+    }
+    [menus addObject:[UIMenu menuWithTitle:@"Пресеты" children:presets]];
+    [menus addObject:[UIAction actionWithTitle:@"Статистика прослушивания" image:[UIImage systemImageNamed:@"chart.bar"] identifier:nil handler:^(__unused UIAction *a){
+        UIViewController *host=weakPresenter;if(!host||host.presentedViewController)return;
+        UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Твоя статистика" message:[vc statsText] preferredStyle:UIAlertControllerStyleAlert];
+        [dialog addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];[host presentViewController:dialog animated:YES completion:nil];
+    }]];
+    return [UIMenu menuWithTitle:@"Оформление локальной музыки" children:menus];
 }

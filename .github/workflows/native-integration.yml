@@ -1,0 +1,31 @@
+name: Embedded native UI validation
+on:
+  push:
+    branches: [bro/native-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios-tweak/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tweak
+          path: ios-tweak/YMcensure.dylib
+          if-no-files-found: error
+          retention-days: 7
+  screenshots:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash lab-preview/capture-screens.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-screens
+          path: lab-preview/build/screens/*.png
+          if-no-files-found: error
+          retention-days: 7
