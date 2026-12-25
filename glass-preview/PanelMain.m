@@ -948,6 +948,7 @@ static void CheckImport(void) {
         @"rect":@[@(rect.origin.x),@(rect.origin.y),@(rect.size.width),@(rect.size.height)],
         @"reduceTransparency":@(UIAccessibilityIsReduceTransparencyEnabled()),
         @"accessibilityContrast":@(gRoot.traitCollection.accessibilityContrast),
+        @"highAccessibilityContrast":@(gRoot.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh),
         @"separateWindow":@(gWindow!=self.window),
         @"overlayWindowLevel":@(gWindow.windowLevel),
         @"hostWindowLevel":@(self.window.windowLevel),

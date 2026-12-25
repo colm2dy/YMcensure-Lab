@@ -12,6 +12,7 @@ struct Marker: Decodable {
     let rect: [Double]
     let reduceTransparency: Bool
     let accessibilityContrast: Int
+    let highAccessibilityContrast: Bool
     let separateWindow: Bool
     let overlayWindowLevel: Double
     let hostWindowLevel: Double
@@ -118,6 +119,7 @@ var pairs: [[String: Any]] = []
 for style in ["dark", "light"] {
     for surface in ["sheet", "capsule"] {
         var responses: [String: Double] = [:]
+        var comparisonMarkers: [String: Marker] = [:]
         for flag in ["false", "true"] {
             let a = try measure(folder, flag, style, surface, "magenta")
             let b = try measure(folder, flag, style, surface, "green")
@@ -127,6 +129,7 @@ for style in ["dark", "light"] {
             let chromaReference = distance(chroma(a.outside), chroma(b.outside))
             let sameRect=zip(a.marker.rect,b.marker.rect).allSatisfy { pair in abs(pair.0-pair.1)<0.5 }
             let valid = !a.marker.reduceTransparency && !b.marker.reduceTransparency &&
+                !a.marker.highAccessibilityContrast && !b.marker.highAccessibilityContrast &&
                 refResponse >= 50 && chromaReference >= 50 &&
                 a.marker.viewport == b.marker.viewport && sameRect &&
                 a.marker.accessibilityContrast == b.marker.accessibilityContrast &&
@@ -135,7 +138,7 @@ for style in ["dark", "light"] {
                 a.marker.windowBackgroundAlpha == 0 && b.marker.windowBackgroundAlpha == 0 &&
                 a.marker.materialAlpha == 1 && b.marker.materialAlpha == 1
             let normalized = valid ? chromaResponse / chromaReference : -1
-            if valid { responses[flag] = normalized }
+            if valid { responses[flag] = normalized; comparisonMarkers[flag]=a.marker }
             rows.append([
                 "compatibility": flag == "true", "style": style, "surface": surface,
                 "validStimulus": valid, "lensMagentaMedianRGB": a.lens.map(roundTo), "lensGreenMedianRGB": b.lens.map(roundTo),
@@ -155,11 +158,25 @@ for style in ["dark", "light"] {
                 "scrimAlpha": [a.marker.scrimAlpha,b.marker.scrimAlpha],
                 "scrimBackgroundAlpha": [a.marker.scrimBackgroundAlpha,b.marker.scrimBackgroundAlpha],
                 "accessibilityContrast":[a.marker.accessibilityContrast,b.marker.accessibilityContrast],
+                "highAccessibilityContrast":[a.marker.highAccessibilityContrast,b.marker.highAccessibilityContrast],
             ])
         }
-        if let native = responses["false"], let compat = responses["true"] {
-            pairs.append(["style":style, "surface":surface, "nativeResponse":roundTo(native), "compatibilityResponse":roundTo(compat),
-                          "compatibilityToNative": native > 0.01 ? roundTo(compat/native) as Any : NSNull()])
+        if let native = responses["false"], let compat = responses["true"],
+           let off = comparisonMarkers["false"], let on = comparisonMarkers["true"] {
+            let sameGeometry = off.viewport == on.viewport &&
+                zip(off.rect,on.rect).allSatisfy { pair in abs(pair.0-pair.1)<0.5 }
+            let samePolicy = off.reduceTransparency == on.reduceTransparency &&
+                off.highAccessibilityContrast == on.highAccessibilityContrast &&
+                off.accessibilityContrast == on.accessibilityContrast &&
+                off.overlayWindowLevel == on.overlayWindowLevel && off.hostWindowLevel == on.hostWindowLevel
+            if sameGeometry && samePolicy {
+                pairs.append(["style":style, "surface":surface, "nativeResponse":roundTo(native), "compatibilityResponse":roundTo(compat),
+                              "compatibilityToNative": native > 0.01 ? roundTo(compat/native) as Any : NSNull()])
+            } else {
+                pairs.append(["style":style,"surface":surface,"reason":"Cross-flag geometry, window or accessibility policy incomparable",
+                              "nativeResponse":roundTo(native),"compatibilityResponse":roundTo(compat),
+                              "nativeRect":off.rect,"compatibilityRect":on.rect])
+            }
         } else { pairs.append(["style":style,"surface":surface,"reason":"Invalid stimulus or system accessibility override"]) }
     }
 }
