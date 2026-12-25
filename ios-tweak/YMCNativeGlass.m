@@ -46,8 +46,8 @@ static NSSet<NSString *> *IDs(void){
     ]];});return ids;
 }
 static BOOL IsHostContainerName(NSString *name){
-    return [name containsString:@"MusicPlayerLandingMaple"]&&[name containsString:@"PlayerNavBar"]
-        || [name containsString:@"MusicWaveScreenMaple"]&&[name containsString:@"WaveScreenNavigationBar"];
+    return ([name containsString:@"MusicPlayerLandingMaple"]&&[name containsString:@"PlayerNavBar"])
+        || ([name containsString:@"MusicWaveScreenMaple"]&&[name containsString:@"WaveScreenNavigationBar"]);
 }
 static NSString *Target(UIView *view){
     NSString *identifier=view.accessibilityIdentifier;
@@ -140,7 +140,7 @@ static void Record(UIView *v,YMCGlassState *s,NSString *identifier,NSString *str
     NSString *entry=[NSString stringWithFormat:@"%@ · %@",identifier,strategy];
     if(![Logged containsObject:entry]){[Logged addObject:entry];if(Log)Log([@"native glass: " stringByAppendingString:entry]);}
 }
-static void Style(UIView *v){
+static void YMCStyleNativeControl(UIView *v){
     if(@available(iOS 26.0,*)){
         if(!YMCNativeGlassEnabled()){Restore(v);return;}
         NSString *identifier=Target(v);
@@ -195,7 +195,7 @@ static void Style(UIView *v){
 static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget) {
     if(!v||depth>14||!*budget||v.hidden||v.alpha<.05)return;
     --*budget;
-    Style(v);
+    YMCStyleNativeControl(v);
     YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
     for(UIView *child in v.subviews.copy)if(child!=state.added)Scan(child,depth+1,budget);
 }
@@ -208,7 +208,7 @@ void YMCSetNativeGlassEnabled(BOOL enabled){
     if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{YMCSetNativeGlassEnabled(enabled);});return;}
     if(!enabled){for(UIView *v in Styled.allObjects)Restore(v);return;}
     // New views are styled by scoped layout hooks; rescan active known roots.
-    for(UIView *v in Styled.allObjects)Style(v);
+    for(UIView *v in Styled.allObjects)YMCStyleNativeControl(v);
 }
 static void Schedule(UIView *root) {
     if(!root.window||!YMCNativeGlassEnabled())return;
