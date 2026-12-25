@@ -34,6 +34,7 @@ static void (^gRefresh)(void);
 static BOOL gPlayerHooked;
 static NSString *gInfoSig;
 static BOOL UpdateExtrasUI(void);
+static BOOL ReconcileOrphanedChoosingImport(void);
 
 BOOL YMCEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:kEnabledKey];
@@ -496,6 +497,8 @@ static void SetSheetOpen(BOOL open) {
     gSheetTransitionPending=YES;
     BOOL reduce=UIAccessibilityIsReduceMotionEnabled();
     if(open){
+        if(ReconcileOrphanedChoosingImport())
+            M3ApplyImportPresentation(gLyricsImportButton,gLyricsImportStatus,gLyricsImport,gLyricsImportMessage);
         UpdateExtrasUI();
         // Stage an offscreen start only for a truly hidden sheet. Reversing a
         // close in flight must continue from the current presentation, not
@@ -1245,12 +1248,55 @@ static BOOL UpdateExtrasUI(void) {
 // Rebuilding a detached overlay is not a process restart. Retire only
 // the old view hierarchy/transient presentation state; leave saved settings,
 // list/analytics state and any in-flight import token/result intact.
+static BOOL IsConnectedOverlayScene(UIWindowScene *scene) {
+    return scene&&scene.activationState!=UISceneActivationStateUnattached&&
+           [UIApplication.sharedApplication.connectedScenes containsObject:scene];
+}
+
+// A detached file chooser may disappear without its cancellation delegate.
+// Reconcile only Choosing; a Reading generation already owns its work and
+// must complete normally. A still-attached UIKit presentation is left alone.
+static BOOL ReconcileOrphanedChoosingImport(void) {
+    if(gLyricsImport.phase!=YMCImportChoosing)return NO;
+    YMCActions *actions=[YMCActions shared];
+    UIDocumentPickerViewController *picker=actions.lyricsPickerController;
+    UIWindowScene *pickerScene=picker.viewIfLoaded.window.windowScene;
+    UIWindowScene *presenterScene=picker.presentingViewController.viewIfLoaded.window.windowScene;
+    if(IsConnectedOverlayScene(pickerScene)||IsConnectedOverlayScene(presenterScene))return NO;
+    uint64_t generation=gLyricsImport.generation;
+    if(!YMCImportCancel(&gLyricsImport,generation))return NO;
+    // Do not dismiss the controller or restore a detached window. Any late
+    // delegate callback for the old chooser is no longer an accepted owner.
+    actions.lyricsPickerController=nil;
+    actions.lyricsPickerPreviousWindow=nil;
+    actions.lyricsPickerToken=0;
+    gLyricsImportMessage=nil;
+    return YES;
+}
+
+// One bounded follow-up after a rebuild lets UIKit finish an interrupted
+// presentation transition. Subsequent scene activations/opening the sheet
+// reconcile event-driven; a valid attached chooser is never polled.
+static uint64_t gRebuiltChooserCheckGeneration;
+static void StartRebuiltChooserCheck(void) {
+    if(gLyricsImport.phase!=YMCImportChoosing||!gLyricsImport.generation||
+       gRebuiltChooserCheckGeneration==gLyricsImport.generation)return;
+    uint64_t generation=gLyricsImport.generation;
+    gRebuiltChooserCheckGeneration=generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,600*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(gRebuiltChooserCheckGeneration!=generation)return;
+        gRebuiltChooserCheckGeneration=0;
+        if(gLyricsImport.phase==YMCImportChoosing&&gLyricsImport.generation==generation&&ReconcileOrphanedChoosingImport())Redraw();
+    });
+}
+
 static void ResetOverlayForRebuild(void) {
     ++gSheetTransitionGeneration;
     gSheetTransitionPending=NO;gSheetOpen=NO;
     YMCWindow *oldWindow=gWindow;
     YMCRoot *oldRoot=gRoot;
     if(!oldWindow)return;
+    ReconcileOrphanedChoosingImport();
     oldRoot.onLayout=nil;oldRoot.onEscape=nil;
     gPillHost.onActivate=nil;
     for(UIGestureRecognizer *gesture in [gPill.gestureRecognizers copy])[gPill removeGestureRecognizer:gesture];
@@ -1513,17 +1559,23 @@ static void BuildUI(UIWindowScene *scene) {
 }
 
 static void EnsureWindow(void) {
+    // Keep any valid existing attachment, particularly the active scene
+    // that may own a native presentation. Only choose a replacement after
+    // the old window truly detaches/disconnects.
+    UIWindowScene *attached=gWindow.windowScene;
+    if(gWindow&&IsConnectedOverlayScene(attached)){
+        if(ReconcileOrphanedChoosingImport())Redraw();
+        return;
+    }
     UIWindowScene *scene=nil;
     for(UIScene *candidate in UIApplication.sharedApplication.connectedScenes){
         if([candidate isKindOfClass:UIWindowScene.class]&&candidate.activationState==UISceneActivationStateForegroundActive){scene=(UIWindowScene *)candidate;break;}
     }
     if(!scene)return;
-    // windowScene is weak and nullable. Messaging nil for its scalar
-    // activation state yields zero, which is not the Unattached enum.
-    // Reuse only an overlay explicitly attached to the current scene.
-    UIWindowScene *attached=gWindow.windowScene;
-    if(gWindow&&attached&&attached==scene)return;
     BuildUI(scene);
+    // UIKit may release a retained presentation during rebuild; check that
+    // one generation once after transition, then rely on activation/opening.
+    StartRebuiltChooserCheck();
 }
 
 

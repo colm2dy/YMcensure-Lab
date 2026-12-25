@@ -693,29 +693,76 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
         NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Recreated capsule did not open its own sheet");
         FlushLayout();
 
-        // An inert UIKit modal exercises the non-destructive native
-        // presentation branch without a document picker or backend action.
-        YMCWindow *nativeWindow=gWindow;
-        YMCRoot *nativeRoot=gRoot;
-        UIViewController *modal=[UIViewController new];
+        // Inert UIKit modal exercises real presentation attachment without
+        // opening a picker or performing any backend operations.
+        __block YMCWindow *nativeWindow=gWindow;
+        __block YMCRoot *nativeRoot=gRoot;
+        __block UIViewController *modal=[UIViewController new];
         modal.modalPresentationStyle=UIModalPresentationPageSheet;
         modal.view.backgroundColor=M3(@"surface");
         [nativeRoot presentViewController:modal animated:NO completion:^{
             NSCAssert(nativeRoot.presentedViewController==modal,@"Native modal fixture not presented");
+            YMCActions *actions=[YMCActions shared];
+            YMCImportPresentation beforeChoosing=gLyricsImport;
+            NSString *beforeMessage=gLyricsImportMessage;
+
+            // The inert presented controller substitutes solely for the
+            // chooser's UIViewController attachment properties. No picker
+            // methods/delegate/backend actions are invoked.
+            uint64_t validToken=YMCImportBegin(&gLyricsImport);
+            actions.lyricsPickerToken=validToken;
+            actions.lyricsPickerController=(UIDocumentPickerViewController *)modal;
+            EnsureWindow();
+            NSCAssert(gWindow==nativeWindow&&nativeRoot.presentedViewController==modal&&gLyricsImport.phase==YMCImportChoosing&&
+                gLyricsImport.generation==validToken&&actions.lyricsPickerController==(id)modal,@"Valid attached presentation/chooser was abandoned");
+            NSCAssert(YMCImportCancel(&gLyricsImport,validToken),@"Synthetic attached choice could not finish");
+            actions.lyricsPickerController=nil;actions.lyricsPickerToken=0;
+
+            // Establish a Choosing token whose actual weak picker has no
+            // presenting window. Do not keep a strong fixture owner alive.
+            uint64_t orphan=YMCImportBegin(&gLyricsImport);
+            NSCAssert(orphan!=0,@"Synthetic orphan chooser could not begin");
+            actions.lyricsPickerToken=orphan;
+            actions.lyricsPickerPreviousWindow=nativeWindow;
+            @autoreleasepool{
+                UIDocumentPickerViewController *unpresented=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+                actions.lyricsPickerController=unpresented;
+            }
+            NSCAssert(!actions.lyricsPickerController.presentingViewController&&!actions.lyricsPickerController.viewIfLoaded.window,
+                @"Expected detached weak picker, not an active service chooser");
+
             nativeWindow.windowScene=nil;
-            BOOL retainedByUIKit=nativeRoot.presentedViewController==modal;
-            EnsureWindow();PrepareRebuiltFixture();
-            CheckFreshOverlay(nativeWindow,scene,selection,chips);
-            void (^finish)(void)=^{
-                nativeWindow.hidden=YES;nativeWindow.rootViewController=nil;
-                NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Second rebuilt overlay could not open");
-                FlushLayout();
-                done([NSString stringWithFormat:@" detached/rebuilt overlay twice, chips and fractional slider preserved, active synthetic import retained, native UIKit modal after detach=%@",retainedByUIKit?@"retained":@"dismissed by UIKit"]);
-            };
-            if(retainedByUIKit&&nativeRoot.presentedViewController==modal){
-                NSCAssert(nativeWindow.rootViewController==nativeRoot,@"Rebuild destructively removed an active native presentation");
-                [modal dismissViewControllerAnimated:NO completion:finish]; // fixture cleanup only
-            }else finish();
+            __weak YMCWindow *weakWindow=nativeWindow;
+            __weak YMCRoot *weakRoot=nativeRoot;
+            __weak UIViewController *weakModal=modal;
+            nativeWindow=nil;nativeRoot=nil;modal=nil;
+            // Let the presentation completion return with only weak fixture
+            // references. UIKit may keep or release its native controller.
+            dispatch_async(dispatch_get_main_queue(),^{
+                EnsureWindow();PrepareRebuiltFixture();
+                CheckFreshOverlay(weakWindow,scene,selection,chips);
+                NSCAssert(gLyricsImport.phase==YMCImportIdle&&gLyricsImport.generation==orphan&&gLyricsImportButton.enabled&&gLyricsImportStatus.hidden,
+                    @"Lost Choosing presentation left the rebuilt import permanently busy");
+                NSCAssert(!actions.lyricsPickerController&&!actions.lyricsPickerPreviousWindow&&actions.lyricsPickerToken==0,@"Orphan chooser ownership retained");
+                uint64_t retry=YMCImportBegin(&gLyricsImport);
+                NSCAssert(retry&&retry!=orphan&&YMCImportCancel(&gLyricsImport,retry),@"Orphan cancellation did not permit new import token");
+                gLyricsImport=beforeChoosing;gLyricsImportMessage=beforeMessage;FlushLayout();
+
+                YMCWindow *survivingWindow=weakWindow;
+                YMCRoot *survivingRoot=weakRoot;
+                UIViewController *survivingModal=weakModal;
+                BOOL survivingPresentation=survivingModal&&survivingRoot.presentedViewController==survivingModal;
+                if(survivingPresentation&&survivingWindow)
+                    NSCAssert(survivingWindow.rootViewController==survivingRoot,@"Rebuild destructively removed a retained native presentation");
+                void (^finish)(void)=^{
+                    survivingWindow.hidden=YES;survivingWindow.rootViewController=nil; // fixture cleanup only
+                    NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Second rebuilt overlay could not open");
+                    FlushLayout();
+                    done([NSString stringWithFormat:@" detached/rebuilt overlay twice, chips and fractional slider preserved, Reading retained, orphan Choosing retry enabled, native ownership after fixture release=%@",survivingPresentation?@"retained by UIKit":@"released by UIKit"]);
+                };
+                if(survivingPresentation)[survivingModal dismissViewControllerAnimated:NO completion:finish];
+                else finish();
+            });
         }];
     });
 }
