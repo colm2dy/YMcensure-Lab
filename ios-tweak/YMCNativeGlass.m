@@ -20,6 +20,8 @@ static BOOL Installed;
 @property(nonatomic,strong) UIColor *oldConfigBackground;
 @property(nonatomic,strong) UIColor *appliedBaseColor;
 @property(nonatomic,strong) UIColor *appliedConfigBackground;
+@property(nonatomic) CGFloat configuredRadius;
+@property(nonatomic) BOOL configuredCapsule;
 @property(nonatomic,strong) UIColor *oldBackground;
 @property(nonatomic) BOOL clearedBackground;
 @end
@@ -129,6 +131,7 @@ static BOOL ColorMatches(UIColor *a,UIColor *b){
     return NO;
 }
 static BOOL EffectMatches(UIVisualEffect *a,UIVisualEffect *b){
+    if(a==b)return YES;
     if(!a||!b)return NO;
     if(a==b||[a isEqual:b])return YES;
     // UIKit copies value-like effects when configurations are reassigned,
@@ -144,7 +147,7 @@ static void Restore(UIView *v){
     YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
     if(s.configuredButton&&[v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
-        if(EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)){
+        if(b.configuration&&EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)){
             // Preserve any native state/title/icon changes made while glass was enabled.
             UIButtonConfiguration *current=[b.configuration copy];
             UIBackgroundConfiguration *background=[current.background copy];
@@ -154,7 +157,7 @@ static void Restore(UIView *v){
             current.background=background;b.configuration=current;
         }
     }
-    if(EffectMatches(s.backgroundEffectView.effect,s.appliedEffect))s.backgroundEffectView.effect=s.oldEffect;
+    if(s.backgroundEffectView&&EffectMatches(s.backgroundEffectView.effect,s.appliedEffect))s.backgroundEffectView.effect=s.oldEffect;
     [s.added removeFromSuperview];
     if(s.clearedBackground&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=s.oldBackground;
     objc_setAssociatedObject(v,&kStyleState,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -166,6 +169,15 @@ static void Record(UIView *v,YMCGlassState *s,NSString *identifier,NSString *str
     NSString *entry=[NSString stringWithFormat:@"%@ · %@",identifier,strategy];
     if(![Logged containsObject:entry]){[Logged addObject:entry];if(Log)Log([@"native glass: " stringByAppendingString:entry]);}
 }
+static UIVisualEffectView *MaterialFor(UIView *v,UIGlassEffect *glass,CGFloat radius,BOOL capsule) API_AVAILABLE(ios(26.0)){
+    UIVisualEffectView *material=[[UIVisualEffectView alloc]initWithEffect:glass];
+    material.frame=v.bounds;
+    material.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    material.layer.cornerRadius=MAX(0,MIN(radius,MIN(v.bounds.size.width,v.bounds.size.height)/2));
+    material.layer.cornerCurve=capsule?kCACornerCurveCircular:kCACornerCurveContinuous;
+    material.clipsToBounds=YES;material.userInteractionEnabled=NO;material.accessibilityElementsHidden=YES;
+    return material;
+}
 static void YMCStyleNativeControl(UIView *v){
     if(@available(iOS 26.0,*)){
         if(!YMCNativeGlassEnabled()){Restore(v);return;}
@@ -175,10 +187,22 @@ static void YMCStyleNativeControl(UIView *v){
         if(state){
             if(state.added){
                 if(ExistingGlass(v,state.added,0)){Restore(v);return;}
-                state.added.frame=v.bounds;state.added.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;return;
+                if(state.configuredButton){
+                    UIButtonConfiguration *current=((UIButton *)v).configuration;
+                    if(!current||!EffectMatches(current.background.visualEffect,state.appliedEffect)||
+                        !ColorMatches(current.background.backgroundColor,state.appliedConfigBackground)||
+                        !ColorMatches(current.baseBackgroundColor,state.appliedBaseColor)){
+                        Restore(v);state=nil; // host supplied new material, apply to new native state
+                    }
+                }
+                if(state){
+                    state.added.frame=v.bounds;
+                    CGFloat half=MIN(v.bounds.size.width,v.bounds.size.height)/2;
+                    state.added.layer.cornerRadius=(state.configuredButton&&!state.configuredCapsule)?MIN(state.configuredRadius,half):half;
+                    return;
+                }
             }
-            if(state.configuredButton&&EffectMatches(((UIButton *)v).configuration.background.visualEffect,state.appliedEffect))return;
-            if(EffectMatches(state.backgroundEffectView.effect,state.appliedEffect))return;
+            if(state.backgroundEffectView&&EffectMatches(state.backgroundEffectView.effect,state.appliedEffect))return;
             // Host supplied a new appearance; never restore a stale configuration.
             Restore(v);
         }
@@ -193,15 +217,23 @@ static void YMCStyleNativeControl(UIView *v){
                 state.oldConfigBackground=configuration.background.backgroundColor;
                 UIButtonConfiguration *changed=[configuration copy];UIBackgroundConfiguration *background=[configuration.background copy];
                 UIColor *base=configuration.baseBackgroundColor?:background.backgroundColor?:b.backgroundColor;
-                UIGlassEffect *glass=NewGlass(base);state.appliedEffect=glass;
-                background.visualEffect=glass;background.backgroundColor=UIColor.clearColor;
-                // Keep native icon, text, spacing, size, actions and foreground color.
+                UIGlassEffect *glass=NewGlass(base);
+                state.configuredCapsule=configuration.cornerStyle==UIButtonConfigurationCornerStyleCapsule;
+                // UIButtonConfiguration does not clip visual effects to its cornerStyle.
+                // Keep the native button's shape and put one clipped, non-interactive
+                // material behind its normal content instead.
+                state.configuredRadius=MAX(configuration.background.cornerRadius,v.layer.cornerRadius);
+                if(!state.configuredCapsule&&state.configuredRadius<=0)return; // avoid guessing an unknown host shape
+                CGFloat half=MIN(v.bounds.size.width,v.bounds.size.height)/2;
+                CGFloat radius=state.configuredCapsule?half:MIN(state.configuredRadius,half);
+                state.added=MaterialFor(v,glass,radius,state.configuredCapsule);
+                background.visualEffect=nil;background.backgroundColor=UIColor.clearColor;
                 changed.background=background;changed.baseBackgroundColor=UIColor.clearColor;
-                Record(v,state,identifier,@"native configuration");b.configuration=changed;
+                Record(v,state,identifier,@"clipped native configuration");b.configuration=changed;
                 state.appliedEffect=b.configuration.background.visualEffect;
                 state.appliedBaseColor=b.configuration.baseBackgroundColor;
                 state.appliedConfigBackground=b.configuration.background.backgroundColor;
-                return;
+                [v insertSubview:state.added atIndex:0];return;
             }
             if([b backgroundImageForState:UIControlStateNormal])return;
         }
@@ -216,10 +248,7 @@ static void YMCStyleNativeControl(UIView *v){
         if([v isKindOfClass:UIVisualEffectView.class])return;
         state=[YMCGlassState new];state.oldBackground=v.backgroundColor;state.clearedBackground=v.backgroundColor!=nil;
         UIGlassEffect *glass=NewGlass(v.backgroundColor);
-        UIVisualEffectView *material=[[UIVisualEffectView alloc]initWithEffect:glass];
-        material.frame=v.bounds;material.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-        material.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;material.layer.cornerCurve=kCACornerCurveContinuous;
-        material.clipsToBounds=YES;material.userInteractionEnabled=NO;material.accessibilityElementsHidden=YES;
+        UIVisualEffectView *material=MaterialFor(v,glass,MIN(v.bounds.size.width,v.bounds.size.height)/2,YES);
         state.added=material;Record(v,state,identifier,@"behind foreground");
         if(state.clearedBackground)v.backgroundColor=UIColor.clearColor;
         [v insertSubview:material atIndex:0];

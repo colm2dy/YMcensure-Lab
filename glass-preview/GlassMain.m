@@ -61,7 +61,13 @@
     if(@available(iOS 26.0,*)){
         for(NSUInteger i=0;i<self.targets.count;i++){
             UIButton *b=self.targets[i];UIButtonConfiguration *old=configs[i];
-            NSCAssert([b.configuration.background.visualEffect isKindOfClass:UIGlassEffect.class],@"allowlisted button must gain native glass");
+            NSArray *materials=[b.subviews filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UIView *v,NSDictionary *bindings){
+                return [v isKindOfClass:UIVisualEffectView.class]&&[((UIVisualEffectView *)v).effect isKindOfClass:UIGlassEffect.class];
+            }]];
+            NSCAssert(materials.count==1,@"allowlisted button must gain exactly one native glass view");
+            UIVisualEffectView *material=materials.firstObject;
+            NSCAssert(material.clipsToBounds&&fabs(material.layer.cornerRadius-MIN(b.bounds.size.width,b.bounds.size.height)/2)<.01,@"glass must preserve capsule shape");
+            NSCAssert(!material.userInteractionEnabled,@"glass must not intercept taps");
             NSCAssert(CGRectEqualToRect(b.frame,[frames[i] CGRectValue]),@"frame changed");
             NSCAssert([b.allTargets isEqual:actions[i]],@"target/action changed");
             NSCAssert((!old.title&&!b.configuration.title)||[old.title isEqual:b.configuration.title],@"title changed");
@@ -69,7 +75,7 @@
             [b sendActionsForControlEvents:UIControlEventTouchUpInside];
         }
         NSCAssert(self.taps==self.targets.count,@"original actions must still fire");
-        NSCAssert(![self.unknown.configuration.background.visualEffect isKindOfClass:UIGlassEffect.class],@"unknown button modified");
+        for(UIView *v in self.unknown.subviews)NSCAssert(![v isKindOfClass:UIVisualEffectView.class]||![((UIVisualEffectView *)v).effect isKindOfClass:UIGlassEffect.class],@"unknown button modified");
     }
     UIButton *wave=self.targets[8];UIButtonConfiguration *updated=wave.configuration;updated.title=@"Моя волна · state";wave.configuration=updated;
     YMCSetNativeGlassEnabled(NO);
@@ -77,6 +83,7 @@
     UIButtonConfiguration *normal=wave.configuration;normal.title=@"Моя волна";wave.configuration=normal;
     for(NSUInteger i=0;i<self.targets.count;i++){
         UIButton *b=self.targets[i];UIButtonConfiguration *old=configs[i];NSCAssert([b.configuration.baseBackgroundColor isEqual:old.baseBackgroundColor],@"original fill not restored");
+        if(@available(iOS 26.0,*))for(UIView *v in b.subviews)NSCAssert(![v isKindOfClass:UIVisualEffectView.class]||![((UIVisualEffectView *)v).effect isKindOfClass:UIGlassEffect.class],@"glass not removed when disabled");
     }
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
