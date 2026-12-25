@@ -51,13 +51,31 @@ static void FlushLayout(void) {
     Redraw(); [gSheet layoutIfNeeded]; [gScroll layoutIfNeeded];
     [gStack layoutIfNeeded];
 }
+static CGFloat MaxShadowEdgeError;
 static void CheckCapsule(void) {
     NSCAssert(gPill.superview == gPillHost && !gPillHost.clipsToBounds,@"Shadow must be outside the clipped material");
     NSCAssert(gPillHost.layer.shadowPath && gPill.clipsToBounds,@"Capsule shape missing");
     NSCAssert(CGRectEqualToRect(gPill.frame,gPillHost.bounds),@"Material escapes its capsule host");
     NSCAssert(fabs(gPill.layer.cornerRadius-MIN(gPill.bounds.size.width,gPill.bounds.size.height)/2)<.5,@"Material radius differs from capsule");
-    NSCAssert(CGRectEqualToRect(CGPathGetBoundingBox(gPillHost.layer.shadowPath),gPillHost.bounds),@"Shadow path is stale");
-    NSCAssert(CGRectContainsRect(gRoot.view.bounds,gPillHost.frame),@"Capsule outside viewport");
+    // CoreGraphics' control-point bounding box can be larger than the drawn
+    // path; compare the actual curve extent within half a physical pixel,
+    // not exact CGFloat equality between independent geometry calculations.
+    CGPathRef path=gPillHost.layer.shadowPath;
+    CGRect actual=CGPathGetPathBoundingBox(path), host=gPillHost.bounds;
+    CGFloat scale=MAX(1,gPillHost.traitCollection.displayScale);
+    CGFloat epsilon=.5/scale;
+    CGFloat delta=MAX(MAX(fabs(CGRectGetMinX(actual)-CGRectGetMinX(host)),fabs(CGRectGetMaxX(actual)-CGRectGetMaxX(host))),
+                      MAX(fabs(CGRectGetMinY(actual)-CGRectGetMinY(host)),fabs(CGRectGetMaxY(actual)-CGRectGetMaxY(host))));
+    MaxShadowEdgeError=MAX(MaxShadowEdgeError,delta);
+    NSLog(@"Capsule shadow geometry: path=%@ host=%@ maxEdgeError=%.9f tolerance=%.9f",NSStringFromCGRect(actual),NSStringFromCGRect(host),delta,epsilon);
+    NSCAssert(!CGRectIsEmpty(actual) && isfinite(delta) && delta<=epsilon,
+        @"Shadow path mismatch: path=%@ host=%@ edgeError=%.9f tolerance=%.9f",NSStringFromCGRect(actual),NSStringFromCGRect(host),delta,epsilon);
+    CGFloat inset=MIN(host.size.width,host.size.height)*.05;
+    NSCAssert(CGPathContainsPoint(path,NULL,CGPointMake(CGRectGetMidX(host),CGRectGetMidY(host)),false) &&
+              !CGPathContainsPoint(path,NULL,CGPointMake(CGRectGetMinX(host)+inset,CGRectGetMinY(host)+inset),false),
+              @"Shadow path is not a rounded capsule");
+    CGRect safe=UIEdgeInsetsInsetRect(gRoot.view.bounds,gRoot.view.safeAreaInsets);
+    NSCAssert(CGRectContainsRect(CGRectInset(safe,-epsilon,-epsilon),gPillHost.frame),@"Capsule outside safe viewport: %@ vs %@",NSStringFromCGRect(gPillHost.frame),NSStringFromCGRect(safe));
 }
 static void CheckAction(UIControl *control, UIControlEvents event, SEL action) {
     NSArray<NSString *> *names=[control actionsForTarget:[YMCActions shared] forControlEvent:event];
@@ -114,6 +132,18 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
     NSCAssert(CGRectContainsRect(CGRectInset(visible,-1,-1),channel),@"Last action is not reachable");
     [gScroll setContentOffset:CGPointZero animated:NO];
     CheckCapsule();
+    // Change the actual size and position, then restore it. A genuinely
+    // stale path must fail even though normal subpixel rounding is allowed.
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    CGRect expanded=gPillHost.frame;
+    [defaults setInteger:-1 forKey:kDockKey];
+    LayoutPill(); CheckCapsule();
+    NSCAssert(gPillLabel.hidden && gPillHost.frame.size.width<expanded.size.width,
+              @"Docked capsule did not collapse");
+    [defaults setInteger:0 forKey:kDockKey];
+    LayoutPill(); CheckCapsule();
+    NSCAssert(!gPillLabel.hidden && fabs(gPillHost.frame.size.width-expanded.size.width)<.5,
+              @"Capsule did not restore its original width");
 }
 static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && gLyricsImportStatus.hidden,@"Initial import UI wrong");
@@ -193,7 +223,7 @@ static void CheckImport(void) {
         NSCAssert([gRoot accessibilityPerformEscape],@"Capsule scenario failed to close sheet");
     } else [gScroll setContentOffset:CGPointZero animated:NO];
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention (synthetic); viewport=%@ category=%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention (synthetic); viewport=%@ category=%@ shadowEdgeError=%.9fpt",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);
