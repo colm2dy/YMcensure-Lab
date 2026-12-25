@@ -15,7 +15,11 @@ static BOOL Installed;
 @property(nonatomic,strong) UIVisualEffectView *backgroundEffectView;
 @property(nonatomic,strong) UIVisualEffect *oldEffect;
 @property(nonatomic,strong) UIVisualEffect *appliedEffect;
-@property(nonatomic,strong) UIButtonConfiguration *oldConfig API_AVAILABLE(ios(15.0));
+@property(nonatomic) BOOL configuredButton;
+@property(nonatomic,strong) UIColor *oldBaseColor;
+@property(nonatomic,strong) UIColor *oldConfigBackground;
+@property(nonatomic,strong) UIColor *appliedBaseColor;
+@property(nonatomic,strong) UIColor *appliedConfigBackground;
 @property(nonatomic,strong) UIColor *oldBackground;
 @property(nonatomic) BOOL clearedBackground;
 @end
@@ -113,18 +117,40 @@ static UIGlassEffect *NewGlass(UIColor *color) API_AVAILABLE(ios(26.0)){
     }
     return glass;
 }
-static BOOL EffectMatches(UIVisualEffect *a,UIVisualEffect *b){return a&&b&&(a==b||[a isEqual:b]);}
+static BOOL ColorMatches(UIColor *a,UIColor *b){
+    if(a==b)return YES;
+    if(!a||!b)return NO;
+    if([a isEqual:b])return YES;
+    CGFloat ar,ag,ab,aa,br,bg,bb,ba;
+    if([a getRed:&ar green:&ag blue:&ab alpha:&aa]&&[b getRed:&br green:&bg blue:&bb alpha:&ba]){
+        if(aa<.001&&ba<.001)return YES;
+        return fabs(ar-br)<.001&&fabs(ag-bg)<.001&&fabs(ab-bb)<.001&&fabs(aa-ba)<.001;
+    }
+    return NO;
+}
+static BOOL EffectMatches(UIVisualEffect *a,UIVisualEffect *b){
+    if(!a||!b)return NO;
+    if(a==b||[a isEqual:b])return YES;
+    // UIKit copies value-like effects when configurations are reassigned,
+    // including on a title/image update by the host. Compare the public
+    // effect attributes rather than requiring identical object identity.
+    if(@available(iOS 26.0,*))if([a isKindOfClass:UIGlassEffect.class]&&[b isKindOfClass:UIGlassEffect.class]){
+        UIGlassEffect *x=(UIGlassEffect *)a,*y=(UIGlassEffect *)b;
+        return x.interactive==y.interactive&&ColorMatches(x.tintColor,y.tintColor);
+    }
+    return NO;
+}
 static void Restore(UIView *v){
     YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
-    if(s.oldConfig&&[v isKindOfClass:UIButton.class]){
+    if(s.configuredButton&&[v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
         if(EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)){
             // Preserve any native state/title/icon changes made while glass was enabled.
             UIButtonConfiguration *current=[b.configuration copy];
             UIBackgroundConfiguration *background=[current.background copy];
-            background.visualEffect=s.oldConfig.background.visualEffect;
-            if([background.backgroundColor isEqual:UIColor.clearColor])background.backgroundColor=s.oldConfig.background.backgroundColor;
-            if([current.baseBackgroundColor isEqual:UIColor.clearColor])current.baseBackgroundColor=s.oldConfig.baseBackgroundColor;
+            background.visualEffect=s.oldEffect;
+            if(ColorMatches(background.backgroundColor,s.appliedConfigBackground))background.backgroundColor=s.oldConfigBackground;
+            if(ColorMatches(current.baseBackgroundColor,s.appliedBaseColor))current.baseBackgroundColor=s.oldBaseColor;
             current.background=background;b.configuration=current;
         }
     }
@@ -151,7 +177,7 @@ static void YMCStyleNativeControl(UIView *v){
                 if(ExistingGlass(v,state.added,0)){Restore(v);return;}
                 state.added.frame=v.bounds;state.added.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;return;
             }
-            if(state.oldConfig&&EffectMatches(((UIButton *)v).configuration.background.visualEffect,state.appliedEffect))return;
+            if(state.configuredButton&&EffectMatches(((UIButton *)v).configuration.background.visualEffect,state.appliedEffect))return;
             if(EffectMatches(state.backgroundEffectView.effect,state.appliedEffect))return;
             // Host supplied a new appearance; never restore a stale configuration.
             Restore(v);
@@ -161,14 +187,21 @@ static void YMCStyleNativeControl(UIView *v){
             UIButton *b=(UIButton *)v;UIButtonConfiguration *configuration=b.configuration;
             if(configuration&&[configuration.background.visualEffect isKindOfClass:UIGlassEffect.class])return;
             if(configuration && !configuration.background.image&&!configuration.background.customView){
-                state=[YMCGlassState new];state.oldConfig=configuration;
+                state=[YMCGlassState new];state.configuredButton=YES;
+                state.oldEffect=configuration.background.visualEffect;
+                state.oldBaseColor=configuration.baseBackgroundColor;
+                state.oldConfigBackground=configuration.background.backgroundColor;
                 UIButtonConfiguration *changed=[configuration copy];UIBackgroundConfiguration *background=[configuration.background copy];
                 UIColor *base=configuration.baseBackgroundColor?:background.backgroundColor?:b.backgroundColor;
                 UIGlassEffect *glass=NewGlass(base);state.appliedEffect=glass;
                 background.visualEffect=glass;background.backgroundColor=UIColor.clearColor;
                 // Keep native icon, text, spacing, size, actions and foreground color.
                 changed.background=background;changed.baseBackgroundColor=UIColor.clearColor;
-                Record(v,state,identifier,@"native configuration");b.configuration=changed;return;
+                Record(v,state,identifier,@"native configuration");b.configuration=changed;
+                state.appliedEffect=b.configuration.background.visualEffect;
+                state.appliedBaseColor=b.configuration.baseBackgroundColor;
+                state.appliedConfigBackground=b.configuration.background.backgroundColor;
+                return;
             }
             if([b backgroundImageForState:UIControlStateNormal])return;
         }
