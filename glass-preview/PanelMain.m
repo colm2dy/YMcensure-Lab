@@ -148,10 +148,11 @@ static void CheckSliderValue(CGFloat expected) {
     NSCAssert(fabs(PanelTransparencyChoice()-expected)<1e-7&&fabs(gPanelTransparencySlider.value-expected)<1e-7,@"Saved material value and native thumb disagree");
     CheckAction(gPanelTransparencySlider,UIControlEventValueChanged,@selector(panelTransparencyChanged:));
     NSString *percent=[NSString stringWithFormat:@"%ld%%",(long)lround(expected*100)];
-    NSCAssert([gPanelTransparencySlider.accessibilityLabel isEqualToString:@"Прозрачность панели"]&&
-        [gPanelTransparencySlider.accessibilityValue isEqualToString:percent]&&
-        (gPanelTransparencySlider.accessibilityTraits&UIAccessibilityTraitAdjustable)!=0&&
-        [gPanelTransparencyValue.text isEqualToString:percent],@"Slider is not exposed as an adjustable percent");
+    NSCAssert(gPanelTransparencySlider.isAccessibilityElement,@"Slider accessibility element is disabled");
+    NSCAssert([gPanelTransparencySlider.accessibilityLabel isEqualToString:@"Прозрачность панели"],@"Unexpected slider AX label: %@",gPanelTransparencySlider.accessibilityLabel);
+    NSCAssert([gPanelTransparencySlider.accessibilityValue isEqualToString:percent],@"Slider AX value=%@ expected=%@ native=%.9f",gPanelTransparencySlider.accessibilityValue,percent,gPanelTransparencySlider.value);
+    NSCAssert((gPanelTransparencySlider.accessibilityTraits&UIAccessibilityTraitAdjustable)!=0,@"Slider AX traits=%llu omitted adjustable",(unsigned long long)gPanelTransparencySlider.accessibilityTraits);
+    NSCAssert([gPanelTransparencyValue.text isEqualToString:percent],@"Slider displayed value=%@ expected=%@",gPanelTransparencyValue.text,percent);
     NSCAssert(gPanelTransparencySlider.bounds.size.height>=43.5&&gPanelTransparencySlider.bounds.size.width>=44,@"Slider target is too small");
     if(Arg(@"--large"))NSCAssert(gPanelTransparencyHeader.axis==UILayoutConstraintAxisVertical,@"Transparency heading/value did not reflow");
 }
@@ -179,7 +180,7 @@ static void CheckPanelTransparency(void) {
     [ud setDouble:-.25 forKey:kPanelTransparencyKey];CheckSliderValue(0);
     [ud setObject:@"invalid" forKey:kPanelTransparencyKey];CheckSliderValue(.5);
     NSCAssert(M3ClampPanelTransparency(NAN)==.5&&M3ClampPanelTransparency(INFINITY)==.5,@"Invalid nonfinite transparency not clamped");
-    // UIKit owns the actual VoiceOver incremental action.
+    // Exercise the real native slider's explicit accessibility actions.
     MoveTransparency(.5);
     [gPanelTransparencySlider accessibilityIncrement];
     CGFloat incremented=gPanelTransparencySlider.value;

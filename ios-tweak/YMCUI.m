@@ -111,6 +111,30 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 - (BOOL)accessibilityActivate { if (!self.onActivate) return NO; self.onActivate(); return YES; }
 @end
 
+// UIKit owns the visual slider, thumb, gestures and touch tracking. This
+// subclass only makes the Russian adjustable accessibility contract explicit
+// (including a target/action event for VoiceOver increments).
+@interface YMCPanelTransparencySlider : UISlider
+@end
+@implementation YMCPanelTransparencySlider
+- (NSString *)accessibilityLabel { return @"Прозрачность панели"; }
+- (NSString *)accessibilityValue {
+    return [NSString stringWithFormat:@"%ld%%",(long)lround(M3ClampPanelTransparency(self.value)*100)];
+}
+- (UIAccessibilityTraits)accessibilityTraits {
+    return [super accessibilityTraits]|UIAccessibilityTraitAdjustable;
+}
+- (void)adjustAccessibilityBy:(float)step {
+    if(!self.enabled)return;
+    float next=MIN(self.maximumValue,MAX(self.minimumValue,self.value+step*(self.maximumValue-self.minimumValue)));
+    if(next==self.value)return;
+    [self setValue:next animated:NO];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+- (void)accessibilityIncrement { [self adjustAccessibilityBy:.05f]; }
+- (void)accessibilityDecrement { [self adjustAccessibilityBy:-.05f]; }
+@end
+
 static YMCWindow *gWindow;
 static YMCRoot *gRoot;
 static YMCPillHost *gPillHost;  // отдельный слой тени; стекло внутри всегда обрезано
@@ -288,7 +312,6 @@ static void ApplyPanelTransparency(CGFloat normalized) {
     // Display percent without quantizing the saved native slider value.
     NSString *percent=[NSString stringWithFormat:@"%ld%%",(long)lround(choice*100)];
     if(![gPanelTransparencyValue.text isEqualToString:percent])gPanelTransparencyValue.text=percent;
-    if(![gPanelTransparencySlider.accessibilityValue isEqualToString:percent])gPanelTransparencySlider.accessibilityValue=percent;
     if(gPanelTransparencyHint.hidden==override)gPanelTransparencyHint.hidden=!override;
 }
 
@@ -1227,10 +1250,10 @@ static void BuildUI(UIWindowScene *scene) {
     gPanelTransparencyHeader.alignment=UIStackViewAlignmentCenter;gPanelTransparencyHeader.spacing=8;
     [gPanelTransparencyValue setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [gPanelTransparencyValue setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    gPanelTransparencySlider=[UISlider new];
+    gPanelTransparencySlider=[YMCPanelTransparencySlider new];
+    gPanelTransparencySlider.isAccessibilityElement=YES;
     gPanelTransparencySlider.minimumValue=0;gPanelTransparencySlider.maximumValue=1;gPanelTransparencySlider.continuous=YES;
     gPanelTransparencySlider.tintColor=M3(@"primary");
-    gPanelTransparencySlider.accessibilityLabel=@"Прозрачность панели";
     gPanelTransparencySlider.accessibilityHint=@"Ноль процентов — плотнее, сто процентов — прозрачнее";
     [gPanelTransparencySlider.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
     [gPanelTransparencySlider addTarget:act action:@selector(panelTransparencyChanged:) forControlEvents:UIControlEventValueChanged];
