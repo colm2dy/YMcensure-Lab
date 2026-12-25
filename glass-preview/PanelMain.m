@@ -16,8 +16,10 @@ static void Forbidden(NSString *name) {
 NSString *const YMCExtrasChanged = @"YMCPanelFixtureExtrasChanged";
 void YMCLogExt(NSString *text) { NSLog(@"[panel fixture] %@",text); }
 NSInteger YMCProvisionDaysLeft(void) { return 12; }
-NSString *YMCAppVersion(void) { return @"DEMO"; }
-BOOL YMCAppVersionVerified(void) { return NO; }
+static NSString *FixtureHostVersion=@"DEMO";
+static BOOL FixtureHostVerified;
+NSString *YMCAppVersion(void) { return FixtureHostVersion; }
+BOOL YMCAppVersionVerified(void) { return FixtureHostVerified; }
 static BOOL MockAnalyticsEnabled=YES;
 static NSInteger MockBlockedCount;
 BOOL YMCBlockAnalytics(void) { return MockAnalyticsEnabled; }
@@ -466,6 +468,47 @@ static void CheckListStatus(NSString *title,NSString *pill,NSString *dotRole) {
         CGFloat ideal=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
         NSCAssert(label.bounds.size.height>=ideal-1,@"List status text is clipped: %@",title);
     }
+}
+static M3Chip *CheckMetadataChip(NSString *text,M3ChipStyle style){
+    M3Chip *match=nil;
+    for(UIView *item in gInfoRow.arrangedSubviews){
+        if(![item isKindOfClass:M3Chip.class])continue;
+        M3Chip *chip=(M3Chip *)item;
+        NSCAssert(chip.isAccessibilityElement&&chip.accessibilityElementsHidden&&
+            (chip.accessibilityTraits&UIAccessibilityTraitStaticText)&&
+            !(chip.accessibilityTraits&UIAccessibilityTraitButton)&&
+            [chip.accessibilityLabel isEqualToString:chip.text],
+            @"Status chip missing single static accessibility fact");
+        UILabel *label=(UILabel *)chip.subviews.firstObject;
+        NSCAssert([label isKindOfClass:UILabel.class],@"Status chip visual label missing");
+        CGFloat ideal=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
+        NSCAssert([label.text isEqualToString:chip.text]&&
+            CGRectContainsRect(CGRectInset(chip.bounds,-1,-1),label.frame)&&
+            label.bounds.size.height>=ideal-1,
+            @"Metadata chip does not fit its visible text: %@",chip.text);
+        if([chip.text isEqualToString:text])match=chip;
+    }
+    NSCAssert(match&&match.style==style,@"Wrong metadata text/semantic color: %@",text);
+    return match;
+}
+static void CheckMetadataChips(void){
+    NSString *savedVersion=FixtureHostVersion;BOOL savedVerified=FixtureHostVerified;
+    NSCAssert([StatusBuildChipText(@"abcdef12") isEqualToString:@"Сборка мода: abcdef12"]&&
+        [StatusBuildChipText(@"unknown") isEqualToString:@"Сборка мода: не указана"]&&
+        [StatusBuildChipText(nil) isEqualToString:@"Сборка мода: не указана"],
+        @"Build metadata fallback/actual SHA label incorrect");
+    FixtureHostVersion=@"823";FixtureHostVerified=YES;FlushLayout();
+    CheckMetadataChip(StatusBuildChipText([NSString stringWithUTF8String:YMC_BUILD_SHA]),M3ChipNeutral);
+    M3Chip *known=CheckMetadataChip(@"Яндекс Музыка 823 · версия проверена",M3ChipGood);
+    NSArray *identity=[gInfoRow.arrangedSubviews copy];FlushLayout();
+    NSCAssert([identity isEqualToArray:gInfoRow.arrangedSubviews]&&known.superview==gInfoRow,
+        @"Unchanged metadata churned status chips");
+    FixtureHostVerified=NO;FlushLayout();
+    CheckMetadataChip(@"Яндекс Музыка 823 · версия не проверена",M3ChipError);
+    FixtureHostVersion=@"?";FlushLayout();
+    CheckMetadataChip(@"Яндекс Музыка: версия не указана · не проверена",M3ChipError);
+    FixtureHostVersion=savedVersion;FixtureHostVerified=savedVerified;FlushLayout();
+    CheckMetadataChip(StatusHostVersionChipText(savedVersion,savedVerified),savedVerified?M3ChipGood:M3ChipError);
 }
 static void CheckStatusStates(void) {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
@@ -1044,7 +1087,7 @@ static void CheckImport(void) {
     NSCAssert([json writeToFile:marker options:NSDataWritingAtomic error:&error],@"Probe marker write: %@",error);
 }
 - (void)checkPanel {
-    FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckMetadataChips(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
     if(Arg(@"--analytics")){
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
     }else if(Arg(@"--transition")){
@@ -1097,7 +1140,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

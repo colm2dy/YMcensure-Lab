@@ -1307,6 +1307,17 @@ static UIStackView *ChipRow(NSArray<NSString *> *titles, NSArray<NSNumber *> *ta
     return row;
 }
 
+static NSString *StatusBuildChipText(NSString *sha){
+    if(!sha.length||[sha isEqualToString:@"unknown"])return @"Сборка мода: не указана";
+    return [NSString stringWithFormat:@"Сборка мода: %@",sha];
+}
+static BOOL StatusHostVersionKnown(NSString *version){
+    return version.length&&![version isEqualToString:@"?"];
+}
+static NSString *StatusHostVersionChipText(NSString *version,BOOL verified){
+    if(!StatusHostVersionKnown(version))return @"Яндекс Музыка: версия не указана · не проверена";
+    return [NSString stringWithFormat:@"Яндекс Музыка %@ · версия %@",version,verified?@"проверена":@"не проверена"];
+}
 static BOOL UpdateExtrasUI(void) {
     if(!gInfoRow)return NO;
     // Explicit redraws also consume pending extras state. A timer that wakes
@@ -1326,20 +1337,30 @@ static BOOL UpdateExtrasUI(void) {
 #define YMC_BUILD_SHA "unknown"
 #endif
     NSMutableArray *specs = [NSMutableArray array];
-    [specs addObject:@[[NSString stringWithFormat:@"Сборка %s", YMC_BUILD_SHA], @(M3ChipNeutral)]];
+    [specs addObject:@[StatusBuildChipText([NSString stringWithUTF8String:YMC_BUILD_SHA]), @(M3ChipNeutral)]];
     NSInteger days = YMCProvisionDaysLeft();
     if (days != NSIntegerMax) {
         if (days < 0) [specs addObject:@[@"Подпись истекла", @(M3ChipError)]];
         else [specs addObject:@[[NSString stringWithFormat:@"Подпись: %ld дн.", (long)days], @(days <= 1 ? M3ChipError : (days <= 3 ? M3ChipNeutral : M3ChipGood))]];
     }
-    [specs addObject:YMCAppVersionVerified() ? @[[NSString stringWithFormat:@"Версия %@", YMCAppVersion()], @(M3ChipGood)]
-                                             : @[[NSString stringWithFormat:@"Версия %@ не проверена", YMCAppVersion()], @(M3ChipError)]];
+    NSString *hostVersion=YMCAppVersion();
+    BOOL verified=StatusHostVersionKnown(hostVersion)&&YMCAppVersionVerified();
+    [specs addObject:@[StatusHostVersionChipText(hostVersion,verified), @(verified?M3ChipGood:M3ChipError)]];
     NSMutableString *sig = [NSMutableString string];
     for (NSArray *s in specs) [sig appendFormat:@"%@|%@;", s[0], s[1]];
     if([sig isEqualToString:gInfoSig])return changed;
     gInfoSig=[sig copy];
     for (UIView *v in gInfoRow.arrangedSubviews) { [gInfoRow removeArrangedSubview:v]; [v removeFromSuperview]; }
-    for (NSArray *s in specs) [gInfoRow addArrangedSubview:[M3Chip chip:s[0] style:(M3ChipStyle)[s[1] integerValue]]];
+    for (NSArray *s in specs) {
+        M3Chip *chip=[M3Chip chip:s[0] style:(M3ChipStyle)[s[1] integerValue]];
+        // Status facts are one noninteractive accessibility element each.
+        // The visual label remains but its duplicate descendant is hidden.
+        chip.isAccessibilityElement=YES;
+        chip.accessibilityLabel=s[0];
+        chip.accessibilityTraits=UIAccessibilityTraitStaticText;
+        chip.accessibilityElementsHidden=YES;
+        [gInfoRow addArrangedSubview:chip];
+    }
     gInfoFill = [UIView new];
     [gInfoFill setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     [gInfoRow addArrangedSubview:gInfoFill];
