@@ -130,21 +130,94 @@ static double SheetComponent(double x){return x<=.04045?x/12.92:pow((x+.055)/1.0
 static double SheetLuminance(double r,double g,double b){
     return .2126*SheetComponent(r)+.7152*SheetComponent(g)+.0722*SheetComponent(b);
 }
-static double SheetFillContrast(UIColor *fill,UIColor *ink,UITraitCollection *traits) {
-    CGFloat r,g,b,a,ir,ig,ib,ia;
-    NSCAssert([[fill resolvedColorWithTraitCollection:traits] getRed:&r green:&g blue:&b alpha:&a] &&
-              [[ink resolvedColorWithTraitCollection:traits] getRed:&ir green:&ig blue:&ib alpha:&ia],@"Expected RGB roles");
+typedef struct { CGFloat r,g,b,a; } SheetRGBA;
+static BOOL SheetUnitComponent(CGFloat value){return isfinite(value)&&value>=0&&value<=1;}
+static BOOL SheetReadRGBA(UIColor *color,UITraitCollection *traits,SheetRGBA *out) {
+    if(!color||!traits||!out)return NO;
+    UIColor *resolved=[color resolvedColorWithTraitCollection:traits];
+    if(!resolved)return NO;
+    CGColorRef cg=resolved.CGColor;
+    CGColorSpaceRef space=cg?CGColorGetColorSpace(cg):NULL;
+    CGColorSpaceModel model=space?CGColorSpaceGetModel(space):kCGColorSpaceModelUnknown;
+    if(model==kCGColorSpaceModelPattern)return NO;
+    // The UIKit conversion methods report success; never extract components
+    // only as a side effect of NSCAssert (which may be disabled).
+    SheetRGBA result={NAN,NAN,NAN,NAN};
+    if(![resolved getRed:&result.r green:&result.g blue:&result.b alpha:&result.a]){
+        // A genuine monochrome color may instead expose its gray component.
+        // Do not approximate an unsupported chromatic color with grayscale.
+        CGFloat white=NAN,alpha=NAN;
+        if(model!=kCGColorSpaceModelMonochrome||
+           ![resolved getWhite:&white alpha:&alpha])return NO;
+        result=(SheetRGBA){white,white,white,alpha};
+    }
+    // This WCAG-style SDR estimate needs finite in-gamut sRGB/gray and
+    // opacity components; don't invent a contrast result for other colors.
+    if(!SheetUnitComponent(result.r)||!SheetUnitComponent(result.g)||
+       !SheetUnitComponent(result.b)||!SheetUnitComponent(result.a))return NO;
+    *out=result;
+    return YES;
+}
+static double SheetContrastForColors(UIColor *fill,UIColor *ink,UIColor *sheetTint,UITraitCollection *traits) {
+    SheetRGBA f={0},t={0},s={0};
+    if(!SheetReadRGBA(fill,traits,&f)||!SheetReadRGBA(ink,traits,&t)||
+       !SheetReadRGBA(sheetTint,traits,&s))return NAN; // fails existing >=4.5 checks
     // Worst extreme output behind BOTH actual custom fills. The native
     // material's own adaptation is not assumed, and this is not a sampled
     // screen-pixel measurement. Read the real sheet tint, then its passive
     // group's fill, in their actual compositing order.
-    CGFloat sr,sg,sb,sa;
-    NSCAssert([M3GlassTestContentTint(gSheet) getRed:&sr green:&sg blue:&sb alpha:&sa],@"Expected RGB sheet tint");
     double backdrop=traits.userInterfaceStyle==UIUserInterfaceStyleLight?0:1;
-    double br=sr*sa+backdrop*(1-sa),bg=sg*sa+backdrop*(1-sa),bb=sb*sa+backdrop*(1-sa);
-    double l=SheetLuminance(r*a+br*(1-a),g*a+bg*(1-a),b*a+bb*(1-a));
-    double text=SheetLuminance(ir,ig,ib);
+    double br=s.r*s.a+backdrop*(1-s.a),bg=s.g*s.a+backdrop*(1-s.a),bb=s.b*s.a+backdrop*(1-s.a);
+    double l=SheetLuminance(f.r*f.a+br*(1-f.a),f.g*f.a+bg*(1-f.a),f.b*f.a+bb*(1-f.a));
+    double text=SheetLuminance(t.r,t.g,t.b);
     return (MAX(l,text)+.05)/(MIN(l,text)+.05);
+}
+static double SheetFillContrast(UIColor *fill,UIColor *ink,UITraitCollection *traits) {
+    return SheetContrastForColors(fill,ink,M3GlassTestContentTint(gSheet),traits);
+}
+static void CheckSheetContrastInputs(void) {
+    UITraitCollection *light=[UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight];
+    UITraitCollection *dark=[UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
+    UIColor *white=[UIColor colorWithRed:1 green:1 blue:1 alpha:1];
+    UIColor *black=[UIColor colorWithRed:0 green:0 blue:0 alpha:1];
+    UIColor *clear=[UIColor colorWithWhite:0 alpha:0];
+    double colorRatio=SheetContrastForColors(white,black,clear,light);
+    double grayRatio=SheetContrastForColors([UIColor colorWithWhite:1 alpha:1],[UIColor colorWithWhite:0 alpha:1],clear,light);
+    NSCAssert(fabs(colorRatio-21)<1e-4&&fabs(grayRatio-colorRatio)<1e-4,@"RGB and monochrome contrast must agree");
+    SheetRGBA middle={0};
+    NSCAssert(SheetReadRGBA([UIColor colorWithWhite:.5 alpha:.75],light,&middle)&&
+              fabs(middle.r-middle.g)<1e-4&&fabs(middle.g-middle.b)<1e-4&&fabs(middle.a-.75)<1e-6,
+              @"Monochrome conversion lost its neutral channels or opacity");
+    double redRatio=SheetContrastForColors(white,[UIColor colorWithRed:1 green:0 blue:0 alpha:1],clear,light);
+    NSCAssert(fabs(redRatio-1.05/.2626)<1e-4&&redRatio<4.5,@"Chromatic contrast calculation changed");
+    // White sheet tint at .5 over a black backdrop, then black group fill
+    // at .5, produces .25 sRGB; verify the original compositing order.
+    double twoFills=SheetContrastForColors([UIColor colorWithWhite:0 alpha:.5],white,[UIColor colorWithWhite:1 alpha:.5],light);
+    NSCAssert(fabs(twoFills-1.05/(.0508760882+.05))<1e-4,@"Sheet/group compositing order changed");
+    UIColor *dynamic=[UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits){
+        return traits.userInterfaceStyle==UIUserInterfaceStyleLight?white:black;
+    }];
+    NSCAssert(fabs(SheetContrastForColors(dynamic,black,clear,light)-21)<1e-4&&
+              fabs(SheetContrastForColors(dynamic,black,clear,dark)-1)<1e-4,@"Contrast ignored explicit color traits");
+
+    // A real synthetic two-color pattern is not a single RGB/gray fill.
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc]initWithSize:CGSizeMake(2,2)];
+    UIImage *tile=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx){
+        CGContextSetFillColorWithColor(ctx.CGContext,black.CGColor);
+        CGContextFillRect(ctx.CGContext,CGRectMake(0,0,2,2));
+        CGContextSetFillColorWithColor(ctx.CGContext,white.CGColor);
+        CGContextFillRect(ctx.CGContext,CGRectMake(0,0,1,1));
+    }];
+    UIColor *pattern=[UIColor colorWithPatternImage:tile];
+    double unsupported=SheetContrastForColors(pattern,black,clear,light);
+    NSCAssert(isnan(unsupported)&&!(unsupported>=4.5)&&
+              isnan(SheetContrastForColors(white,pattern,clear,light))&&
+              isnan(SheetContrastForColors(white,black,pattern,light)),@"Unsupported color must not pass contrast");
+    NSCAssert(isnan(SheetContrastForColors(nil,black,clear,light))&&
+              isnan(SheetContrastForColors(white,nil,clear,light))&&
+              isnan(SheetContrastForColors(white,black,nil,light)),@"Missing color must not pass contrast");
+    NSCAssert(!SheetUnitComponent(NAN)&&!SheetUnitComponent(INFINITY)&&
+              !SheetUnitComponent(-.1)&&!SheetUnitComponent(1.1),@"Invalid SDR components must be refused");
 }
 static void CheckSheetGlass(void) {
     NSMutableArray<UIVisualEffectView *> *groups=[NSMutableArray array];
@@ -1590,7 +1663,7 @@ static void CheckImport(void) {
     NSCAssert([json writeToFile:marker options:NSDataWritingAtomic error:&error],@"Probe marker write: %@",error);
 }
 - (void)checkPanel {
-    FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckMetadataChips(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    FlushLayout(); CheckSheetContrastInputs(); CheckPanelTransparency(); CheckStatusStates(); CheckMetadataChips(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
     if(Arg(@"--analytics")){
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
     }else if(Arg(@"--transition")){
@@ -1646,7 +1719,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), qualified safe-mode and compatibility/list summaries, explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, deterministic RGB/gray contrast inputs, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), qualified safe-mode and compatibility/list summaries, explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);
