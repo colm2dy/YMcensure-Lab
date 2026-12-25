@@ -646,6 +646,49 @@ static void CheckFreshOverlay(YMCWindow *previous,UIWindowScene *scene,CGFloat s
     EnsureWindow();EnsureWindow();
     NSCAssert(gWindow==replacement&&OverlayCount(scene)==1,@"Repeated EnsureWindow duplicated overlay");
 }
+static void CheckPickerCancellationRace(void (^done)(void)) {
+    UIWindowScene *scene=gWindow.windowScene;
+    UIWindow *host=nil;
+    for(UIWindow *w in scene.windows)if(w!=gWindow&&!w.hidden){if(!host)host=w;if(w.isKeyWindow){host=w;break;}}
+    NSCAssert(host&&host.windowScene==scene,@"Cancellation fixture lacks a connected host window");
+    [host makeKeyWindow];
+    YMCActions *actions=[YMCActions shared];
+    YMCImportPresentation saved=gLyricsImport;
+    NSString *savedMessage=gLyricsImportMessage;
+
+    // A connected failed presentation (no picker owner) must restore its
+    // own previous key window, not leave the overlay incorrectly key.
+    uint64_t failed=YMCImportBegin(&gLyricsImport);
+    NSCAssert(failed!=0,@"Could not establish connected orphan fixture");
+    actions.lyricsPickerToken=failed;actions.lyricsPickerController=nil;actions.lyricsPickerCancelPendingToken=0;
+    actions.lyricsPickerOwnerWindow=gWindow;actions.lyricsPickerPreviousWindow=host;
+    [gWindow makeKeyWindow];EnsureWindow();
+    NSCAssert(gLyricsImport.phase==YMCImportIdle&&host.isKeyWindow&&!actions.lyricsPickerOwnerWindow&&!actions.lyricsPickerPreviousWindow,
+        @"Connected failed chooser did not restore its own host key window");
+
+    // Exercise actual cancellation delegate; no document browser is shown.
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+    uint64_t token=YMCImportBegin(&gLyricsImport);
+    NSCAssert(token&&token!=failed,@"Cancellation fixture token invalid");
+    actions.lyricsPickerToken=token;actions.lyricsPickerController=picker;
+    actions.lyricsPickerOwnerWindow=gWindow;actions.lyricsPickerPreviousWindow=host;
+    [gWindow makeKeyWindow];FlushLayout();
+    [actions documentPickerWasCancelled:picker];
+    NSCAssert(!actions.lyricsPickerController&&actions.lyricsPickerCancelPendingToken==token&&gLyricsImport.phase==YMCImportChoosing,
+        @"Accepted cancellation did not own its pending transition");
+    EnsureWindow();SetSheetOpen(NO);SetSheetOpen(YES);FlushLayout();
+    NSCAssert(gLyricsImport.generation==token&&gLyricsImport.phase==YMCImportChoosing&&
+        actions.lyricsPickerCancelPendingToken==token&&actions.lyricsPickerPreviousWindow==host&&
+        actions.lyricsPickerOwnerWindow==gWindow&&gWindow.isKeyWindow&&!gLyricsImportButton.enabled,
+        @"Ensure/reopen consumed pending cancel before its key restoration");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,420*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        NSCAssert(gLyricsImport.generation==token&&gLyricsImport.phase==YMCImportIdle&&gLyricsImportButton.enabled&&host.isKeyWindow&&
+            !actions.lyricsPickerCancelPendingToken&&!actions.lyricsPickerPreviousWindow&&!actions.lyricsPickerOwnerWindow,
+            @"Accepted cancellation did not finish and restore the connected host");
+        NSCAssert(!gRoot.presentedViewController,@"Cancellation fixture unexpectedly presented a native modal");
+        gLyricsImport=saved;gLyricsImportMessage=savedMessage;FlushLayout();done();
+    });
+}
 static void CheckOverlayRebuild(void (^done)(NSString *)) {
     MoveTransparency(.37125);
     CGFloat selection=PanelTransparencyChoice();
@@ -710,20 +753,20 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
             // chooser's UIViewController attachment properties. No picker
             // methods/delegate/backend actions are invoked.
             uint64_t validToken=YMCImportBegin(&gLyricsImport);
-            actions.lyricsPickerToken=validToken;
+            actions.lyricsPickerToken=validToken;actions.lyricsPickerOwnerWindow=nativeWindow;
             actions.lyricsPickerController=(UIDocumentPickerViewController *)modal;
             EnsureWindow();
             NSCAssert(gWindow==nativeWindow&&nativeRoot.presentedViewController==modal&&gLyricsImport.phase==YMCImportChoosing&&
                 gLyricsImport.generation==validToken&&actions.lyricsPickerController==(id)modal,@"Valid attached presentation/chooser was abandoned");
             NSCAssert(YMCImportCancel(&gLyricsImport,validToken),@"Synthetic attached choice could not finish");
-            actions.lyricsPickerController=nil;actions.lyricsPickerToken=0;
+            actions.lyricsPickerController=nil;actions.lyricsPickerToken=0;actions.lyricsPickerOwnerWindow=nil;
 
             // Establish a Choosing token whose actual weak picker has no
             // presenting window. Do not keep a strong fixture owner alive.
             uint64_t orphan=YMCImportBegin(&gLyricsImport);
             NSCAssert(orphan!=0,@"Synthetic orphan chooser could not begin");
             actions.lyricsPickerToken=orphan;
-            actions.lyricsPickerPreviousWindow=nativeWindow;
+            actions.lyricsPickerPreviousWindow=nativeWindow;actions.lyricsPickerOwnerWindow=nativeWindow;
             @autoreleasepool{
                 UIDocumentPickerViewController *unpresented=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
                 actions.lyricsPickerController=unpresented;
@@ -743,7 +786,7 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
                 CheckFreshOverlay(weakWindow,scene,selection,chips);
                 NSCAssert(gLyricsImport.phase==YMCImportIdle&&gLyricsImport.generation==orphan&&gLyricsImportButton.enabled&&gLyricsImportStatus.hidden,
                     @"Lost Choosing presentation left the rebuilt import permanently busy");
-                NSCAssert(!actions.lyricsPickerController&&!actions.lyricsPickerPreviousWindow&&actions.lyricsPickerToken==0,@"Orphan chooser ownership retained");
+                NSCAssert(!actions.lyricsPickerController&&!actions.lyricsPickerPreviousWindow&&!actions.lyricsPickerOwnerWindow&&actions.lyricsPickerToken==0,@"Orphan chooser ownership retained");
                 uint64_t retry=YMCImportBegin(&gLyricsImport);
                 NSCAssert(retry&&retry!=orphan&&YMCImportCancel(&gLyricsImport,retry),@"Orphan cancellation did not permit new import token");
                 gLyricsImport=beforeChoosing;gLyricsImportMessage=beforeMessage;FlushLayout();
@@ -758,7 +801,9 @@ static void CheckOverlayRebuild(void (^done)(NSString *)) {
                     survivingWindow.hidden=YES;survivingWindow.rootViewController=nil; // fixture cleanup only
                     NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Second rebuilt overlay could not open");
                     FlushLayout();
-                    done([NSString stringWithFormat:@" detached/rebuilt overlay twice, chips and fractional slider preserved, Reading retained, orphan Choosing retry enabled, native ownership after fixture release=%@",survivingPresentation?@"retained by UIKit":@"released by UIKit"]);
+                    CheckPickerCancellationRace(^{
+                        done([NSString stringWithFormat:@" detached/rebuilt overlay twice, chips and fractional slider preserved, Reading retained, orphan Choosing retry enabled, pending cancel and key restoration verified, native ownership after fixture release=%@",survivingPresentation?@"retained by UIKit":@"released by UIKit"]);
+                    });
                 };
                 if(survivingPresentation)[survivingModal dismissViewControllerAnimated:NO completion:finish];
                 else finish();

@@ -35,6 +35,7 @@ static BOOL gPlayerHooked;
 static NSString *gInfoSig;
 static BOOL UpdateExtrasUI(void);
 static BOOL ReconcileOrphanedChoosingImport(void);
+static BOOL IsConnectedOverlayScene(UIWindowScene *scene);
 
 BOOL YMCEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:kEnabledKey];
@@ -173,8 +174,11 @@ static NSUInteger gExtrasTestScheduled,gExtrasTestFlushed,gExtrasTestLayouts;
 
 @interface YMCActions : NSObject <UIDocumentPickerDelegate>
 @property(nonatomic,weak) UIWindow *lyricsPickerPreviousWindow;
+@property(nonatomic,weak) UIWindow *lyricsPickerOwnerWindow;
 @property(nonatomic,weak) UIDocumentPickerViewController *lyricsPickerController;
 @property(nonatomic) uint64_t lyricsPickerToken;
+@property(nonatomic) uint64_t lyricsPickerCancelPendingToken;
+- (void)restoreLyricsPickerWindow;
 + (instancetype)shared;
 - (void)dialogButton:(UIButton *)b;
 - (void)pillTap;
@@ -901,7 +905,8 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
         if(i!=1||gRoot.presentedViewController||YMCImportBusy(gLyricsImport))return;
         uint64_t token=YMCImportBegin(&gLyricsImport);
         if(!token)return;
-        self.lyricsPickerToken=token;gLyricsImportMessage=nil;
+        self.lyricsPickerToken=token;self.lyricsPickerCancelPendingToken=0;gLyricsImportMessage=nil;
+        self.lyricsPickerOwnerWindow=gWindow;
         Redraw();
         for(UIWindow *w in gWindow.windowScene.windows)if(w.isKeyWindow&&w!=gWindow){self.lyricsPickerPreviousWindow=w;break;}
         [gWindow makeKeyWindow];
@@ -913,18 +918,29 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 }
 
 - (void)restoreLyricsPickerWindow {
-    UIWindow *previous=self.lyricsPickerPreviousWindow;self.lyricsPickerPreviousWindow=nil;
-    // A late picker callback may belong to a scene that has disconnected.
-    // Do not make that obsolete window key in a replacement scene.
-    if(previous.windowScene&&previous.windowScene==gWindow.windowScene&&
-       previous.windowScene.activationState!=UISceneActivationStateUnattached)[previous makeKeyWindow];
+    UIWindow *previous=self.lyricsPickerPreviousWindow;
+    UIWindow *owner=self.lyricsPickerOwnerWindow;
+    self.lyricsPickerPreviousWindow=nil;self.lyricsPickerOwnerWindow=nil;
+    // Restore only the actual owner that made the overlay key, and only
+    // while that owner is still current/key in the same connected scene.
+    // Never steal focus from another window or resurrect a detached scene.
+    UIWindowScene *scene=owner.windowScene;
+    if(owner&&owner==gWindow&&owner.isKeyWindow&&previous.windowScene==scene&&IsConnectedOverlayScene(scene))
+        [previous makeKeyWindow];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     if(controller!=self.lyricsPickerController)return;
-    self.lyricsPickerController=nil;
     uint64_t token=self.lyricsPickerToken;
+    if(gLyricsImport.phase!=YMCImportChoosing||gLyricsImport.generation!=token)return;
+    // UIKit has accepted cancellation. Keep ownership of the short
+    // dismissal/key-restoration interval even though the picker ref is nil.
+    self.lyricsPickerCancelPendingToken=token;
+    self.lyricsPickerController=nil;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(self.lyricsPickerCancelPendingToken!=token)return;
+        self.lyricsPickerCancelPendingToken=0;
         if(!YMCImportCancel(&gLyricsImport,token))return;
+        self.lyricsPickerToken=0;
         [self restoreLyricsPickerWindow];gLyricsImportMessage=nil;Redraw();
     });
 }
@@ -1259,6 +1275,7 @@ static BOOL IsConnectedOverlayScene(UIWindowScene *scene) {
 static BOOL ReconcileOrphanedChoosingImport(void) {
     if(gLyricsImport.phase!=YMCImportChoosing)return NO;
     YMCActions *actions=[YMCActions shared];
+    if(actions.lyricsPickerCancelPendingToken==gLyricsImport.generation)return NO;
     UIDocumentPickerViewController *picker=actions.lyricsPickerController;
     UIWindowScene *pickerScene=picker.viewIfLoaded.window.windowScene;
     UIWindowScene *presenterScene=picker.presentingViewController.viewIfLoaded.window.windowScene;
@@ -1268,8 +1285,9 @@ static BOOL ReconcileOrphanedChoosingImport(void) {
     // Do not dismiss the controller or restore a detached window. Any late
     // delegate callback for the old chooser is no longer an accepted owner.
     actions.lyricsPickerController=nil;
-    actions.lyricsPickerPreviousWindow=nil;
     actions.lyricsPickerToken=0;
+    actions.lyricsPickerCancelPendingToken=0;
+    [actions restoreLyricsPickerWindow];
     gLyricsImportMessage=nil;
     return YES;
 }
