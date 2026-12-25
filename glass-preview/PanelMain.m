@@ -528,22 +528,34 @@ static void CheckManualLyricsConfirmations(void) {
     void (^cancelledHandler)(NSInteger)=[gDlgHandler copy];
     [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(!gDlg&&FixtureManualLyricsWrites==0,@"Cancel overwrote a local text");
+    cancelledHandler(1); // same serial, no intervening dialog
+    NSCAssert(!gDlg&&FixtureManualLyricsWrites==0,@"Cancelled decision replayed before another dialog");
+    ConfirmOwnLyricsSave(@"42",@"DEMO_ESCAPE");
+    ManualLyricsFixtureDialog(@"Сохранить текст?");
+    void (^escapedHandler)(NSInteger)=[gDlgHandler copy];
+    NSCAssert([gRoot accessibilityPerformEscape]&&!gDlg,@"Escape did not dismiss manual-text confirmation");
+    escapedHandler(1); // no button action dispatched; serial is still current
+    NSCAssert(!gDlg&&FixtureManualLyricsWrites==0,@"Escape-dismissed decision was replayed");
 
     NSMutableString *track=[@" 42 " mutableCopy],*text=[@"  DEMO_KEEP  " mutableCopy];
     ConfirmOwnLyricsSave(track,text);
     pending=ManualLyricsFixtureDialog(@"Сохранить текст?");
     NSString *body=ManualLyricsFixtureBody(pending);
     NSCAssert([body containsString:@"ID трека: 42"]&&[body containsString:@"Длина текста: 9"]&&
-              [body containsString:@"заменит"]&&![body containsString:@"DEMO_KEEP"]&&
+              [body containsString:@"заменит"]&&[body containsString:@"локально на устройстве"]&&
+              ![body containsString:@"DEMO_KEEP"]&&
               FixtureManualLyricsWrites==0,@"Confirmation must show captured ID/length, not payload");
     [cancelledSave sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(FixtureManualLyricsWrites==0&&gDlg.subviews.firstObject==pending,@"Cancelled button reached replacement confirmation");
     [track setString:@"77"];[text setString:@"DEMO_CHANGED"];
     M3Button *retiredSave=pending.actions.lastObject;
+    void (^completedHandler)(NSInteger)=[gDlgHandler copy];
     [retiredSave sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(FixtureManualLyricsWrites==1&&[FixtureManualLyricsID isEqual:@"42"]&&
-              [FixtureManualLyricsPayload isEqual:@"DEMO_KEEP"],@"Save lost its captured immutable input");
+              [FixtureManualLyricsPayload isEqual:@"DEMO_KEEP"]&&!gDialogActionDispatching,
+              @"Save lost its captured immutable input or left an action token active");
     [retiredSave sendActionsForControlEvents:UIControlEventTouchUpInside];
+    completedHandler(1);
     NSCAssert(FixtureManualLyricsWrites==1,@"Retired save wrote again");
     ManualLyricsFixtureCloseMessage(@"Текст сохранён");
     cancelledHandler(1); // simulate a retained late decision, after its dialog was replaced
@@ -568,7 +580,7 @@ static void CheckManualLyricsConfirmations(void) {
     pending=ManualLyricsFixtureDialog(@"Удалить свой текст?");
     body=ManualLyricsFixtureBody(pending);
     NSCAssert([body containsString:@"ID трека: 42"]&&[body containsString:@"ручной текст"]&&
-              [body containsString:@"Импортированные"],@"Deletion scope is ambiguous");
+              [body containsString:@"на этом устройстве"]&&[body containsString:@"Импортированные"],@"Deletion scope is ambiguous");
     [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(FixtureManualLyricsWrites==1&&!gDlg,@"Cancel deleted a local text");
     ConfirmOwnLyricsDelete(@"42");

@@ -174,6 +174,10 @@ static uint64_t gDialogReturnGeneration;
 static BOOL gSheetTransitionPending;
 static UIView *gDlg; // shared accessibility/presentation ownership
 static uint64_t gDialogPresentationSerial;
+// Synchronous provenance of the current dialogButton handler invocation.
+// Restored immediately; dismissals and delayed/retained callbacks are not actions.
+static BOOL gDialogActionDispatching;
+static uint64_t gDialogActionSerial;
 static BOOL gLogShareBusy; // one main-thread-owned diagnostic read
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
 static id gExtrasObserver;
@@ -870,13 +874,19 @@ static void ConfirmOwnLyricsMutation(NSString *track,NSString *payload) {
     // passes a nonempty validated immutable snapshot.
     BOOL deleting=payload==nil;
     NSString *body=deleting
-        ?[NSString stringWithFormat:@"ID трека: %@. Удалится только добавленный вами ручной текст этого ID. Импортированные и другие тексты не изменятся; текст из другого источника может остаться видимым.",track]
-        :[NSString stringWithFormat:@"ID трека: %@. Длина текста: %lu символов. Сохранение заменит ранее добавленный вами ручной текст этого ID, если он есть. Импортированная база и другие записи не изменятся.",track,(unsigned long)payload.length];
+        ?[NSString stringWithFormat:@"ID трека: %@. Удалится только добавленный вами на этом устройстве ручной текст этого ID. Импортированные и другие тексты не изменятся; текст из другого источника может остаться видимым.",track]
+        :[NSString stringWithFormat:@"ID трека: %@. Длина текста: %lu символов. Текст будет сохранён локально на устройстве. Сохранение заменит ранее добавленный вами ручной текст этого ID, если он есть. Импортированная база и другие записи не изменятся.",track,(unsigned long)payload.length];
     __weak YMCWindow *window=gWindow;
     uint64_t generation=gSheetTransitionGeneration;
     __block uint64_t serial=0;
+    __block BOOL consumed=NO;
     ShowDialog(deleting?@"Удалить свой текст?":@"Сохранить текст?",body,nil,@[@"Отмена",deleting?@"Удалить":@"Сохранить"],^(NSInteger choice) {
-        if(choice!=1||!window||window!=gWindow||!IsConnectedOverlayScene(window.windowScene)||
+        // Either button consumes the decision, including cancellation.
+        // A retained handler cannot replay a cancelled or completed choice.
+        if(consumed)return;
+        consumed=YES;
+        if(choice!=1||!gDialogActionDispatching||gDialogActionSerial!=serial||
+           !window||window!=gWindow||!IsConnectedOverlayScene(window.windowScene)||
            generation!=gSheetTransitionGeneration||serial!=gDialogPresentationSerial||
            !gSheetOpen||gSheetTransitionPending||gDlg||gRoot.presentedViewController)return;
         // dialogButton has already cleared the current handler and dismissed
@@ -995,8 +1005,15 @@ static void ConfirmOwnLyricsDelete(NSString *rawID) {
     // that view dismiss a replacement dialog or invoke its handler.
     if(!gDlg || ![b isDescendantOfView:gDlg])return;
     void (^h)(NSInteger) = gDlgHandler; gDlgHandler = nil;
+    uint64_t serial=gDialogPresentationSerial;
     DismissDialog();
-    if (h) h(b.tag);
+    if(h){
+        BOOL priorDispatching=gDialogActionDispatching;
+        uint64_t priorSerial=gDialogActionSerial;
+        gDialogActionDispatching=YES;gDialogActionSerial=serial;
+        @try { h(b.tag); }
+        @finally { gDialogActionDispatching=priorDispatching;gDialogActionSerial=priorSerial; }
+    }
 }
 - (void)blockChanged:(M3Switch *)s { YMCSetBlockAnalytics(s.on); Redraw(); }
 - (void)copyTrack:(UIButton *)sender {
