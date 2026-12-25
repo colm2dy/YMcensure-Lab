@@ -23,6 +23,22 @@ static __weak YMCNativeBinding *activeBinding;
 static YMCNativeBinding *Binding(UIViewController *host) {
     return objc_getAssociatedObject(host,&kYMCNativeBinding);
 }
+static NSString *const kNativeGlassPreference=@"ymc_lab_native_glass";
+static BOOL NativeGlassEnabled(void){
+    id value=[NSUserDefaults.standardUserDefaults objectForKey:kNativeGlassPreference];
+    return value?[value boolValue]:YES;
+}
+static UIMenu *Settings(UIViewController *host) {
+    UIMenu *local=YMCNativeLocalSettingsMenu(host);
+    UIAction *toggle=[UIAction actionWithTitle:@"Liquid Glass в приложении" image:[UIImage systemImageNamed:@"sparkles"] identifier:nil handler:^(__unused UIAction *action){
+        [NSUserDefaults.standardUserDefaults setBool:!NativeGlassEnabled() forKey:kNativeGlassPreference];
+        for(UIScene *scene in UIApplication.sharedApplication.connectedScenes)if([scene isKindOfClass:UIWindowScene.class])
+            for(UIWindow *window in ((UIWindowScene *)scene).windows)[window setNeedsLayout];
+    }];
+    toggle.state=NativeGlassEnabled()?UIMenuElementStateOn:UIMenuElementStateOff;
+    NSMutableArray *actions=[local.children mutableCopy];[actions insertObject:toggle atIndex:0];
+    return [UIMenu menuWithTitle:@"Lab · оформление" children:actions];
+}
 static NSString *Title(YMCNativeRoute route) {
     switch(route){
         case YMCNativeRouteDownloads:return @"Мои файлы";
@@ -42,7 +58,7 @@ static NSString *Symbol(YMCNativeRoute route) {
     if(self.barItem){self.barItem.title=title;}
     if(self.button){[self.button setTitle:title forState:UIControlStateNormal];}
     if(self.route==YMCNativeRouteSettings){
-        UIMenu *menu=YMCNativeLocalSettingsMenu(host);
+        UIMenu *menu=Settings(host);
         self.barItem.menu=menu;self.button.menu=menu;self.button.showsMenuAsPrimaryAction=YES;
     }
 }
@@ -105,7 +121,7 @@ void YMCNativeAttach(UIViewController *host,YMCNativeRoute route) {
     UINavigationController *nav=host.navigationController;
     if(nav&&nav.topViewController==host&&!nav.navigationBarHidden){
         UIBarButtonItem *item=route==YMCNativeRouteSettings
-            ? [[UIBarButtonItem alloc]initWithTitle:Title(route) menu:YMCNativeLocalSettingsMenu(host)]
+            ? [[UIBarButtonItem alloc]initWithTitle:Title(route) menu:Settings(host)]
             : [[UIBarButtonItem alloc]initWithTitle:Title(route) style:UIBarButtonItemStylePlain target:binding action:@selector(toggle)];
         item.accessibilityLabel=Title(route);binding.barItem=item;
         NSMutableArray *items=[host.navigationItem.rightBarButtonItems mutableCopy]?:[NSMutableArray array];
@@ -153,6 +169,56 @@ static void HookRoute(NSString *name,YMCNativeRoute route) {
     });
     if(!class_addMethod(cls,disappear,gone,method_getTypeEncoding(dm)))class_replaceMethod(cls,disappear,gone,method_getTypeEncoding(dm));
 }
+// Only shape-compatible, explicitly observed player chrome. Never wrap or
+// alter already-glass host content; no generic UIView hook or hit-test change.
+@interface YMCNativeChrome : NSObject
+@property(nonatomic,strong) UIVisualEffectView *glass;
+@property(nonatomic,strong) UIColor *previousBackground;
+@end
+@implementation YMCNativeChrome
+@end
+static const char kYMCNativeChrome;
+static BOOL HasHostEffect(UIView *view,UIView *ourGlass,NSUInteger depth) {
+    if(depth>4)return NO;
+    for(UIView *child in view.subviews){
+        if(child==ourGlass)continue;
+        NSString *name=NSStringFromClass(child.class);
+        if([child isKindOfClass:UIVisualEffectView.class] || [name containsString:@"LiquidGlass"] || [name containsString:@"GlassBackground"])return YES;
+        if(HasHostEffect(child,ourGlass,depth+1))return YES;
+    }
+    return NO;
+}
+static void StyleChrome(UIView *view){
+    if(@available(iOS 26.0,*)){
+        YMCNativeChrome *state=objc_getAssociatedObject(view,&kYMCNativeChrome);
+        CGFloat w=view.bounds.size.width,h=view.bounds.size.height;
+        BOOL suitable=view.window && w>=120 && h>=32 && h<=128 && w/h>=2.1;
+        if(!NativeGlassEnabled()||!suitable||HasHostEffect(view,state.glass,0)){
+            if(state.glass){[state.glass removeFromSuperview];if(view.backgroundColor==UIColor.clearColor)view.backgroundColor=state.previousBackground;objc_setAssociatedObject(view,&kYMCNativeChrome,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+            return;
+        }
+        if(!state){
+            state=[YMCNativeChrome new];state.previousBackground=view.backgroundColor;
+            state.glass=M3GlassCapsule();state.glass.userInteractionEnabled=NO;state.glass.accessibilityElementsHidden=YES;
+            state.glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+            state.glass.frame=view.bounds;
+            objc_setAssociatedObject(view,&kYMCNativeChrome,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [view insertSubview:state.glass atIndex:0];view.backgroundColor=UIColor.clearColor;
+        }
+        state.glass.frame=view.bounds;
+    }
+}
+static void HookChrome(NSString *name){
+    Class cls=NSClassFromString(name);if(!cls||![cls isSubclassOfClass:UIView.class])return;
+    SEL layout=@selector(layoutSubviews);Method m=class_getInstanceMethod(cls,layout);if(!m)return;
+    IMP old=method_getImplementation(m);
+    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIView *view){
+        ((void(*)(id,SEL))old)(view,layout);
+        if([view isMemberOfClass:cls])StyleChrome(view);
+    });
+    if(!class_addMethod(cls,layout,hook,method_getTypeEncoding(m)))class_replaceMethod(cls,layout,hook,method_getTypeEncoding(m));
+}
+
 void YMCInstallNativeIntegration(void) {
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -165,5 +231,7 @@ void YMCInstallNativeIntegration(void) {
         HookRoute(@"MusicLegacyMaple.YPPlayerListViewController",YMCNativeRouteQueue);
         HookRoute(@"MusicLegacyMaple.YPSettingsViewController",YMCNativeRouteSettings);
         HookRoute(@"MusicLegacyMaple.AudioSettingsViewController",YMCNativeRouteSettings);
+        HookChrome(@"MusicLegacyMaple.MiniPlayerCapsuleView");
+        HookChrome(@"MusicLegacyMaple.YPGenerativePlayerControlsView");
     });
 }
