@@ -52,7 +52,7 @@ static inline BOOL LyricsMetadataMatches(id title,id artist,NSInteger duration,N
 }
 
 // Import is all-or-nothing. LyricsEntry deliberately tolerates an invalid
-// optional field when the other field is usable (manual/remote callers).
+// optional field when the other field is usable (including legacy database loads).
 // A versioned local database must not silently discard malformed supplied
 // fields or aliases before replacing the previous import.
 static inline BOOL LyricsDatabaseFieldValid(id raw,BOOL timed) {
@@ -70,16 +70,18 @@ static inline BOOL LyricsDatabaseFieldsValid(NSDictionary *row) {
            LyricsDatabaseFieldValid(row[@"lrc"],YES);
 }
 
-// A database is a versioned JSON object with tracks. Build immutable indexes once;
-// rejects entire invalid import and duplicate exact IDs. No approximate title-only matching.
-static inline NSDictionary *LyricsDatabaseIndex(id value) {
+// A database is a versioned JSON object with tracks. Preserve the original
+// lookup and duplicate-ID rules, and optionally validate every supplied text
+// field before accepting a new import. Do not apply the new strict policy to
+// previously saved databases on upgrade.
+static inline NSDictionary *LyricsDatabaseIndexWithStrictFields(id value,BOOL strictFields) {
     if(![value isKindOfClass:NSDictionary.class]||![value[@"version"] isEqual:@1]||
        ![value[@"tracks"] isKindOfClass:NSArray.class]||[value[@"tracks"] count]>10000)return nil;
     NSMutableDictionary *byID=[NSMutableDictionary dictionary],*byMeta=[NSMutableDictionary dictionary];
     for(id raw in value[@"tracks"]){
         if(![raw isKindOfClass:NSDictionary.class])return nil;
         NSDictionary *row=raw;
-        if(!LyricsDatabaseFieldsValid(row))return nil;
+        if(strictFields&&!LyricsDatabaseFieldsValid(row))return nil;
         NSDictionary *entry=LyricsEntry(row);
         if(!entry)return nil;
         NSString *tid=row[@"id"];
@@ -101,6 +103,17 @@ static inline NSDictionary *LyricsDatabaseIndex(id value) {
     NSMutableDictionary *immutableMeta=[NSMutableDictionary dictionary];
     for(NSString *key in byMeta)immutableMeta[key]=[byMeta[key] copy];
     return @{@"byID":byID.copy,@"byMeta":immutableMeta.copy,@"count":@([value[@"tracks"] count])};
+}
+
+// Existing on-disk databases may contain a valid text alongside a field that
+// older releases ignored. Keep those entries readable after upgrading.
+static inline NSDictionary *LyricsDatabaseIndex(id value) {
+    return LyricsDatabaseIndexWithStrictFields(value,NO);
+}
+// New user-selected imports use the strict all-fields validation before the
+// existing atomic write. The matching rules and resulting index stay the same.
+static inline NSDictionary *LyricsDatabaseIndexForImport(id value) {
+    return LyricsDatabaseIndexWithStrictFields(value,YES);
 }
 
 static inline NSDictionary *LyricsDatabaseLookup(NSDictionary *idx,NSString *tid,NSString *title,NSString *artist,NSInteger duration) {

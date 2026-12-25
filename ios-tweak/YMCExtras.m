@@ -374,7 +374,7 @@ NSInteger YMCImportedLyricsCount(void){
 }
 NSInteger YMCImportLyricsDatabaseData(NSData *data){
     if(!data.length||data.length>25*1024*1024)return -1;
-    NSDictionary *db=LyricsDatabaseIndex([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+    NSDictionary *db=LyricsDatabaseIndexForImport([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
     if(!db)return -1;
     @synchronized(LyricsLock()){
         if(![data writeToFile:ImportedLyricsPath() options:NSDataWritingAtomic error:nil])return -1;

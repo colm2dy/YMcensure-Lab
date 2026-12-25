@@ -1,6 +1,20 @@
 #import "../YMCLyricsFormat.h"
 #import <assert.h>
 #import <stdio.h>
+// Deserialize the same synthetic JSON both ways: a legacy database must
+// remain readable, while an identical new import is rejected as a whole.
+static void CheckLegacyFieldAndStrictRejection(NSDictionary *good,NSDictionary *bad) {
+    NSData *bytes=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"tracks":@[good,bad]} options:0 error:NULL];
+    assert(bytes);
+    id raw=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL];
+    assert(raw);
+    NSDictionary *legacy=LyricsDatabaseIndex(raw);
+    assert([legacy[@"count"] integerValue]==2);
+    NSDictionary *expected=LyricsEntry(bad);
+    assert(expected&&[LyricsDatabaseLookup(legacy,bad[@"id"],nil,nil,0) isEqual:expected]);
+    assert(LyricsDatabaseLookup(legacy,good[@"id"],nil,nil,0));
+    assert(!LyricsDatabaseIndexForImport(raw));
+}
 int main(void) {
   @autoreleasepool {
     assert(ValidLyricsID(@"123"));
@@ -29,6 +43,7 @@ int main(void) {
     NSDictionary *byMeta=@{@"title":@"Тест   два", @"artist":@"Автор", @"durationMs":@190000, @"syncedLyrics":@"[00:01.00] Тестовая строка"};
     NSDictionary *d=LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[exact,byMeta]});
     assert(d&&[d[@"count"] integerValue]==2);
+    assert([LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[exact,byMeta]}) isEqual:d]);
     assert([LyricsDatabaseLookup(d,@"123",nil,nil,0)[@"plain"] isEqual:@"Точная тестовая запись"]);
     assert(!LyricsDatabaseLookup(d,@"124",@"Тест",@"Автор",180000)); // exact ID not borrowed by another ID
     assert([LyricsDatabaseLookup(d,@"124",@"тест два",@"АВТОР",191999)[@"synced"] length]>0);
@@ -37,7 +52,9 @@ int main(void) {
     NSDictionary *other=@{@"title":@"тест два", @"artist":@"автор", @"durationMs":@191000, @"plain":@"Вторая тестовая запись"};
     NSDictionary *ambiguous=LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[byMeta,other]});
     assert(ambiguous&&!LyricsDatabaseLookup(ambiguous,@"1",@"тест два",@"автор",190500));
+    assert([LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[byMeta,other]}) isEqual:ambiguous]);
     assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[exact,exact]}));
+    assert(!LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[exact,exact]}));
     assert(!LyricsDatabaseIndex(@{@"version":@2,@"tracks":@[exact]}));
     assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"title":@"Без автора",@"plain":@"Тест"}]}));
     assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@123,@"plain":@"Тест"}]}));
@@ -48,11 +65,11 @@ int main(void) {
     NSString *timedLimit=[@"[00:00.00] " stringByPaddingToLength:limit withString:@"X" startingAtIndex:0];
     NSString *plainOver=[plainLimit stringByAppendingString:@"X"],*timedOver=[timedLimit stringByAppendingString:@"X"];
     NSDictionary *boundary=@{@"id":@"200", @"plain":plainLimit, @"synced":timedLimit};
-    NSDictionary *boundaryIndex=LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary]});
+    NSDictionary *boundaryIndex=LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[boundary]});
     NSDictionary *boundaryEntry=LyricsDatabaseLookup(boundaryIndex,@"200",nil,nil,0);
     assert([boundaryEntry[@"plain"] length]==limit&&[boundaryEntry[@"synced"] length]==limit);
     NSDictionary *aliases=@{@"id":@"201",@"plainLyrics":@"DEMO",@"lrc":@"[00:00.00] DEMO"};
-    NSDictionary *aliasEntry=LyricsDatabaseLookup(LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[aliases]}),@"201",nil,nil,0);
+    NSDictionary *aliasEntry=LyricsDatabaseLookup(LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[aliases]}),@"201",nil,nil,0);
     assert([aliasEntry[@"plain"] isEqual:@"DEMO"]&&[aliasEntry[@"synced"] isEqual:@"[00:00.00] DEMO"]);
     NSDictionary *valid=@{@"id":@"202",@"plain":@"DEMO",@"synced":@"[00:00.00] DEMO"};
     // Even an unused alias must be well-formed; a valid companion field
@@ -60,21 +77,21 @@ int main(void) {
     for(NSString *field in @[@"plain",@"plainLyrics",@"synced",@"syncedLyrics",@"lrc"]){
         NSMutableDictionary *bad=[valid mutableCopy];
         bad[field]=@123;
-        assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        CheckLegacyFieldAndStrictRejection(boundary,bad);
         bad[field]=NSNull.null;
-        assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        CheckLegacyFieldAndStrictRejection(boundary,bad);
         bad[field]=[field hasPrefix:@"plain"]?plainOver:timedOver;
-        assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        CheckLegacyFieldAndStrictRejection(boundary,bad);
         if(![field hasPrefix:@"plain"]){
             bad[field]=@"DEMO без тайминга";
-            assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+            CheckLegacyFieldAndStrictRejection(boundary,bad);
         }
     }
     // Empty optional strings are allowed, but each row still needs at least
     // one usable text. Shared LyricsEntry tolerance is intentionally unchanged.
-    assert(LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@"203",@"plain":@"DEMO",@"synced":@" \n "}]}));
-    assert(LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@"204",@"plain":@"",@"synced":@"[00:00.00] DEMO"}]}));
-    assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@"205",@"plain":@"",@"synced":@" "}]}));
+    assert(LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[@{@"id":@"203",@"plain":@"DEMO",@"synced":@" \n "}]}));
+    assert(LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[@{@"id":@"204",@"plain":@"",@"synced":@"[00:00.00] DEMO"}]}));
+    assert(!LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[@{@"id":@"205",@"plain":@"",@"synced":@" "}]}));
     assert([LyricsEntry(@{@"plain":@"DEMO",@"synced":@123})[@"plain"] isEqual:@"DEMO"]);
     puts("Lyrics format, metadata matching, ambiguous versions, strict local import fields and privacy-safe source templates OK");
   }
