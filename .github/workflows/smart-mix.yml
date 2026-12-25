@@ -20,7 +20,12 @@ jobs:
           cd smart-mix
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCFileMixAnalysis.m test_file_analysis.m -o /tmp/ymc-file-analysis
           /tmp/ymc-file-analysis
+      - name: Render offline overlap with AVAudioEngine
+        run: |
+          cd smart-mix
+          xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCLocalOverlap.m test_local_overlap.m -o /tmp/ymc-local-overlap
+          /tmp/ymc-local-overlap
       - name: Check iOS SDK compile
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m smart-mix/YMCLocalOverlap.m
