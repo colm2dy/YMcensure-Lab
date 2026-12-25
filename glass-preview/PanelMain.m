@@ -875,7 +875,14 @@ static void CheckImport(void) {
     self.window=[[UIWindow alloc]initWithWindowScene:self.scene];
     UIViewController *host=[UIViewController new];
     host.overrideUserInterfaceStyle=Arg(@"--light")?UIUserInterfaceStyleLight:UIUserInterfaceStyleDark;
-    host.view=[[PanelBackdropView alloc]initWithFrame:CGRectZero];
+    if(Arg(@"--glass-probe")){
+        // A controlled chromatic stimulus in a separate, normal-level
+        // host UIWindow. No image drawn into the overlay or effect view.
+        host.view=[UIView new];
+        host.view.backgroundColor=Arg(@"--probe-green")?
+            [UIColor colorWithRed:.02 green:.72 blue:.05 alpha:1]:
+            [UIColor colorWithRed:.95 green:.03 blue:.94 alpha:1];
+    }else host.view=[[PanelBackdropView alloc]initWithFrame:CGRectZero];
     UILabel *label=[UILabel new]; label.text=@"ЛОКАЛЬНЫЙ UI-ТЕСТ · DEMO"; label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]; label.textColor=UIColor.whiteColor; label.translatesAutoresizingMaskIntoConstraints=NO;
     [host.view addSubview:label];
     [NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:host.view.centerXAnchor],[label.topAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.topAnchor constant:8]]];
@@ -900,6 +907,7 @@ static void CheckImport(void) {
     if(!Arg(@"--transparency-restore")){
         [ud removeObjectForKey:kPanelTransparencyKey];[ud removeObjectForKey:kPanelDensityKey];
     }
+    if(Arg(@"--glass-probe"))[ud setDouble:1 forKey:kPanelTransparencyKey];
     // Real UI, no YMCUIStart, player/native hook installation or refresh handler.
     gSafeMode=YES; BuildUI(self.scene);
     // Install only this local UI observer, never YMCUIStart/hook installation.
@@ -911,8 +919,55 @@ static void CheckImport(void) {
         gRoot.traitOverrides.preferredContentSizeCategory=Arg(@"--large")?UIContentSizeCategoryAccessibilityExtraExtraExtraLarge:UIContentSizeCategoryLarge;
     [UIView setAnimationsEnabled:NO];
     FlushLayout();
+    if(Arg(@"--glass-probe")){
+        if(!Arg(@"--probe-capsule"))NSCAssert([gPillHost accessibilityActivate],@"Glass probe could not open real sheet");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self finishGlassProbe];});
+        return;
+    }
     NSCAssert([gPillHost accessibilityActivate],@"Capsule accessibility action missing");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self checkPanel];});
+}
+- (void)finishGlassProbe {
+    FlushLayout();
+    BOOL capsule=Arg(@"--probe-capsule");
+    NSCAssert(gWindow!=self.window&&gWindow.windowScene==self.window.windowScene&&gWindow.windowLevel>self.window.windowLevel,
+        @"Probe must use a separate higher-level overlay UIWindow");
+    NSCAssert(capsule?(!gSheetOpen&&gSheet.hidden):(gSheetOpen&&!gSheet.hidden),@"Glass probe surface not visible");
+    NSCAssert(fabs(PanelTransparencyChoice()-1)<1e-6,@"Probe must use maximum saved transparency");
+    CGRect rect=capsule?gPillHost.frame:gSheet.frame;
+    CGRect viewport=gRoot.view.bounds;
+    NSCAssert(rect.size.width>0&&rect.size.height>0,@"Probe lens frame missing");
+    UIVisualEffectView *materialView=capsule?gPill:gSheet;
+    NSString *materialName=materialView.effect?NSStringFromClass(materialView.effect.class):@"nil";
+    NSDictionary *metadata=@{
+        @"compatibility":@([NSBundle.mainBundle.infoDictionary[@"UIDesignRequiresCompatibility"] boolValue]),
+        @"backdrop":Arg(@"--probe-green")?@"green":@"magenta",
+        @"style":Arg(@"--light")?@"light":@"dark",
+        @"surface":capsule?@"capsule":@"sheet",
+        @"viewport":@[@(viewport.size.width),@(viewport.size.height)],
+        @"rect":@[@(rect.origin.x),@(rect.origin.y),@(rect.size.width),@(rect.size.height)],
+        @"reduceTransparency":@(UIAccessibilityIsReduceTransparencyEnabled()),
+        @"accessibilityContrast":@(gRoot.traitCollection.accessibilityContrast),
+        @"separateWindow":@(gWindow!=self.window),
+        @"overlayWindowLevel":@(gWindow.windowLevel),
+        @"hostWindowLevel":@(self.window.windowLevel),
+        @"rootAlpha":@(gRoot.view.alpha),@"windowAlpha":@(gWindow.alpha),
+        @"rootOpaque":@(gRoot.view.opaque),@"windowOpaque":@(gWindow.opaque),
+        @"rootBackgroundAlpha":@(CGColorGetAlpha(gRoot.view.backgroundColor.CGColor)),
+        @"windowBackgroundAlpha":@(CGColorGetAlpha(gWindow.backgroundColor.CGColor)),
+        @"scrimAlpha":@(gScrim.alpha),
+        @"scrimBackgroundAlpha":@(CGColorGetAlpha(gScrim.backgroundColor.CGColor)),
+        @"material":materialName,
+        @"materialAlpha":@(materialView.alpha),
+        @"materialOpaque":@(materialView.opaque),
+        @"materialContentBackgroundAlpha":@(materialView.contentView.backgroundColor?CGColorGetAlpha(materialView.contentView.backgroundColor.CGColor):0),
+    };
+    NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-probe.json"];
+    NSError *error=nil;
+    NSData *json=[NSJSONSerialization dataWithJSONObject:metadata options:NSJSONWritingPrettyPrinted error:&error];
+    NSCAssert(json!=nil,@"Probe metadata serialization failed: %@",error);
+    NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"Probe marker folder: %@",error);
+    NSCAssert([json writeToFile:marker options:NSDataWritingAtomic error:&error],@"Probe marker write: %@",error);
 }
 - (void)checkPanel {
     FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
