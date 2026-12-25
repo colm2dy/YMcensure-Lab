@@ -1,0 +1,25 @@
+# Сборка iOS-твика (YMcensure.dylib). Готовую IPA здесь не собираем: для неё нужна копия приложения
+# Яндекс Музыки, а выкладывать её в открытый репозиторий нельзя. IPA владелец собирает у себя.
+name: Tweak
+on:
+  workflow_dispatch:
+  push:
+    branches: ["bro/local-library"]
+    tags: ["tweak-v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios-tweak/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tweak
+          path: ios-tweak/YMcensure.dylib
+          if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: ios-tweak/YMcensure.dylib
