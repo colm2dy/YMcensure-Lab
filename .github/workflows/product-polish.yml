@@ -1,0 +1,19 @@
+name: Product polish validation
+on:
+  push:
+    branches: [bro/product-polish]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios-tweak/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tweak
+          path: ios-tweak/YMcensure.dylib
+          if-no-files-found: error
+          retention-days: 7

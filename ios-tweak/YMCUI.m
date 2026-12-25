@@ -8,14 +8,14 @@
 #import "YMCTheme.h"
 #import "YMCNativeGlass.h"
 #import "YMCExtras.h"
+#import "YMCCapsuleGeometry.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
 static NSString *const kMarksKey = @"ymc_marks";
 static NSString *const kPosKey = @"ymc_pill_pos";
 static NSString *const kDockKey = @"ymc_pill_dock";   // 0 — свободно, -1 — у левого края, 1 — у правого
-static const CGFloat kTabW = 44, kPeek = 26;          // ширина свёрнутой плашки и сколько её видно
-static BOOL gPillExpanded;
+static BOOL gPillExpanded, gPillDragging;
 static NSTimer *gCollapseTimer;
 
 #pragma mark - состояние
@@ -132,6 +132,8 @@ static void SetSheetOpen(BOOL open);
 static void SetPillFrame(CGRect frame) {
     gPillHost.frame = frame;
     gPill.frame = gPillHost.bounds;
+    [gPill setNeedsLayout];
+    [gPill layoutIfNeeded];
     CGFloat radius = MIN(frame.size.width, frame.size.height) / 2;
     gPillHost.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:gPillHost.bounds cornerRadius:radius].CGPath;
 }
@@ -140,51 +142,40 @@ static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
-    if (k == 0 && ![gDot.layer animationForKey:@"pulse"]) {
+    BOOL pulseAllowed = k == 0 && !UIAccessibilityIsReduceMotionEnabled();
+    if (pulseAllowed && ![gDot.layer animationForKey:@"pulse"]) {
         CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         pulse.fromValue = @1; pulse.toValue = @1.55;
         pulse.duration = 1.1; pulse.autoreverses = YES; pulse.repeatCount = HUGE_VALF;
         pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [gDot.layer addAnimation:pulse forKey:@"pulse"];
-    } else if (k != 0) [gDot.layer removeAnimationForKey:@"pulse"];
+    } else if (!pulseAllowed) [gDot.layer removeAnimationForKey:@"pulse"];
+    // Status can change while a pan is in progress. Do not snap back to the saved frame.
+    if (gPillDragging) return;
     gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
     BOOL badge = (gCurrentTid != nil) || (RecentSubstitution() && YMCEnabled() && !gSafeMode);
-    gBadge.hidden = !badge;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger dock = [ud integerForKey:kDockKey];
     BOOL collapsed = dock != 0 && !gPillExpanded;
     CGRect b = gRoot.view.bounds;
+    UIEdgeInsets si = gRoot.view.safeAreaInsets;
+    YMCCapsuleArea area = YMCCapsuleAvailableArea(b.size.width, b.size.height, si.left, si.right, si.top, si.bottom);
     CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 24)];
     CGSize bs = badge ? [gBadge sizeThatFits:CGSizeZero] : CGSizeZero;
-    // Keep the entire pill inside the screen at portrait/narrow widths.
-    CGFloat reserved = badge ? 18 + 18 + 10 + bs.width + 14 : 18 + 18 + 10 + 18;
-    CGFloat labelWidth = MIN(ceil(ls.width), MAX(0, b.size.width - 16 - reserved));
-    CGFloat x = 18;
-    gDot.frame = CGRectMake(x, 15, 10, 10); x += 18;
-    gPillLabel.frame = CGRectMake(x, 8, labelWidth, 24); x += labelWidth + 10;
-    if (badge) {
-        gBadge.frame = CGRectMake(x, 8, bs.width, 24); x += bs.width + 14;
-    } else x += 18;
-    UIEdgeInsets si = gRoot.view.safeAreaInsets;
-    CGFloat w = x, h = 40;
-    CGPoint pos;
+    YMCCapsuleSize size = YMCCapsuleMeasure(area, ceil(ls.width), ceil(bs.width), badge, collapsed);
+    CGFloat cy = size.height / 2;
+    gDot.frame = CGRectMake(collapsed ? (size.width-10)/2 : 18, cy-5, 10, 10);
+    gPillLabel.frame = CGRectMake(36, cy-12, size.labelWidth, 24);
+    gBadge.frame = CGRectMake(46+size.labelWidth, cy-12, bs.width, 24);
+    gPillLabel.hidden = collapsed;
+    gBadge.hidden = collapsed || !size.showBadge;
+    CGPoint pos = CGPointMake(12, si.top + 6);
     NSArray *saved = [ud arrayForKey:kPosKey];
-    if (saved.count == 2) pos = CGPointMake([saved[0] doubleValue] * b.size.width, [saved[1] doubleValue] * b.size.height);
-    else pos = CGPointMake(12, si.top + 6);
-    if (collapsed) {
-        // у края торчит только язычок с индикатором состояния
-        w = kTabW;
-        gDot.frame = CGRectMake(dock > 0 ? 8 : kTabW - 18, 15, 10, 10);
-        pos.x = dock > 0 ? b.size.width - kPeek : -(kTabW - kPeek);
-    } else if (dock != 0) {
-        pos.x = dock > 0 ? b.size.width - w - 8 : 8;
-    } else {
-        pos.x = MAX(4, MIN(pos.x, b.size.width - w - 4));
+    if (saved.count == 2 && [saved[0] respondsToSelector:@selector(doubleValue)] && [saved[1] respondsToSelector:@selector(doubleValue)]) {
+        pos = CGPointMake([saved[0] doubleValue] * b.size.width, [saved[1] doubleValue] * b.size.height);
     }
-    pos.y = MAX(si.top, MIN(pos.y, b.size.height - h - si.bottom));
-    gPillLabel.alpha = collapsed ? 0 : 1;
-    gBadge.alpha = collapsed ? 0 : 1;
-    SetPillFrame(CGRectMake(pos.x, pos.y, w, h));
+    YMCCapsulePoint p = YMCCapsulePlace(area, size.width, size.height, pos.x, pos.y, (int)dock);
+    SetPillFrame(CGRectMake(p.x, p.y, size.width, size.height));
 }
 
 static void SetPillExpanded(BOOL e);
@@ -198,7 +189,8 @@ static void SchedulePillCollapse(void) {
 
 static void SetPillExpanded(BOOL e) {
     gPillExpanded = e;
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
+    if (UIAccessibilityIsReduceMotionEnabled()) LayoutPill();
+    else [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState animations:^{ LayoutPill(); } completion:nil];
     if (e) SchedulePillCollapse();
 }
@@ -666,21 +658,35 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     SetSheetOpen(!gSheetOpen);
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {
+        gPillDragging = YES;
+        [gCollapseTimer invalidate];
+    }
+    if (g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        gPillDragging = NO;
+        LayoutPill();
+        if (gPillExpanded) SchedulePillCollapse();
+        return;
+    }
+    CGRect bounds = gRoot.view.bounds;
+    UIEdgeInsets si = gRoot.view.safeAreaInsets;
+    YMCCapsuleArea area = YMCCapsuleAvailableArea(bounds.size.width, bounds.size.height, si.left, si.right, si.top, si.bottom);
     CGPoint t = [g translationInView:gRoot.view];
     [g setTranslation:CGPointZero inView:gRoot.view];
-    CGRect f = gPillHost.frame; f.origin.x += t.x; f.origin.y += t.y;
+    CGRect f = gPillHost.frame;
+    YMCCapsulePoint p = YMCCapsulePlace(area, f.size.width, f.size.height, f.origin.x+t.x, f.origin.y+t.y, 0);
+    f.origin = CGPointMake(p.x,p.y);
     SetPillFrame(f);
-    if (g.state == UIGestureRecognizerStateBegan) [gCollapseTimer invalidate];
-    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
-        CGRect b = gRoot.view.bounds;
-        CGFloat cx = CGRectGetMidX(f);
-        // утащили к краю — прячем за край, остаётся язычок; отпустили на экране — плашка остаётся на месте
-        NSInteger dock = cx < 56 ? -1 : (cx > b.size.width - 56 ? 1 : 0);
+    if (g.state == UIGestureRecognizerStateEnded) {
+        NSInteger dock = YMCCapsuleDock(area, f.size.width, f.origin.x);
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setInteger:dock forKey:kDockKey];
-        [ud setObject:@[@(f.origin.x / b.size.width), @(f.origin.y / b.size.height)] forKey:kPosKey];
+        if (bounds.size.width > 0 && bounds.size.height > 0)
+            [ud setObject:@[@(f.origin.x / bounds.size.width), @(f.origin.y / bounds.size.height)] forKey:kPosKey];
+        gPillDragging = NO;
         gPillExpanded = NO;
-        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{ LayoutPill(); } completion:nil];
+        if (UIAccessibilityIsReduceMotionEnabled()) LayoutPill();
+        else [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ LayoutPill(); } completion:nil];
         if (dock != 0) Haptic();
     }
 }
@@ -809,6 +815,7 @@ static void BuildUI(UIWindowScene *scene) {
 
     // плашка статуса: жидкое стекло, парит поверх приложения (уровень 3)
     gPillHost = [UIView new];
+    gPillHost.backgroundColor = UIColor.clearColor;
     M3Elevate(gPillHost, 3);  // тень снаружи, blur и блик внутри маски капсулы
     gPill = M3GlassCapsule();
     [gPillHost addSubview:gPill];
@@ -1016,6 +1023,7 @@ void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
     if (!safeMode) { InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);}); }
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { LayoutPill(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ EnsureWindow(); });
