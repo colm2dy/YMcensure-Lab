@@ -7,6 +7,7 @@ static NSString *const kGlassEnabled=@"ymc_native_glass_enabled";
 static const char kStyleState,kScanState;
 static NSHashTable<UIView *> *Styled;
 static NSHashTable<UIView *> *KnownRoots;
+static NSHashTable<UIView *> *KnownPlayerRoots;
 static NSMutableSet<NSString *> *Logged;
 static void (^Log)(NSString *);
 static BOOL Installed;
@@ -67,6 +68,32 @@ static NSSet<NSString *> *IDs(void){
         @"wave_screen_mini_player_like_button",@"wave_screen_mini_player_pause_button"
     ]];});return ids;
 }
+// Verified Maple 8.23 setting-button literals; only inside an already
+// observed native player controller's view. No speed/timer/download or
+// progress/timeline targets.
+static NSSet<NSString *> *PlayerSettingIDs(void){
+    static NSSet *ids;static dispatch_once_t once;
+    dispatch_once(&once,^{ids=[NSSet setWithArray:@[
+        @"setting_buttons_component_repeat_button",
+        @"setting_buttons_component_shuffle_button",
+        @"setting_buttons_component_lyrics_button"
+    ]];});return ids;
+}
+static BOOL IsPlayerScopeName(NSString *name){
+    return [name isEqualToString:@"MusicPlayerLandingMaple.PlayerViewController"]||
+           [name isEqualToString:@"MusicLegacyMaple.YPPlayerDetailsViewController"]||
+           [name isEqualToString:@"MusicLegacyMaple.YPGenerativePlayerViewController"];
+}
+static void RememberPlayerRoot(UIView *root){
+    if(!root)return;
+    if(!KnownPlayerRoots)KnownPlayerRoots=[NSHashTable weakObjectsHashTable];
+    [KnownPlayerRoots addObject:root];
+}
+static BOOL InKnownPlayerRoot(UIView *view){
+    for(NSUInteger depth=0;view&&depth<=14;depth++,view=view.superview)
+        if([KnownPlayerRoots containsObject:view])return YES;
+    return NO;
+}
 static BOOL IsHostContainerName(NSString *name){
     return ([name containsString:@"MusicPlayerLandingMaple"]&&[name containsString:@"PlayerNavBar"])
         || ([name containsString:@"MusicWaveScreenMaple"]&&[name containsString:@"WaveScreenNavigationBar"]);
@@ -74,6 +101,7 @@ static BOOL IsHostContainerName(NSString *name){
 static NSString *Target(UIView *view){
     NSString *identifier=view.accessibilityIdentifier;
     if([IDs() containsObject:identifier ?: @""])return identifier;
+    if([PlayerSettingIDs() containsObject:identifier?:@""]&&InKnownPlayerRoot(view))return identifier;
     NSString *name=NSStringFromClass(view.class);
     if([name isEqual:@"MusicLegacyMaple.MiniPlayerCapsuleView"] || [name isEqual:@"_TtC16MusicLegacyMaple21MiniPlayerCapsuleView"])return @"native_mini_player_capsule";
     // Only the specific host button type inside an observed host navigation bar,
@@ -98,6 +126,30 @@ static BOOL ExistingGlass(UIView *v,UIView *ours,NSUInteger depth){
         if([name containsString:@"LiquidGlassBackgroundView"])return YES;
         if(@available(iOS 26.0,*))if([child isKindOfClass:UIVisualEffectView.class]&&[((UIVisualEffectView *)child).effect isKindOfClass:UIGlassEffect.class])return YES;
         if(ExistingGlass(child,ours,depth+1))return YES;
+    }
+    return NO;
+}
+// Do not put a second independent lens over a parent capsule/material.
+// Inspect only the bounded ancestors of an already allowlisted target.
+static BOOL AncestorLens(UIView *view){
+    if(@available(iOS 26.0,*)){
+        UIView *childOnPath=view,*parent=view.superview;
+        for(NSUInteger depth=0;parent&&depth<14;depth++,childOnPath=parent,parent=parent.superview){
+            if([parent isKindOfClass:UIVisualEffectView.class]&&[((UIVisualEffectView *)parent).effect isKindOfClass:UIGlassEffect.class])return YES;
+            YMCGlassState *state=objc_getAssociatedObject(parent,&kStyleState);
+            if(state.added.superview==parent||[state.backgroundEffectView.effect isKindOfClass:UIGlassEffect.class])return YES;
+            if([parent isKindOfClass:UIButton.class]&&[((UIButton *)parent).configuration.background.visualEffect isKindOfClass:UIGlassEffect.class])return YES;
+            NSUInteger siblings=0;
+            for(UIView *sibling in parent.subviews){
+                if(++siblings>32)break;
+                if(sibling==childOnPath||sibling.hidden||sibling.alpha<.05||![sibling isKindOfClass:UIVisualEffectView.class])continue;
+                if(![((UIVisualEffectView *)sibling).effect isKindOfClass:UIGlassEffect.class])continue;
+                CGRect a=sibling.frame,b=parent.bounds;
+                if(fabs(a.origin.x-b.origin.x)<3&&fabs(a.origin.y-b.origin.y)<3&&
+                   fabs(a.size.width-b.size.width)<3&&fabs(a.size.height-b.size.height)<3)return YES;
+            }
+            if(parent==view.window)break;
+        }
     }
     return NO;
 }
@@ -163,7 +215,9 @@ static void Restore(UIView *v){
     YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
     if(s.configuredButton&&[v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
-        if(b.configuration&&EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)){
+        if(b.configuration&&EffectMatches(b.configuration.background.visualEffect,s.appliedEffect)&&
+           ColorMatches(b.configuration.background.backgroundColor,s.appliedConfigBackground)&&
+           ColorMatches(b.configuration.baseBackgroundColor,s.appliedBaseColor)){
             // Preserve any native state/title/icon changes made while glass was enabled.
             UIButtonConfiguration *current=[b.configuration copy];
             UIBackgroundConfiguration *background=[current.background copy];
@@ -199,6 +253,7 @@ static void YMCStyleNativeControl(UIView *v){
         if(!NativeGlassAllowed()){Restore(v);return;}
         NSString *identifier=Target(v);
         if(!identifier||!Fits(v,identifier)){Restore(v);return;}
+        if(([v isKindOfClass:UIControl.class]&&!((UIControl *)v).enabled)||AncestorLens(v)){Restore(v);return;}
         YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
         if(state){
             if(state.added){
@@ -226,7 +281,10 @@ static void YMCStyleNativeControl(UIView *v){
         if([v isKindOfClass:UIButton.class]){
             UIButton *b=(UIButton *)v;UIButtonConfiguration *configuration=b.configuration;
             if(configuration&&[configuration.background.visualEffect isKindOfClass:UIGlassEffect.class])return;
-            if(configuration && !configuration.background.image&&!configuration.background.customView){
+            // An explicit host image/custom background owns the backplate;
+            // an inserted effect behind it would be obscured or alter it.
+            if(configuration&&(configuration.background.image||configuration.background.customView))return;
+            if(configuration){
                 state=[YMCGlassState new];state.configuredButton=YES;
                 state.oldEffect=configuration.background.visualEffect;
                 state.oldBaseColor=configuration.baseBackgroundColor;
@@ -302,6 +360,7 @@ void YMCNativeGlassTestSetReduceTransparency(BOOL reduced){
     TestTransparency=reduced?1:0;
     RefreshNativeGlass();
 }
+void YMCNativeGlassTestMarkPlayerScope(UIView *root){RememberPlayerRoot(root);}
 #endif
 static void Schedule(UIView *root) {
     if(!root.window)return;
@@ -318,13 +377,14 @@ static void HookController(NSString *name) {
     Class cls=NSClassFromString(name);if(!cls||![cls isSubclassOfClass:UIViewController.class])return;
     SEL layout=@selector(viewDidLayoutSubviews);Method m=class_getInstanceMethod(cls,layout);if(!m)return;
     IMP old=method_getImplementation(m);
-    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc){((void(*)(id,SEL))old)(vc,layout);if([vc isMemberOfClass:cls]&&vc.isViewLoaded)Schedule(vc.view);});
+    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc){((void(*)(id,SEL))old)(vc,layout);if([vc isMemberOfClass:cls]&&vc.isViewLoaded){if(IsPlayerScopeName(name))RememberPlayerRoot(vc.view);Schedule(vc.view);}});
     if(!class_addMethod(cls,layout,hook,method_getTypeEncoding(m)))class_replaceMethod(cls,layout,hook,method_getTypeEncoding(m));
     SEL appear=@selector(viewDidAppear:);Method am=class_getInstanceMethod(cls,appear);if(!am)return;
     IMP previous=method_getImplementation(am);
     IMP a=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc,BOOL animated){
         ((void(*)(id,SEL,BOOL))previous)(vc,appear,animated);
         if([vc isMemberOfClass:cls]){
+            if(IsPlayerScopeName(name))RememberPlayerRoot(vc.view);
             Schedule(vc.view);__weak UIViewController *weak=vc;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(weak.viewIfLoaded.window)Schedule(weak.view);});
         }

@@ -8,4 +8,5 @@ void YMCNativeGlassStyleTree(UIView *root);
 
 #ifdef YMC_GLASS_TESTING
 void YMCNativeGlassTestSetReduceTransparency(BOOL reduced);
+void YMCNativeGlassTestMarkPlayerScope(UIView *root);
 #endif

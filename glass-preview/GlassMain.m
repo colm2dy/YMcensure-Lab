@@ -74,6 +74,74 @@ static NSUInteger AddedGlassCount(UIView *v){
     ]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=20;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],[stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[stack.widthAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor constant:-24]]];
 }
+- (void)checkScopedPlayerMaterials {
+    if(@available(iOS 26.0,*)){
+        UIView *scope=[[UIView alloc]initWithFrame:CGRectMake(0,0,320,250)];
+        [self.view addSubview:scope];YMCNativeGlassTestMarkPlayerScope(scope);
+        UIButton *outside=[self button:@"repeat" identifier:@"setting_buttons_component_repeat_button" width:52 height:52 yellow:NO];
+        outside.frame=CGRectMake(0,0,52,52);[self.view addSubview:outside];
+        NSArray *ids=@[@"setting_buttons_component_repeat_button",@"setting_buttons_component_shuffle_button",@"setting_buttons_component_lyrics_button"];
+        NSArray *symbols=@[@"repeat",@"shuffle",@"text.quote"];
+        NSMutableArray<UIButton *> *buttons=[NSMutableArray array];
+        for(NSUInteger i=0;i<ids.count;i++){
+            UIButton *b=[self button:symbols[i] identifier:ids[i] width:52 height:52 yellow:NO];
+            b.frame=CGRectMake(60*i,0,52,52);[scope addSubview:b];[buttons addObject:b];
+        }
+        UIButton *repeat=buttons.firstObject;repeat.selected=YES;
+        CGRect original=repeat.frame;NSSet *targets=repeat.allTargets;UIImage *icon=repeat.configuration.image;
+        UIButton *unknown=[self button:@"arrow.down" identifier:@"setting_buttons_component_download_button" width:52 height:52 yellow:NO];
+        unknown.frame=CGRectMake(180,0,52,52);[scope addSubview:unknown];
+        UISlider *timeline=[[UISlider alloc]initWithFrame:CGRectMake(0,58,200,44)];
+        timeline.accessibilityIdentifier=@"big_player_component_timeline_controller";[scope addSubview:timeline];
+
+        UIButton *shape=[self button:@"repeat" identifier:ids[0] width:52 height:52 yellow:NO];
+        UIButtonConfiguration *fixed=[shape.configuration copy];
+        UIBackgroundConfiguration *flat=[fixed.background copy];flat.cornerRadius=0;
+        fixed.cornerStyle=UIButtonConfigurationCornerStyleFixed;fixed.background=flat;
+        shape.configuration=fixed;shape.layer.cornerRadius=0;
+        shape.frame=CGRectMake(0,110,52,52);[scope addSubview:shape];
+
+        UIButton *custom=[self button:@"shuffle" identifier:ids[1] width:52 height:52 yellow:NO];
+        UIButtonConfiguration *customConfig=[custom.configuration copy];UIBackgroundConfiguration *customBg=[customConfig.background copy];
+        customBg.image=[UIImage systemImageNamed:@"square.fill"];customConfig.background=customBg;custom.configuration=customConfig;
+        custom.frame=CGRectMake(60,110,52,52);[scope addSubview:custom];
+
+        UIVisualEffectView *outer=[[UIVisualEffectView alloc]initWithEffect:[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular]];
+        outer.frame=CGRectMake(130,110,70,70);[scope addSubview:outer];
+        UIButton *inner=[self button:@"repeat" identifier:ids[0] width:52 height:52 yellow:NO];
+        inner.frame=CGRectMake(8,8,52,52);[outer.contentView addSubview:inner];
+
+        UIButton *reuse=[self button:@"repeat" identifier:ids[0] width:52 height:52 yellow:NO];
+        UIButtonConfiguration *initial=[reuse.configuration copy];UIBackgroundConfiguration *initialBg=[initial.background copy];
+        initialBg.visualEffect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+        initial.background=initialBg;reuse.configuration=initial;
+        reuse.frame=CGRectMake(210,110,52,52);[scope addSubview:reuse];
+        [scope layoutIfNeeded];[self.view layoutIfNeeded];
+        YMCNativeGlassStyleTree(self.view);
+        NSCAssert(AddedGlassCount(outside)==0,@"Player-setting identifier modified outside known scope");
+        for(UIButton *b in buttons)NSCAssert(AddedGlassCount(b)==1,@"Verified scoped player setting did not gain glass");
+        NSCAssert(repeat.selected&&CGRectEqualToRect(repeat.frame,original)&&[repeat.allTargets isEqual:targets]&&[repeat.configuration.image isEqual:icon],@"Selected player control lost native state/action/geometry");
+        NSInteger before=self.taps;[repeat sendActionsForControlEvents:UIControlEventTouchUpInside];NSCAssert(self.taps==before+1,@"Scoped repeat action lost");
+        repeat.enabled=NO;YMCNativeGlassStyleTree(scope);
+        NSCAssert(!repeat.enabled&&repeat.selected&&AddedGlassCount(repeat)==0,@"Disabled selected button lost native disabled appearance");
+        repeat.enabled=YES;YMCNativeGlassStyleTree(scope);
+        NSCAssert(AddedGlassCount(repeat)==1&&repeat.selected,@"Re-enabled selected button did not restore glass");
+        NSCAssert(AddedGlassCount(unknown)==0&&AddedGlassCount(timeline)==0,@"Unrequested download/timeline was modified");
+        NSCAssert(AddedGlassCount(shape)==0,@"Unknown fixed shape guessed");
+        NSCAssert(AddedGlassCount(custom)==0&&custom.configuration.background.image!=nil,@"Custom native backplate changed");
+        NSCAssert(AddedGlassCount(inner)==0&&[outer.effect isKindOfClass:UIGlassEffect.class],@"Nested second lens added");
+        NSCAssert(AddedGlassCount(reuse)==1,@"Restore regression control not styled");
+        // Replace the host's configuration while the mod's nil effect is
+        // active. Disabling glass must not resurrect the previous blur.
+        UIButtonConfiguration *replacement=[reuse.configuration copy];UIBackgroundConfiguration *replacementBg=[replacement.background copy];
+        replacementBg.visualEffect=nil;replacementBg.backgroundColor=UIColor.blueColor;
+        replacement.background=replacementBg;replacement.baseBackgroundColor=UIColor.greenColor;reuse.configuration=replacement;
+        YMCSetNativeGlassEnabled(NO);
+        NSCAssert(reuse.configuration.background.visualEffect==nil&&[reuse.configuration.background.backgroundColor isEqual:UIColor.blueColor]&&[reuse.configuration.baseBackgroundColor isEqual:UIColor.greenColor],@"Stale configuration restore overwrote host material");
+        [scope removeFromSuperview];[outside removeFromSuperview];
+        YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);
+    }
+}
 - (void)viewDidAppear:(BOOL)animated{
     [super viewDidAppear:animated];if(self.ran)return;self.ran=YES;
     [self.view layoutIfNeeded];
@@ -205,10 +273,11 @@ static NSUInteger AddedGlassCount(UIView *v){
     for(UIButton *b in self.targets)NSCAssert(AddedGlassCount(b)==0,@"reduced transparency left a native overlay");
     YMCNativeGlassTestSetReduceTransparency(NO);
     if(@available(iOS 26.0,*))for(UIButton *b in self.targets)NSCAssert(AddedGlassCount(b)==1,@"native glass not restored after accessibility change");
+    [self checkScopedPlayerMaterials];
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>
