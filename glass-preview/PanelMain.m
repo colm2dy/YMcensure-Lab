@@ -940,27 +940,27 @@ static void CheckImport(void) {
     UIVisualEffectView *materialView=capsule?gPill:gSheet;
     NSString *materialName=materialView.effect?NSStringFromClass(materialView.effect.class):@"nil";
     NSDictionary *metadata=@{
-        @"compatibility":@([NSBundle.mainBundle.infoDictionary[@"UIDesignRequiresCompatibility"] boolValue]),
+        @"compatibility":([NSBundle.mainBundle.infoDictionary[@"UIDesignRequiresCompatibility"] boolValue])?@YES:@NO,
         @"backdrop":Arg(@"--probe-green")?@"green":@"magenta",
         @"style":Arg(@"--light")?@"light":@"dark",
         @"surface":capsule?@"capsule":@"sheet",
         @"viewport":@[@(viewport.size.width),@(viewport.size.height)],
         @"rect":@[@(rect.origin.x),@(rect.origin.y),@(rect.size.width),@(rect.size.height)],
-        @"reduceTransparency":@(UIAccessibilityIsReduceTransparencyEnabled()),
+        @"reduceTransparency":(UIAccessibilityIsReduceTransparencyEnabled())?@YES:@NO,
         @"accessibilityContrast":@(gRoot.traitCollection.accessibilityContrast),
-        @"highAccessibilityContrast":@(gRoot.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh),
-        @"separateWindow":@(gWindow!=self.window),
+        @"highAccessibilityContrast":(gRoot.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh)?@YES:@NO,
+        @"separateWindow":(gWindow!=self.window)?@YES:@NO,
         @"overlayWindowLevel":@(gWindow.windowLevel),
         @"hostWindowLevel":@(self.window.windowLevel),
         @"rootAlpha":@(gRoot.view.alpha),@"windowAlpha":@(gWindow.alpha),
-        @"rootOpaque":@(gRoot.view.opaque),@"windowOpaque":@(gWindow.opaque),
+        @"rootOpaque":(gRoot.view.opaque)?@YES:@NO,@"windowOpaque":(gWindow.opaque)?@YES:@NO,
         @"rootBackgroundAlpha":@(CGColorGetAlpha(gRoot.view.backgroundColor.CGColor)),
         @"windowBackgroundAlpha":@(CGColorGetAlpha(gWindow.backgroundColor.CGColor)),
         @"scrimAlpha":@(gScrim.alpha),
         @"scrimBackgroundAlpha":@(CGColorGetAlpha(gScrim.backgroundColor.CGColor)),
         @"material":materialName,
         @"materialAlpha":@(materialView.alpha),
-        @"materialOpaque":@(materialView.opaque),
+        @"materialOpaque":(materialView.opaque)?@YES:@NO,
         @"materialContentBackgroundAlpha":@(materialView.contentView.backgroundColor?CGColorGetAlpha(materialView.contentView.backgroundColor.CGColor):0),
     };
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-probe.json"];

@@ -3,30 +3,44 @@
 import Foundation
 import AppKit
 
+// Older ObjC marker captures may box a C comparison as numeric 0/1.
+// Accept both JSON booleans and those two numeric values, reject others.
+@propertyWrapper struct ProbeBool: Decodable {
+    let wrappedValue: Bool
+    init(from decoder: Decoder) throws {
+        let c=try decoder.singleValueContainer()
+        if let value=try? c.decode(Bool.self){wrappedValue=value;return}
+        let number=try c.decode(Int.self)
+        guard number==0||number==1 else {
+            throw DecodingError.dataCorruptedError(in:c,debugDescription:"Expected Bool or 0/1")
+        }
+        wrappedValue=number==1
+    }
+}
 struct Marker: Decodable {
-    let compatibility: Bool
+    @ProbeBool var compatibility: Bool
     let backdrop: String
     let style: String
     let surface: String
     let viewport: [Double]
     let rect: [Double]
-    let reduceTransparency: Bool
+    @ProbeBool var reduceTransparency: Bool
     let accessibilityContrast: Int
-    let highAccessibilityContrast: Bool
-    let separateWindow: Bool
+    @ProbeBool var highAccessibilityContrast: Bool
+    @ProbeBool var separateWindow: Bool
     let overlayWindowLevel: Double
     let hostWindowLevel: Double
     let rootAlpha: Double
     let windowAlpha: Double
-    let rootOpaque: Bool
-    let windowOpaque: Bool
+    @ProbeBool var rootOpaque: Bool
+    @ProbeBool var windowOpaque: Bool
     let rootBackgroundAlpha: Double
     let windowBackgroundAlpha: Double
     let scrimAlpha: Double
     let scrimBackgroundAlpha: Double
     let material: String
     let materialAlpha: Double
-    let materialOpaque: Bool
+    @ProbeBool var materialOpaque: Bool
     let materialContentBackgroundAlpha: Double
 }
 struct Region {
@@ -112,7 +126,22 @@ func chroma(_ a: [Double]) -> [Double] {
     return a.map { $0 - average }
 }
 func roundTo(_ value: Double) -> Double { return (value * 1000).rounded() / 1000 }
-guard CommandLine.arguments.count == 2 else { throw ProbeError.invalid("Usage: ProbePixels <folder>") }
+guard CommandLine.arguments.count == 2 else { throw ProbeError.invalid("Usage: ProbePixels <folder>|--self-test") }
+if CommandLine.arguments[1]=="--self-test" {
+    let example="""
+    {"compatibility":true,"backdrop":"green","style":"dark","surface":"sheet","viewport":[402,874],"rect":[0,100,402,774],"reduceTransparency":false,"accessibilityContrast":0,"highAccessibilityContrast":0,"separateWindow":1,"overlayWindowLevel":2100,"hostWindowLevel":0,"rootAlpha":1,"windowAlpha":1,"rootOpaque":false,"windowOpaque":0,"rootBackgroundAlpha":0,"windowBackgroundAlpha":0,"scrimAlpha":1,"scrimBackgroundAlpha":0.18,"material":"UIGlassEffect","materialAlpha":1,"materialOpaque":1,"materialContentBackgroundAlpha":0}
+    """
+    let test=try JSONDecoder().decode(Marker.self,from:Data(example.utf8))
+    guard test.compatibility && !test.reduceTransparency && !test.highAccessibilityContrast &&
+        test.separateWindow && !test.rootOpaque && !test.windowOpaque && test.materialOpaque else {
+        throw ProbeError.invalid("Mixed Bool/number marker decode failed")
+    }
+    if (try? JSONDecoder().decode(ProbeBool.self,from:Data("2".utf8))) != nil {
+        throw ProbeError.invalid("Invalid marker number accepted")
+    }
+    print("PASS mixed Boolean/numeric marker decode and invalid-value rejection")
+    exit(0)
+}
 let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 var rows: [[String: Any]] = []
 var pairs: [[String: Any]] = []

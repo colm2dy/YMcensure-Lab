@@ -11,6 +11,9 @@ build="$PWD/build/compatibility-probe"
 out="$build/YMcensurePanelPreview.app"
 unsigned="$build/unsigned-panel"
 mkdir -p "$out"
+# Compile and validate the analyzer before spending simulator time.
+xcrun swiftc -framework AppKit ProbePixels.swift -o "$build/probe-pixels"
+"$build/probe-pixels" --self-test | tee "$build/analyzer-self-test.txt"
 # One compilation only; each variant gets the identical unsigned executable.
 xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=17.0 -fobjc-arc -Wall -DYMC_GLASS_TESTING=1 \
   -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework AVFoundation -framework UniformTypeIdentifiers \
@@ -66,5 +69,5 @@ for flag in false true; do
         done
     done
 done
-xcrun swift ProbePixels.swift "$build" > "$build/pixel-report.json"
+"$build/probe-pixels" "$build" > "$build/pixel-report.json"
 cat "$build/pixel-report.json"
