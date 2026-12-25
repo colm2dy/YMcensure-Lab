@@ -911,7 +911,10 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
 
 - (void)restoreLyricsPickerWindow {
     UIWindow *previous=self.lyricsPickerPreviousWindow;self.lyricsPickerPreviousWindow=nil;
-    if(previous)[previous makeKeyWindow];
+    // A late picker callback may belong to a scene that has disconnected.
+    // Do not make that obsolete window key in a replacement scene.
+    if(previous.windowScene&&previous.windowScene==gWindow.windowScene&&
+       previous.windowScene.activationState!=UISceneActivationStateUnattached)[previous makeKeyWindow];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     if(controller!=self.lyricsPickerController)return;
@@ -1086,6 +1089,7 @@ static UIStackView *FieldStack(NSArray<UIView *> *fields) {
     SetSheetOpen(!gSheetOpen);
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
+    if(g.view!=gPill)return; // late gesture callbacks from a retired overlay
     if (g.state == UIGestureRecognizerStateBegan) {
         gPillDragging = YES;
         [gCollapseTimer invalidate];
@@ -1238,10 +1242,56 @@ static BOOL UpdateExtrasUI(void) {
     return YES;
 }
 
-static void BuildUI(UIWindowScene *scene) {
-    // A rebuilt window cannot inherit the previous sheet animation target.
+// Rebuilding a detached overlay is not a process restart. Retire only
+// the old view hierarchy/transient presentation state; leave saved settings,
+// list/analytics state and any in-flight import token/result intact.
+static void ResetOverlayForRebuild(void) {
     ++gSheetTransitionGeneration;
     gSheetTransitionPending=NO;gSheetOpen=NO;
+    YMCWindow *oldWindow=gWindow;
+    YMCRoot *oldRoot=gRoot;
+    if(!oldWindow)return;
+    oldRoot.onLayout=nil;oldRoot.onEscape=nil;
+    gPillHost.onActivate=nil;
+    for(UIGestureRecognizer *gesture in [gPill.gestureRecognizers copy])[gPill removeGestureRecognizer:gesture];
+    for(UIGestureRecognizer *gesture in [gScrim.gestureRecognizers copy])[gScrim removeGestureRecognizer:gesture];
+    [gCollapseTimer invalidate];gCollapseTimer=nil;
+    gPillDragging=NO;gPillExpanded=NO;
+
+    // A custom dialog belongs to the outgoing window. Drop its callback
+    // rather than invoking it or restoring an obsolete scene's key window.
+    UIView *oldDialog=gDlg;
+    gDlg=nil;gDlgField=nil;gDlgHandler=nil;gPrevKey=nil;
+    oldDialog.userInteractionEnabled=NO;
+    oldDialog.accessibilityElementsHidden=YES;
+    [oldDialog endEditing:YES];[oldDialog removeFromSuperview];
+
+    // Clear references before the new root can perform its initial layout.
+    // Keep process-lifetime extras dirty/scheduled state; its one observer
+    // continues to service the new hierarchy.
+    gWindow=nil;gRoot=nil;gPillHost=nil;gPill=nil;gDot=nil;gPillLabel=nil;gBadge=nil;
+    gScrim=nil;gSheet=nil;gStatusCard=nil;gScroll=nil;gStack=nil;
+    gStatusTitle=nil;gStatusSub=nil;gSheetTitle=nil;
+    gAnalyticsCountLabel=nil;gAnalyticsScopeLabel=nil;
+    gPanelTransparencyHint=nil;gPanelTransparencyTitle=nil;gPanelTransparencyValue=nil;
+    gPanelTransparencyHeader=nil;gPanelTransparencySlider=nil;
+    gSwMain=nil;gSwRevive=nil;gSwMarks=nil;gSwBlock=nil;gSwGlass=nil;
+    gInfoRow=nil;gInfoFill=nil;gInfoSig=nil;
+    gSettingsButtons=nil;gSettingsPairs=nil;gSettingsSwitchRows=nil;
+    gSettingsAuthor=nil;gSettingsChannel=nil;gLyricsImportButton=nil;gLyricsImportStatus=nil;
+
+    // Do not dismiss or explicitly tear down a native presentation (such
+    // as a document picker); UIKit owns its scene lifecycle and any import
+    // completion remains associated with its existing generation.
+    if(!oldRoot.presentedViewController){
+        oldWindow.hidden=YES;
+        oldWindow.rootViewController=nil;
+        oldWindow.windowScene=nil;
+    }
+}
+
+static void BuildUI(UIWindowScene *scene) {
+    ResetOverlayForRebuild();
     gWindow = [[YMCWindow alloc] initWithWindowScene:scene];
     gWindow.windowLevel = UIWindowLevelAlert + 100;
     gWindow.backgroundColor = UIColor.clearColor;
@@ -1463,14 +1513,19 @@ static void BuildUI(UIWindowScene *scene) {
 }
 
 static void EnsureWindow(void) {
-    if (gWindow && gWindow.windowScene.activationState != UISceneActivationStateUnattached) return;
-    UIWindowScene *scene = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if ([s isKindOfClass:[UIWindowScene class]] && s.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)s; break; }
+    UIWindowScene *scene=nil;
+    for(UIScene *candidate in UIApplication.sharedApplication.connectedScenes){
+        if([candidate isKindOfClass:UIWindowScene.class]&&candidate.activationState==UISceneActivationStateForegroundActive){scene=(UIWindowScene *)candidate;break;}
     }
-    if (!scene) return;
+    if(!scene)return;
+    // windowScene is weak and nullable. Messaging nil for its scalar
+    // activation state yields zero, which is not the Unattached enum.
+    // Reuse only an overlay explicitly attached to the current scene.
+    UIWindowScene *attached=gWindow.windowScene;
+    if(gWindow&&attached&&attached==scene)return;
     BuildUI(scene);
 }
+
 
 #pragma mark - какой трек играет (значок «оригинал»)
 

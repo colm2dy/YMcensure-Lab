@@ -41,6 +41,7 @@ capture(){
 capture capsule --capsule
 capture portrait
 capture transition --transition
+capture rebuild --rebuild
 capture sheet-light --light
 capture analytics --analytics
 capture status-ready --status-ready

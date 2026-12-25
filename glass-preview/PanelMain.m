@@ -623,6 +623,102 @@ static void CheckRapidSheetTransitions(void (^done)(NSString *)) {
         });
     });
 }
+static void PrepareRebuiltFixture(void) {
+    gRoot.view.userInteractionEnabled=NO;
+    gRoot.overrideUserInterfaceStyle=Arg(@"--light")?UIUserInterfaceStyleLight:UIUserInterfaceStyleDark;
+    if(@available(iOS 17.0,*))gRoot.traitOverrides.preferredContentSizeCategory=Arg(@"--large")?UIContentSizeCategoryAccessibilityExtraExtraExtraLarge:UIContentSizeCategoryLarge;
+    FlushLayout();
+}
+static NSUInteger OverlayCount(UIWindowScene *scene) {
+    NSUInteger count=0;
+    for(UIWindow *window in scene.windows)if([window isKindOfClass:YMCWindow.class]&&window.windowScene==scene)count++;
+    return count;
+}
+static void CheckFreshOverlay(YMCWindow *previous,UIWindowScene *scene,CGFloat selection,NSUInteger chips) {
+    NSCAssert(gWindow!=previous&&gWindow.windowScene==scene&&OverlayCount(scene)==1,@"EnsureWindow did not recreate exactly one attached overlay");
+    NSCAssert(!gSheetOpen&&!gSheetTransitionPending&&gSheet.hidden&&gScrim.hidden&&UnderlyingFocusTarget()==gPillHost,@"Rebuilt overlay did not start closed and focusable");
+    NSCAssert(!CGRectIsEmpty(gPillHost.frame)&&!gPillDragging&&!gPillExpanded&&!gCollapseTimer,@"Retired capsule state affected rebuilt UI");
+    CheckCapsule();
+    NSCAssert(fabs(gScroll.contentOffset.y)<1,@"New sheet inherited previous scroll offset");
+    NSCAssert(gInfoRow.arrangedSubviews.count==chips&&gInfoFill.superview==gInfoRow,@"Rebuilt status chips were not populated");
+    CheckSliderValue(selection);
+    YMCWindow *replacement=gWindow;
+    EnsureWindow();EnsureWindow();
+    NSCAssert(gWindow==replacement&&OverlayCount(scene)==1,@"Repeated EnsureWindow duplicated overlay");
+}
+static void CheckOverlayRebuild(void (^done)(NSString *)) {
+    MoveTransparency(.37125);
+    CGFloat selection=PanelTransparencyChoice();
+    YMCWindow *previous=gWindow;
+    YMCRoot *previousRoot=gRoot;
+    UIWindowScene *scene=previous.windowScene;
+    UIScrollView *oldScroll=gScroll;
+    UIStackView *oldInfo=gInfoRow;
+    NSString *oldSignature=[gInfoSig copy];
+    NSUInteger chips=oldInfo.arrangedSubviews.count;
+    NSCAssert(chips>1&&scene.activationState==UISceneActivationStateForegroundActive,@"Fixture needs initialized chips and active scene");
+    CGFloat maxOffset=MAX(0,gScroll.contentSize.height-gScroll.bounds.size.height);
+    [gScroll setContentOffset:CGPointMake(0,MIN(80,maxOffset/2)) animated:NO];
+    NSCAssert(gScroll.contentOffset.y>1,@"Fixture needs nonzero old scroll");
+
+    // Exercise active local import presentation state without entering a
+    // picker, touching a database, or running its backend.
+    YMCImportPresentation saved=gLyricsImport;
+    NSString *savedMessage=gLyricsImportMessage;
+    uint64_t token=YMCImportBegin(&gLyricsImport);
+    NSCAssert(token&&YMCImportPicked(&gLyricsImport,token),@"Synthetic reading import not established");
+    FlushLayout();
+
+    __block BOOL oldHandlerCalled=NO;
+    UITextField *field=Field(@"DEMO",@"Локальное поле",UIKeyboardTypeDefault);
+    ShowDialog(@"DEMO",@"Локальная проверка отсоединения",field,@[@"OK"],^(NSInteger index){oldHandlerCalled=YES;});
+    UIView *oldDialog=gDlg;
+    NSCAssert(oldDialog&&gDlgField==field,@"Expected inert custom dialog before detachment");
+    gPillDragging=YES;gPillExpanded=YES;SchedulePillCollapse();
+
+    // Apple documents setting this property to nil to detach a window.
+    // The host scene itself remains active and untouched.
+    previous.windowScene=nil;
+    NSCAssert(previous.windowScene==nil,@"Overlay did not detach");
+    EnsureWindow();PrepareRebuiltFixture();
+    CheckFreshOverlay(previous,scene,selection,chips);
+    NSCAssert(gRoot!=previousRoot&&gScroll!=oldScroll&&gInfoRow!=oldInfo&&[gInfoSig isEqualToString:oldSignature],@"Old window view/cache reused instead of rebuilt");
+    NSCAssert(!previousRoot.onLayout&&!previousRoot.onEscape&&!previous.rootViewController,@"Retired root retained active callbacks/hierarchy");
+    NSCAssert(!gDlg&&!gDlgField&&!gDlgHandler&&!gPrevKey&&!oldDialog.superview&&!oldHandlerCalled,@"Retired custom dialog or key-window state survived");
+    NSCAssert(gLyricsImport.generation==token&&YMCImportBusy(gLyricsImport)&&!gLyricsImportButton.enabled&&!gLyricsImportStatus.hidden,@"Rebuild lost active import generation/presentation");
+    gLyricsImport=saved;gLyricsImportMessage=savedMessage;FlushLayout();
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        NSCAssert(!field.isFirstResponder&&!oldHandlerCalled&&!gDlg,@"Old delayed autofocus/callback escaped its retired dialog");
+        NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Recreated capsule did not open its own sheet");
+        FlushLayout();
+
+        // An inert UIKit modal exercises the non-destructive native
+        // presentation branch without a document picker or backend action.
+        YMCWindow *nativeWindow=gWindow;
+        YMCRoot *nativeRoot=gRoot;
+        UIViewController *modal=[UIViewController new];
+        modal.modalPresentationStyle=UIModalPresentationPageSheet;
+        modal.view.backgroundColor=M3(@"surface");
+        [nativeRoot presentViewController:modal animated:NO completion:^{
+            NSCAssert(nativeRoot.presentedViewController==modal,@"Native modal fixture not presented");
+            nativeWindow.windowScene=nil;
+            BOOL retainedByUIKit=nativeRoot.presentedViewController==modal;
+            EnsureWindow();PrepareRebuiltFixture();
+            CheckFreshOverlay(nativeWindow,scene,selection,chips);
+            void (^finish)(void)=^{
+                nativeWindow.hidden=YES;nativeWindow.rootViewController=nil;
+                NSCAssert([gPillHost accessibilityActivate]&&gSheetOpen,@"Second rebuilt overlay could not open");
+                FlushLayout();
+                done([NSString stringWithFormat:@" detached/rebuilt overlay twice, chips and fractional slider preserved, active synthetic import retained, native UIKit modal after detach=%@",retainedByUIKit?@"retained":@"dismissed by UIKit"]);
+            };
+            if(retainedByUIKit&&nativeRoot.presentedViewController==modal){
+                NSCAssert(nativeWindow.rootViewController==nativeRoot,@"Rebuild destructively removed an active native presentation");
+                [modal dismissViewControllerAnimated:NO completion:finish]; // fixture cleanup only
+            }else finish();
+        }];
+    });
+}
 static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && gLyricsImportStatus.hidden,@"Initial import UI wrong");
     uint64_t token=YMCImportBegin(&gLyricsImport);
@@ -732,6 +828,8 @@ static void CheckImport(void) {
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
     }else if(Arg(@"--transition")){
         CheckRapidSheetTransitions(^(NSString *result){[self finishPanelChecks:result];});
+    }else if(Arg(@"--rebuild")){
+        CheckOverlayRebuild(^(NSString *result){[self finishPanelChecks:result];});
     }else [self finishPanelChecks:@""];
 }
 - (void)finishPanelChecks:(NSString *)extrasResult {
