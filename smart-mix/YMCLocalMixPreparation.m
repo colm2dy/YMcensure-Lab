@@ -20,15 +20,10 @@ static BOOL AllowedFormat(AVAudioFile *file) {
         f.channelCount>=1 && f.channelCount<=2;
 }
 
-static AVAudioPCMBuffer *Slice(AVAudioFile *file, double start, AVAudioFrameCount count,
+static AVAudioPCMBuffer *Slice(AVAudioFile *file, AVAudioFramePosition first, AVAudioFrameCount count,
                                 YMCMixCancelled stop, NSError **error) {
     double sr=file.processingFormat.sampleRate;
-    double pos=start*sr;
-    // Conservative upper bound before llround: no unstable frame offsets for pathological headers.
-    if(!isfinite(pos)||pos<0||pos>0x1p52||count==0||count>6*sr) {
-        *error=Problem(4,@"Invalid slice geometry");return nil;
-    }
-    AVAudioFramePosition first=llround(pos);
+    if(first<0||count==0||count>6*sr){*error=Problem(4,@"Invalid slice geometry");return nil;}
     if(first>file.length || count>file.length-first) {
         *error=Problem(4,@"Slice or lookahead exceeds source");return nil;
     }
@@ -52,7 +47,7 @@ static AVAudioPCMBuffer *Slice(AVAudioFile *file, double start, AVAudioFrameCoun
 }
 
 static AVAudioPCMBuffer *Prepare(YMCNativeQueueCandidate *pair, YMCLocalMediaStore *store,
-                                  YMCLocalMixTicket *ticket, YMCMixPlan *plan, NSError **err) {
+                                  YMCLocalMixTicket *ticket, YMCMixPlan *plan, YMCTransitionTimeline *timeline, NSError **err) {
     YMCMixCancelled stop=^BOOL{ return ticket.isCancelled; };
     if(stop()){*err=Problem(2,@"Cancelled");return nil;}
     if(![pair filesStillMatchStore:store]){*err=Problem(3,@"Imported pair changed");return nil;}
@@ -78,13 +73,41 @@ static AVAudioPCMBuffer *Prepare(YMCNativeQueueCandidate *pair, YMCLocalMediaSto
     }
     double sr=a.processingFormat.sampleRate;
     AVAudioFrameCount frames=(AVAudioFrameCount)llround(sr*plan->seconds);
-    BOOL stretch=fabs(plan->incomingRate-1)>1e-8;
-    AVAudioFrameCount needed=(AVAudioFrameCount)(ceil(frames*plan->incomingRate)+(stretch?ceil(.5*sr):0));
-    AVAudioPCMBuffer *out=Slice(a,plan->outgoingStart,frames,stop,err);
+    YMCTransitionTimeline geometry;
+    if(!YMCBuildTransitionTimeline(*plan,sr,a.length,b.length,frames,&geometry)){
+        *err=Problem(4,@"Transition or lookahead would exceed source");return nil;
+    }
+    AVAudioPCMBuffer *out=Slice(a,geometry.outgoingStartFrame,frames,stop,err);
     if(!out)return nil;
-    AVAudioPCMBuffer *in=Slice(b,plan->incomingStart,needed,stop,err);
+    AVAudioPCMBuffer *in=Slice(b,geometry.incomingStartFrame,
+        (AVAudioFrameCount)(geometry.incomingReadEndFrame-geometry.incomingStartFrame),stop,err);
     if(!in)return nil;
-    return YMCRenderVerifiedLocalOverlap(out,in,*plan,stop,NULL,err);
+    YMCMixAlignment measured={0};
+    AVAudioPCMBuffer *pcm=YMCRenderVerifiedLocalOverlap(out,in,*plan,stop,&measured,err);
+    if(!pcm){
+        if([(*err).domain isEqualToString:@"YMC.LocalOverlap"]&&(*err).code==5){
+            NSMutableDictionary *details=[(*err).userInfo mutableCopy];
+            details[@"alignmentDelay"]=@(measured.delay);
+            details[@"alignmentCorrelation"]=@(measured.correlation);
+            details[@"alignmentMargin"]=@(measured.margin);
+            details[@"alignmentPeakCount"]=@(measured.peakCount);
+            details[@"alignmentMaxDeviation"]=@(measured.maxDeviation);
+            *err=[NSError errorWithDomain:(*err).domain code:(*err).code userInfo:details];
+        }
+        return nil;
+    }
+    if(stop()){*err=Problem(2,@"Cancelled");return nil;}
+    // Use actual returned PCM length, which must agree with the decoded geometry.
+    if(pcm.frameLength!=geometry.outputFrames){
+        *err=Problem(4,@"Actual overlap length disagrees with source geometry");return nil;
+    }
+    // Rebuild the published timeline from the observed returned frame count;
+    // the same builder ensures it cannot claim a different slice than the input.
+    if(!YMCBuildTransitionTimeline(*plan,sr,a.length,b.length,pcm.frameLength,timeline)){
+        *err=Problem(4,@"Actual overlap timeline is outside source bounds");return nil;
+    }
+    timeline->alignment=measured;
+    return pcm;
 }
 
 YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue,YMCLocalMediaStore *store,
@@ -100,7 +123,7 @@ YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue,YMCLocalM
     }
     if(!pair){
         NSError *why=Problem(1,@"Missing eligible pair, busy, or not on main");
-        dispatch_async(dispatch_get_main_queue(),^{ completion(nil,(YMCMixPlan){0},why); });
+        dispatch_async(dispatch_get_main_queue(),^{ completion(nil,(YMCMixPlan){0},(YMCTransitionTimeline){0},why); });
         return ticket;
     }
     occupied=YES;
@@ -108,9 +131,10 @@ YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue,YMCLocalM
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{ @autoreleasepool {
         NSError *err=nil;
         YMCMixPlan plan={0};
+        YMCTransitionTimeline timeline={0};
         AVAudioPCMBuffer *pcm=nil;
         @try {
-            pcm=Prepare(pair,store,ticket,&plan,&err);
+            pcm=Prepare(pair,store,ticket,&plan,&timeline,&err);
         } @catch (NSException *exception) {
             err=Problem(4,@"Offline decoder or renderer raised an exception");
             pcm=nil;
@@ -128,7 +152,7 @@ YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue,YMCLocalM
                     why=Problem(3,@"Queue identity could not be revalidated");
                 }
             }
-            completion(why?nil:pcm,why?(YMCMixPlan){0}:plan,why);
+            completion(why?nil:pcm,why?(YMCMixPlan){0}:plan,why?(YMCTransitionTimeline){0}:timeline,why);
         });
     }});
     return ticket;

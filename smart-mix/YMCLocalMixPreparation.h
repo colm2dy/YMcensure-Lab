@@ -1,5 +1,6 @@
 #import "YMCNativeQueueCandidate.h"
 #import "YMCLocalOverlap.h"
+#import "YMCTransitionTimeline.h"
 
 NS_ASSUME_NONNULL_BEGIN
 // Lab entry point only. No output file, session, host queue mutation, or playback.
@@ -10,7 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)cancel;
 @end
 typedef void (^YMCPreparedLocalMix)(AVAudioPCMBuffer * _Nullable buffer, YMCMixPlan plan,
-                                    NSError * _Nullable error);
+                                    YMCTransitionTimeline timeline, NSError * _Nullable error);
 YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue, YMCLocalMediaStore *store,
                                                   YMCPreparedLocalMix completion);
 NS_ASSUME_NONNULL_END

@@ -20,6 +20,8 @@ jobs:
           /tmp/ymc-alignment
           cc -std=c11 -O2 -Wall -Wextra -Werror test_queue_gate.c -o /tmp/ymc-queue-gate
           /tmp/ymc-queue-gate
+          cc -std=c11 -O2 -Wall -Wextra -Werror test_transition_timeline.c -lm -o /tmp/ymc-timeline
+          /tmp/ymc-timeline
       - run: |
           cd smart-mix
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCFileMixAnalysis.m test_file_analysis.m -o /tmp/ymc-file-analysis
