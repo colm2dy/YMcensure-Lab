@@ -36,9 +36,10 @@ static NSUInteger AddedGlassCount(UIView *v){
 @interface GlassAXProbeRoot : UIView
 @property(nonatomic,strong) NSArray *fixtureElements;
 @property(nonatomic) NSUInteger fixtureReads;
+@property(nonatomic) BOOL expireOnRead;
 @end
 @implementation GlassAXProbeRoot
-- (NSArray *)accessibilityElements { self.fixtureReads++;return self.fixtureElements; }
+- (NSArray *)accessibilityElements { self.fixtureReads++;if(self.expireOnRead)YMCNativeGlassTestFinishDiagnostics();return self.fixtureElements; }
 @end
 @interface GlassFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *targets;
@@ -251,7 +252,12 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSUInteger emptyBefore=emptyScope.fixtureReads;
         YMCNativeGlassStyleTree(emptyScope);YMCNativeGlassStyleTree(emptyScope);YMCNativeGlassStyleTree(emptyScope);
         NSCAssert(emptyScope.fixtureReads==emptyBefore+2,@"Persistent empty AX probe must stop after two reads");
-        YMCNativeGlassTestFinishDiagnostics();
+        GlassAXProbeRoot *expiryScope=[[GlassAXProbeRoot alloc]initWithFrame:CGRectMake(0,285,100,30)];[self.view addSubview:expiryScope];
+        UIAccessibilityElement *expired=[[UIAccessibilityElement alloc]initWithAccessibilityContainer:expiryScope];
+        expired.accessibilityIdentifier=@"big_player_component_track_lyrics";expiryScope.fixtureElements=@[expired];
+        expiryScope.expireOnRead=YES;YMCNativeGlassTestMarkPlayerScope(expiryScope);
+        YMCNativeGlassStyleTree(expiryScope);
+        NSCAssert(!YMCNativeGlassDiagnosticsRunning(),@"Injected getter expiry was not applied");
         NSString *report=YMCNativeGlassDiagnosticsReport();
         NSCAssert(!YMCNativeGlassDiagnosticsRunning()&&[report containsString:@"direct-stack-candidate"]&&
             [report containsString:@"missing-UIView"],@"Known direct stack vs absent UIKit row not distinguished");
@@ -268,10 +274,13 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSCAssert([report containsString:@"partial-viewport:"]&&[report containsString:@"offscreen-viewport: 3"]&&
             [report containsString:@"with-id:"]&&[report containsString:@"without-id:"]&&
             [report containsString:@"nonUIView-with-id:"],@"Missing root/UIView/AX aggregate coverage");
+        NSCAssert(![report containsString:@"big_player_component_track_lyrics:"],@"AX getter result was processed after diagnostic expiry");
+        NSCAssert([report containsString:@"near-full: ≥85% ширины и высоты окна"]&&[report containsString:@"ancestor-chain-flags-clear"],
+            @"Coverage legend must distinguish bounds and ancestor flags from visible pixels");
         NSCAssert(![report containsString:@"NEVER_"],@"Diagnostic retained unknown UI/AX ID, label or placeholder text");
         NSCAssert(row.arrangedSubviews.count==3,@"Diagnostic inserted an unverified fourth button");
         [scope removeFromSuperview];[axScope removeFromSuperview];[outside removeFromSuperview];
-        [retryScope removeFromSuperview];[emptyScope removeFromSuperview];
+        [retryScope removeFromSuperview];[emptyScope removeFromSuperview];[expiryScope removeFromSuperview];
     }
 }
 - (void)viewDidAppear:(BOOL)animated{

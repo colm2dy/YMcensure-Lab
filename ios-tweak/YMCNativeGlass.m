@@ -159,7 +159,7 @@ static void NoteRootCoverage(UIView *root){
         if(ancestor.hidden||ancestor.alpha<.05)obscured=YES;
         if(ancestor==window)break;
     }
-    Bump(DiagRootCoverage,obscured?@"hidden-ancestor":(ancestor==window?@"ancestor-chain-visible":@"ancestor-depth-unknown"));
+    Bump(DiagRootCoverage,obscured?@"hidden-ancestor":(ancestor==window?@"ancestor-chain-flags-clear":@"ancestor-depth-unknown"));
     CGRect viewport=window.bounds,frame=[root convertRect:root.bounds toView:window];
     CGRect overlap=CGRectIntersection(viewport,frame);
     if(CGRectIsEmpty(viewport)||!isfinite(viewport.size.width)||!isfinite(viewport.size.height)||
@@ -167,7 +167,7 @@ static void NoteRootCoverage(UIView *root){
         Bump(DiagRootCoverage,@"viewport-unknown");
     else if(CGRectIsNull(overlap)||CGRectIsEmpty(overlap))Bump(DiagRootCoverage,@"offscreen-viewport");
     else if(overlap.size.width>=viewport.size.width*.85&&overlap.size.height>=viewport.size.height*.85)
-        Bump(DiagRootCoverage,@"full-viewport");
+        Bump(DiagRootCoverage,@"near-full-viewport-85pct");
     else Bump(DiagRootCoverage,@"partial-viewport");
 }
 static void NoteVisitedView(UIView *view,NSString *identifier){
@@ -294,6 +294,7 @@ static void ProbeExplicitAX(UIView *root,NSSet<NSString *> *matchedViews){
     if(DiagAXReads<9999)DiagAXReads++;
     if(retry&&DiagAXRetries<9999)DiagAXRetries++;
     NSArray *elements=root.accessibilityElements;
+    if(!YMCNativeGlassDiagnosticsRunning())return; // getter may outlast the session
     BOOL missing=!elements||([elements isKindOfClass:NSArray.class]&&!elements.count);
     if(missing||![elements isKindOfClass:NSArray.class]){
         if(DiagAXUnavailable<9999)DiagAXUnavailable++;
@@ -313,7 +314,7 @@ NSString *YMCNativeGlassDiagnosticsReport(void){
     [report appendString:@"\nУстановленные области (вызовы):\n"];
     for(NSString *name in [InstalledScopes.allObjects sortedArrayUsingSelector:@selector(compare:)])
         [report appendFormat:@"%@: %@\n",name,DiagScopes[name]?:@0];
-    [report appendString:@"\nОкно/охват корня (счётчики проходов, не доказательство видимости):\n"];
+    [report appendString:@"\nОкно/охват корня (счётчики проходов, не доказательство видимости; near-full: ≥85% ширины и высоты окна, ancestor-chain-flags-clear: проверенные флаги hidden/alpha без скрытия):\n"];
     AppendCounts(report,DiagRootCoverage);
     [report appendString:@"\nПосещённые UIView в этих проходах (типы UIKit, наличие ID без его значения):\n"];
     AppendCounts(report,DiagViewCoverage);
