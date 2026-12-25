@@ -282,7 +282,7 @@ static void CheckAnalyticsBreakdown(void) {
     NSCAssert([gAnalyticsCountLabel.text isEqualToString:@"За этот запуск · заблокировано попыток: 0"],@"Zero privacy counter missing");
     NSString *scope=gAnalyticsScopeLabel.text;
     NSCAssert([scope containsString:@"2 известных семейства"]&&[scope containsString:@"4 доменных правила"]&&
-        [scope containsString:@"AppMetrica и Метрика"]&&[scope containsString:@"не число уникальных трекеров"]&&
+        [scope containsString:@"AppMetrica и Метрика"]&&[scope containsString:@"Счётчик показывает попытки запросов"]&&[scope containsString:@"не число уникальных трекеров"]&&
         [scope containsString:@"Рекламные события отдельно не определяются"]&&
         [scope containsString:@"не гарантия блокировки всей рекламы"],@"Privacy scope overstated or ambiguous");
     NSArray *oldChips=[gInfoRow.arrangedSubviews copy];
@@ -298,8 +298,21 @@ static void CheckAnalyticsBreakdown(void) {
         CGFloat required=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
         NSCAssert(label.bounds.size.height>=required-1,@"Privacy detail text clipped");
         CGRect rect=[label convertRect:label.bounds toView:gScroll];
-        [gScroll scrollRectToVisible:rect animated:NO];
-        NSCAssert(CGRectContainsRect(CGRectInset(gScroll.bounds,-1,-1),[label convertRect:label.bounds toView:gScroll]),@"Privacy detail not reachable");
+        CGFloat viewport=MAX(1,gScroll.bounds.size.height-gScroll.adjustedContentInset.top-gScroll.adjustedContentInset.bottom);
+        if(rect.size.height<=viewport) {
+            [gScroll scrollRectToVisible:rect animated:NO];
+            NSCAssert(CGRectContainsRect(CGRectInset(gScroll.bounds,-1,-1),[label convertRect:label.bounds toView:gScroll]),@"Privacy detail not reachable");
+        }else{
+            // At the largest text sizes, a full paragraph can legitimately
+            // exceed the viewport. Verify both edges instead of reducing type.
+            CGFloat slice=MIN(24,viewport/2);
+            CGRect start=CGRectMake(rect.origin.x,CGRectGetMinY(rect),rect.size.width,slice);
+            CGRect end=CGRectMake(rect.origin.x,CGRectGetMaxY(rect)-slice,rect.size.width,slice);
+            for(NSValue *edge in @[[NSValue valueWithCGRect:start],[NSValue valueWithCGRect:end]]){
+                [gScroll scrollRectToVisible:edge.CGRectValue animated:NO];
+                NSCAssert(CGRectContainsRect(CGRectInset(gScroll.bounds,-1,-1),edge.CGRectValue),@"Privacy paragraph edge is not reachable");
+            }
+        }
     }
     [gScroll setContentOffset:CGPointZero animated:NO];
 }

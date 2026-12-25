@@ -1177,7 +1177,7 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *swBlock=SwitchRow(@"Блокировать аналитику",@"Блокирует запросы к известным доменам AppMetrica и Метрики",gSwBlock);
     gAnalyticsCountLabel=M3SettingsLabel(@"labelLarge",@"onSurface",@"");
     gAnalyticsScopeLabel=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",
-        @"2 известных семейства (AppMetrica и Метрика) · 4 доменных правила. Это попытки запросов, не число уникальных трекеров. Рекламные события отдельно не определяются; это не гарантия блокировки всей рекламы.");
+        @"2 известных семейства (AppMetrica и Метрика) · 4 доменных правила. Счётчик показывает попытки запросов, не число уникальных трекеров. Рекламные события отдельно не определяются; это не гарантия блокировки всей рекламы.");
     UIStackView *analyticsDetails=[[UIStackView alloc]initWithArrangedSubviews:@[gAnalyticsCountLabel,gAnalyticsScopeLabel]];
     analyticsDetails.axis=UILayoutConstraintAxisVertical;analyticsDetails.spacing=5;
     UIStackView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
