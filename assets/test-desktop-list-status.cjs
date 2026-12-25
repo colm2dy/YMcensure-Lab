@@ -1,0 +1,48 @@
+// Offline test: loads only the pure view reducer from the actual embedded HTML.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const html = fs.readFileSync(path.join(__dirname, 'ui/index.html'), 'utf8');
+const reducer = html.match(/\/\/ BEGIN DESKTOP_LIST_STATUS_REDUCER([\s\S]*?)\/\/ END DESKTOP_LIST_STATUS_REDUCER/);
+assert.ok(reducer);
+const reduce = vm.runInNewContext(reducer[1] + '\nreduceDesktopListStatus');
+const base = { patch:'ok', connected:true, enabled:true, listCount:0, reachable:true, listReloading:false, listReloadError:'' };
+const at = 100000;
+let s = reduce(null, base, at);
+assert.equal(s.phase, 'waiting'); // zero before first observed result does not establish an empty DB
+s = reduce(s, {...base, listCount:7}, at);
+assert.equal(s.phase, 'unverified'); // count is not proof of freshness or individual ID presence
+assert.equal(s.lastConfirmed, null);
+s = reduce(s, {...base, listReloading:true}, at+100);
+assert.equal(s.phase, 'refreshing');
+s = reduce(s, base, at+200);
+assert.equal(s.phase, 'empty'); assert.equal(s.completion,'confirmed'); assert.equal(s.lastConfirmed.count,0);
+s = reduce(s, {...base, listReloading:true}, at+300);
+s = reduce(s, {...base,listCount:12}, at+400);
+assert.equal(s.phase,'ready'); assert.equal(s.lastConfirmed.count,12);
+assert.equal(s.completion,'confirmed');
+assert.equal(reduce(s,{...base,listCount:12,missingTrackID:'diagnostic'},at+500).phase,'ready');
+assert.equal(reduce(s,{...base,listCount:12,missingTrackID:'diagnostic'},at+500).missingTrackID,undefined); // no inferred coverage or track ID storage
+let snapshot=reduce(s,{...base,listCount:12},at+400+20*60*1000);
+assert.equal(snapshot.phase,'stale'); assert.equal(snapshot.lastConfirmed.count,12);
+snapshot=reduce(s,{...base,listCount:13},at+500);
+assert.equal(snapshot.phase,'stale'); assert.equal(snapshot.reportedCount,13); assert.equal(snapshot.lastConfirmed.count,12);
+snapshot=reduce(s,{...base,listCount:12,reachable:false},at+500);
+assert.equal(snapshot.phase,'unreachable');
+snapshot=reduce(s,{...base,listCount:12,listReloading:true},at+500);
+snapshot=reduce(snapshot,{...base,listCount:0,listReloadError:'timeout'},at+30500);
+assert.equal(snapshot.phase,'failed'); assert.equal(snapshot.completion,'failed'); assert.equal(snapshot.lastConfirmed.count,12);
+snapshot=reduce(s,{...base,listCount:12,connected:false},at+500);
+assert.equal(snapshot.phase,'disconnected'); assert.equal(snapshot.lastConfirmed.count,12);
+snapshot=reduce(snapshot,{...base,listCount:12},at+600);
+assert.equal(snapshot.phase,'stale'); // reconnected, no new observed result
+snapshot=reduce(s,{...base,listCount:12,listReloading:true},at+500);
+snapshot=reduce(snapshot,{...base,connected:false,listCount:0},at+600);
+assert.equal(snapshot.completion,'failed'); assert.equal(snapshot.lastConfirmed.count,12);
+assert.equal(reduce(snapshot,{...base,listCount:0},at+700).phase,'stale'); // cannot treat missed completion as success
+assert.equal(reduce(null,{...base,listCount:-1},at).reportedCount,null);
+assert.equal(reduce(null,{...base,listCount:3,listReloadError:'timeout'},at).phase,'failed');
+assert.equal(reduce(s,{...base,listCount:12},at+500).completion,null); // ordinary renders never invent refresh toast
+console.log('PASS: UI-only waiting, unverified count, manual empty/ready, failed timeout, retained status, disconnect/staleness, unknown individual ID');

@@ -360,7 +360,7 @@ button:disabled{cursor:default;opacity:.5}
       </div>
 
       <div class="notice err" id="err" hidden><span id="err-text"></span><button data-act="dismissError">✕</button></div>
-      <div class="notice" id="unreach" hidden><span>хранилище замен недоступно — сейчас играют зацензуренные версии. если github заблокирован, включите vpn.</span></div>
+      <div class="notice" id="list-status" role="status" aria-live="polite" hidden><span id="list-status-text"></span></div>
 
       <div class="np">
         <div class="label">сейчас играет<span class="eq" id="eq"><i></i><i></i><i></i></span></div>
@@ -459,7 +459,7 @@ button:disabled{cursor:default;opacity:.5}
       <div class="box">
         <div class="kv"><span>последняя проверка обновлений</span><span id="a-check"></span></div>
         <div class="kv"><span>версия яндекс музыки</span><span id="a-ym"></span></div>
-        <div class="kv"><span>треков в списке замен</span><span id="a-list"></span></div>
+        <div class="kv"><span>записей по данным клиента</span><span id="a-list"></span></div>
       </div>
       <div class="btns">
         <button class="btn dark" id="b-update"></button>
@@ -558,7 +558,65 @@ function fmtTime(ms) {
 
 const num = (n) => Number(n || 0).toLocaleString('ru-RU');
 const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c; };
-let wasReloading = false;
+// BEGIN DESKTOP_LIST_STATUS_REDUCER
+// View-only diagnostics. The client reports a count, not playback success or
+// per-track membership. Only an observed manual refresh completion confirms
+// a result: initial/automatic attempts lack an explicit result in the UI state.
+// No persistence, timers, tracks, requests, or changes to native playback.
+function reduceDesktopListStatus(previous, snapshot, now) {
+  const p = previous || {};
+  const connected = snapshot.patch === 'ok' && snapshot.connected === true;
+  const reportedCount = Number.isSafeInteger(snapshot.listCount) && snapshot.listCount >= 0 ? snapshot.listCount : null;
+  const reloading = connected && snapshot.listReloading === true;
+  const failed = typeof snapshot.listReloadError === 'string' && snapshot.listReloadError.length > 0;
+  let lastConfirmed = p.lastConfirmed || null;
+  let uncertain = !!p.uncertain || !connected;
+  let completion = null;
+  if (p.reloading && !reloading) {
+    if (connected && !failed && reportedCount !== null) {
+      lastConfirmed = { count: reportedCount, observedAt: now };
+      uncertain = false;
+      completion = 'confirmed';
+    } else {
+      uncertain = true;
+      completion = 'failed';
+    }
+  }
+  if (failed || (lastConfirmed && connected && reportedCount !== lastConfirmed.count)) uncertain = true;
+  const fresh = !!lastConfirmed && !uncertain && now >= lastConfirmed.observedAt &&
+    now - lastConfirmed.observedAt < 20 * 60 * 1000;
+  let phase;
+  if (!connected) phase = 'disconnected';
+  else if (reloading) phase = 'refreshing';
+  else if (failed) phase = 'failed';
+  else if (snapshot.reachable === false) phase = 'unreachable';
+  else if (!lastConfirmed) phase = reportedCount === null || reportedCount === 0 ? 'waiting' : 'unverified';
+  else if (!fresh) phase = 'stale';
+  else phase = lastConfirmed.count === 0 ? 'empty' : 'ready';
+  return { reloading, lastConfirmed, uncertain, reportedCount, fresh, phase, completion };
+}
+// END DESKTOP_LIST_STATUS_REDUCER
+let desktopListStatus = null;
+function describeDesktopListStatus(state) {
+  const phases = {
+    disconnected: 'нет связи с клиентом; список не проверен',
+    refreshing: 'обновляется список записей…',
+    failed: 'обновление не подтверждено',
+    unreachable: 'хранилище недоступно; воспроизведение не проверено',
+    waiting: 'результат первой загрузки не подтверждён',
+    unverified: 'клиент сообщил число записей; свежесть пока не подтверждена',
+    stale: 'свежесть списка не подтверждена',
+    empty: 'последнее подтверждённое обновление: список пуст',
+    ready: 'последнее обновление списка подтверждено'
+  };
+  const details = [phases[state.phase]];
+  if (state.phase !== 'disconnected' && state.reportedCount !== null)
+    details.push(`записей по данным клиента: ${num(state.reportedCount)}`);
+  if (state.lastConfirmed)
+    details.push(`последнее подтверждение: ${num(state.lastConfirmed.count)} · ${fmtTime(state.lastConfirmed.observedAt)}`);
+  details.push('наличие конкретного ID и воспроизведение не проверены');
+  return details.join('. ') + '.';
+}
 
 function cover(src, size) {
   const st = `width:${size}px;height:${size}px;border-radius:${size > 40 ? 8 : 6}px`;
@@ -575,9 +633,8 @@ function statusView(s) {
     case 'outdated': return { dot: 'var(--warn)', title: 'патч устарел', btn: 'обновить', dark: true };
     case 'broken': return { dot: 'var(--warn)', title: 'патч повреждён — клиент не запустится', btn: 'восстановить', dark: true };
   }
-  return s.enabled
-    ? { dot: 'var(--on)', title: 'цензура отключена', btn: 'пауза', dark: false }
-    : { dot: 'var(--off)', title: 'на паузе', btn: 'включить', dark: true };
+  if (!s.enabled) return { dot: 'var(--off)', title: 'на паузе', btn: 'включить', dark: true };
+  return { dot: s.connected ? 'var(--on)' : 'var(--warn)', title: s.connected ? 'мод включён · клиент подключён' : 'мод включён · нет связи с клиентом', btn: 'пауза', dark: false };
 }
 
 // «спасибо, вы помогли»: исправленные треки, о которых пользователь сообщал.
@@ -681,7 +738,7 @@ function render() {
   $('st-dot').classList.toggle('live', v.dot === 'var(--on)' && s.connected);
   $('st-title').textContent = v.title;
   let path = s.ymDir || 'папка не найдена — укажите её в настройках';
-  if (s.patch === 'ok' && !s.connected) path += ', клиент не запущен';
+  if (s.patch === 'ok' && !s.connected) path += ', нет связи с клиентом';
   $('st-path').textContent = path;
   const b = $('st-btn');
   b.textContent = v.btn;
@@ -691,7 +748,10 @@ function render() {
 
   $('err').hidden = !s.error;
   $('err-text').textContent = s.error || '';
-  $('unreach').hidden = !(s.connected && !s.reachable);
+  desktopListStatus = reduceDesktopListStatus(desktopListStatus, s, Date.now());
+  $('list-status').hidden = s.patch !== 'ok' && !desktopListStatus.lastConfirmed;
+  const listStatusText = describeDesktopListStatus(desktopListStatus);
+  if ($('list-status-text').textContent !== listStatusText) $('list-status-text').textContent = listStatusText;
 
   const np = s.nowPlaying;
   const key = np ? [np.title, np.artist, np.artwork].join('|') : '';
@@ -699,7 +759,7 @@ function render() {
     ? `${cover(np.artwork, 52)}
       <div class="meta"><div class="ttl ellipsis">${esc(np.title)}</div><div class="art ellipsis">${esc(np.artist)}${np.playing ? '' : ', пауза'}</div></div>
       ${np.replaced ? '<div class="swap"><div class="badge from">clean</div><div class="arrow">→</div><div class="badge to">explicit</div></div>' : ''}`
-    : `<div class="empty">${s.connected ? 'ничего не играет' : s.patch === 'ok' ? 'яндекс музыка не запущена' : 'появится после установки патча'}</div>`;
+    : `<div class="empty">${s.connected ? 'ничего не играет' : s.patch === 'ok' ? 'нет связи с клиентом' : 'появится после установки патча'}</div>`;
   if (html !== npHTML) {
     // новый трек проявляется; пауза и смена значка — без анимации
     $('np').innerHTML = np ? `<div class="row${npKey !== null && key !== npKey ? ' swapin' : ''}">${html}</div>` : html;
@@ -750,8 +810,9 @@ function render() {
   $('b-restart').disabled = busy || noym;
   // список замен: яндекс музыка сама берёт свежий раз в 10 минут, кнопка — сразу
   const reloading = !!s.listReloading;
-  if (wasReloading && !reloading) toast(s.listReloadError || `список замен обновлён: ${num(s.listCount)} ${plural(s.listCount, 'трек', 'трека', 'треков')}`);
-  wasReloading = reloading;
+  if (desktopListStatus.completion === 'confirmed')
+    toast(desktopListStatus.reportedCount === 0 ? 'обновление подтверждено: список пуст' : `обновление подтверждено: записей ${num(desktopListStatus.reportedCount)}`);
+  else if (desktopListStatus.completion === 'failed') toast(s.listReloadError || 'результат обновления не подтверждён');
   $('b-reload-list').disabled = reloading || !s.connected;
   $('b-reload-list').textContent = reloading ? 'обновляем треки…' : 'обновить треки';
 
@@ -767,7 +828,8 @@ function render() {
   $('a-check').textContent = u.checking ? 'проверяем…' : u.checked ? fmtTime(u.checked) + (u.message ? ' — ' + u.message : '') : 'не проверялось';
   const patchText = { ok: 'патч установлен', outdated: 'патч устарел', broken: 'патч повреждён', none: 'патч не установлен', noym: '' }[s.patch];
   $('a-ym').textContent = s.ymVersion ? `${s.ymVersion}, ${patchText}` : 'не найдена';
-  $('a-list').textContent = s.connected && s.listCount ? num(s.listCount) : '—';
+  $('a-list').textContent = s.connected && desktopListStatus.reportedCount !== null
+    ? num(desktopListStatus.reportedCount) + (desktopListStatus.fresh ? '' : ' · свежесть не подтверждена') : '—';
   const ub = $('b-update');
   ub.disabled = u.checking;
   ub.textContent = u.newer ? `скачать ${u.latest}` : u.checking ? 'проверяем…' : 'проверить обновления';
