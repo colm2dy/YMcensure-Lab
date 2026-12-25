@@ -478,11 +478,14 @@ static BOOL VisibleSheetFocus(UIView *view) {
     if(!view||!gWindow||view.window!=gWindow||!gScroll||![view isDescendantOfView:gScroll]||
         !view.isAccessibilityElement||([view isKindOfClass:UIControl.class]&&!((UIControl *)view).enabled))return NO;
     for(UIView *v=view;v;v=v.superview){
-        if(v.hidden||v.alpha<.05||v.accessibilityElementsHidden)return NO;
+        // accessibilityElementsHidden hides descendants, not an accessible
+        // element itself (a custom control may intentionally hide its parts).
+        if(v.hidden||v.alpha<.05||(v!=view&&v.accessibilityElementsHidden))return NO;
         if(v==gSheet)break;
     }
     CGRect frame=[view convertRect:view.bounds toView:gScroll];
-    return !CGRectIsEmpty(frame)&&CGRectContainsRect(CGRectInset(gScroll.bounds,-.5,-.5),frame);
+    CGRect viewport=UIEdgeInsetsInsetRect(gScroll.bounds,gScroll.adjustedContentInset);
+    return !CGRectIsEmpty(frame)&&CGRectContainsRect(CGRectInset(viewport,-.5,-.5),frame);
 }
 static void RememberDialogReturnFocus(UIView *source) {
     gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
@@ -490,11 +493,12 @@ static void RememberDialogReturnFocus(UIView *source) {
     gDialogReturnFocus=source;gDialogReturnWindow=gWindow;gDialogReturnGeneration=gSheetTransitionGeneration;
 }
 static UIView *FirstVisibleSheetFocus(UIView *view,BOOL controlsOnly){
-    if(!view||view.hidden||view.alpha<.05||view.accessibilityElementsHidden)return nil;
+    if(!view||view.hidden||view.alpha<.05)return nil;
     if(view.isAccessibilityElement){
         if((!controlsOnly||[view isKindOfClass:UIControl.class])&&VisibleSheetFocus(view))return view;
         return nil; // do not focus internals of a single accessibility element
     }
+    if(view.accessibilityElementsHidden)return nil;
     for(UIView *child in view.subviews){UIView *candidate=FirstVisibleSheetFocus(child,controlsOnly);if(candidate)return candidate;}
     return nil;
 }
@@ -1500,6 +1504,7 @@ static void BuildUI(UIWindowScene *scene) {
     [author addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
     gSheetTitle = M3SettingsLabel(@"headlineSmall", @"onSurface", @"YMcensure");
     gSheetTitle.accessibilityTraits |= UIAccessibilityTraitHeader;
+    gSheetTitle.isAccessibilityElement=YES;
     UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[gSheetTitle, author]];
     titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 0;
     UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1507,6 +1512,7 @@ static void BuildUI(UIWindowScene *scene) {
     close.tintColor = M3(@"onSurfaceVariant");
     close.backgroundColor = M3(@"surfaceContainerHighest"); close.layer.cornerRadius = 22;
     close.accessibilityLabel = @"Закрыть настройки";
+    close.isAccessibilityElement=YES;
     [close addTarget:act action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
     [close.widthAnchor constraintEqualToConstant:44].active = YES;
     [close.heightAnchor constraintEqualToConstant:44].active = YES;
@@ -1636,6 +1642,13 @@ static void BuildUI(UIWindowScene *scene) {
         }
     }
     gSettingsSwitchRows=[switchRows copy];
+    // Explicit only for this sheet's actionable controls; captions and
+    // decorative labels keep their existing accessibility roles. UIKit
+    // still supplies native button labels/disabled semantics.
+    for(M3Button *button in gSettingsButtons)button.isAccessibilityElement=YES;
+    for(UIStackView *pair in gSettingsPairs)
+        for(UIView *button in pair.arrangedSubviews)button.isAccessibilityElement=YES;
+    gSettingsAuthor.isAccessibilityElement=YES;gSettingsChannel.isAccessibilityElement=YES;
     UIView *playerCard = GlassGroup(playerRows);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 

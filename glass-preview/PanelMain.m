@@ -341,18 +341,43 @@ static YMCDialogContentHost *CheckDialogLayout(BOOL expectOverflow) {
     }
     return host;
 }
-static void CheckDialogFocusWhileScrolled(void) {
+static void SettleUnanimatedFixtureSheet(void) {
     FlushLayout();
+    // This synchronous fixture disables animations. UIKit can still defer
+    // the completion to the next turn; settle the already-final model
+    // state through the actual guarded completion before testing focus.
+    // The separate rapid-transition scenario exercises real animations.
+    if(gSheetTransitionPending){
+        NSCAssert(![UIView areAnimationsEnabled],@"Focus fixture unexpectedly has animation enabled");
+        NSCAssert(FinishSheetTransition(gSheetTransitionGeneration,gSheetOpen,YES),@"Could not settle current unanimated sheet");
+    }
+}
+static void CheckDialogFocusWhileScrolled(void) {
+    SettleUnanimatedFixtureSheet();
     M3Button *origin=gSettingsButtons.lastObject;
-    [gScroll scrollRectToVisible:[origin convertRect:origin.bounds toView:gScroll] animated:NO];
-    NSCAssert(VisibleSheetFocus(origin)&&!VisibleSheetFocus(gSheetTitle),@"Fixture needs visible lower button/offscreen title");
+    CGRect target=[origin convertRect:origin.bounds toView:gScroll];
+    UIEdgeInsets inset=gScroll.adjustedContentInset;
+    CGFloat usableHeight=gScroll.bounds.size.height-inset.top-inset.bottom;
+    CGFloat range=MAX(-inset.top,gScroll.contentSize.height-gScroll.bounds.size.height+inset.bottom);
+    CGFloat centered=CGRectGetMidY(target)-inset.top-usableHeight/2;
+    [gScroll setContentOffset:CGPointMake(0,MIN(range,MAX(-inset.top,centered))) animated:NO];
+    CGRect viewport=UIEdgeInsetsInsetRect(gScroll.bounds,gScroll.adjustedContentInset);
+    NSMutableArray *flags=[NSMutableArray new];
+    for(UIView *v=origin;v;v=v.superview){
+        [flags addObject:[NSString stringWithFormat:@"%@: hidden=%d alpha=%.2f axHidden=%d",NSStringFromClass(v.class),v.hidden,(double)v.alpha,v.accessibilityElementsHidden]];
+        if(v==gSheet)break;
+    }
+    NSCAssert(VisibleSheetFocus(origin)&&!VisibleSheetFocus(gSheetTitle),
+        @"Fixture needs visible lower button/offscreen title: originAX=%d enabled=%d attached=%d titleVisible=%d rect=%@ viewport=%@ pending=%d flags=%@",
+        origin.isAccessibilityElement,origin.enabled,origin.window==gWindow,VisibleSheetFocus(gSheetTitle),
+        NSStringFromCGRect([origin convertRect:origin.bounds toView:gScroll]),NSStringFromCGRect(viewport),gSheetTransitionPending,flags);
     CGFloat offset=gScroll.contentOffset.y;
     RememberDialogReturnFocus(origin);
     ShowDialog(@"DEMO",@"Локальная проверка возврата фокуса",nil,@[@"OK"],nil);
     UIWindow *dismissalWindow=gWindow;
     uint64_t dismissalGeneration=gSheetTransitionGeneration,dismissalSerial=gDialogPresentationSerial;
     NSCAssert(UnderlyingFocusTarget()==nil,@"Dialog must own accessibility focus");
-    YMCDialogContentHost *host=CheckDialogLayout(YES);
+    YMCDialogContentHost *host=CheckDialogLayout(NO);
     [host.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(DismissedDialogFocusTarget(dismissalWindow,dismissalGeneration,dismissalSerial)==origin&&fabs(gScroll.contentOffset.y-offset)<1,
         @"Dialog return must retain initiating control and scroll location");
@@ -365,7 +390,7 @@ static void CheckDialogFocusWhileScrolled(void) {
     [gScroll setContentOffset:CGPointZero animated:NO];
     UIView *fallback=UnderlyingFocusTarget();
     NSCAssert(fallback&&fallback!=origin&&VisibleSheetFocus(fallback),@"Offscreen return target must use reachable fallback");
-    SetSheetOpen(NO);SetSheetOpen(YES);FlushLayout();
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
     NSCAssert(!DismissedDialogFocusTarget(dismissalWindow,dismissalGeneration,latestSerial),
         @"Old fade may not post focus after sheet reopens");
     RememberDialogReturnFocus(nil);
