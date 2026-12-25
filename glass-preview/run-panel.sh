@@ -52,9 +52,11 @@ capture dialog --dialog
 capture dialog-accessibility --dialog --large
 capture dialog-landscape --dialog --landscape
 capture dialog-keyboard --keyboard
-capture density-dense --density-dense
-capture density-transparent --density-transparent
-capture density-transparent-light --density-restore --light
-capture density-dense-light --density-dense --light
+capture slider-dense --transparency-dense
+capture slider-fractional --transparency-fractional
+capture slider-fractional-relaunch-light --transparency-restore --light
+capture slider-transparent --transparency-transparent
+capture slider-transparent-light --transparency-transparent --light
+capture slider-dense-light --transparency-dense --light
 
 xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate 'process == "YMcensurePanelPreview"' > build/panel-screens/runtime.log || true

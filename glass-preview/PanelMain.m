@@ -141,70 +141,99 @@ static CGFloat ColorAlpha(UIColor *color) {
     NSCAssert(color!=nil,@"Density material color missing");
     return CGColorGetAlpha(color.CGColor);
 }
-static void CheckDensitySelection(M3GlassDensity choice) {
+static void CheckSliderValue(CGFloat expected) {
     FlushLayout();
-    NSCAssert(PanelDensityChoice()==choice,@"Stored material preference not restored");
-    NSUInteger selected=0;
-    for(M3Button *button in gPanelDensityOptions){
-        CheckAction(button,UIControlEventTouchUpInside,@selector(panelDensityChanged:));
-        BOOL chosen=(button.accessibilityTraits&UIAccessibilityTraitSelected)!=0;
-        if(chosen)selected++;
-        NSCAssert(button.selected==chosen && chosen==(button.tag==choice),@"Material selection is visually/accessibly inconsistent");
-        NSCAssert(button.bounds.size.height>=43.5&&CGRectContainsRect(CGRectInset(button.bounds,-1,-1),button.titleLabel.frame),@"Material option is clipped or undersized");
+    NSCAssert([gPanelTransparencySlider isKindOfClass:UISlider.class]&&gPanelTransparencySlider.continuous&&
+        gPanelTransparencySlider.minimumValue==0&&gPanelTransparencySlider.maximumValue==1,@"Material control is not a continuous native slider");
+    NSCAssert(fabs(PanelTransparencyChoice()-expected)<1e-7&&fabs(gPanelTransparencySlider.value-expected)<1e-7,@"Saved material value and native thumb disagree");
+    CheckAction(gPanelTransparencySlider,UIControlEventValueChanged,@selector(panelTransparencyChanged:));
+    NSString *percent=[NSString stringWithFormat:@"%ld%%",(long)lround(expected*100)];
+    NSCAssert([gPanelTransparencySlider.accessibilityLabel isEqualToString:@"Прозрачность панели"]&&
+        [gPanelTransparencySlider.accessibilityValue isEqualToString:percent]&&
+        (gPanelTransparencySlider.accessibilityTraits&UIAccessibilityTraitAdjustable)!=0&&
+        [gPanelTransparencyValue.text isEqualToString:percent],@"Slider is not exposed as an adjustable percent");
+    NSCAssert(gPanelTransparencySlider.bounds.size.height>=43.5&&gPanelTransparencySlider.bounds.size.width>=44,@"Slider target is too small");
+    if(Arg(@"--large"))NSCAssert(gPanelTransparencyHeader.axis==UILayoutConstraintAxisVertical,@"Transparency heading/value did not reflow");
+}
+static void MoveTransparency(CGFloat value) {
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    CGRect oldSheet=gSheet.frame;
+    gPanelTransparencySlider.value=(float)value;
+    CGFloat exact=gPanelTransparencySlider.value;
+    [gPanelTransparencySlider sendActionsForControlEvents:UIControlEventValueChanged];
+    NSCAssert([ud doubleForKey:kPanelTransparencyKey]==(double)exact,@"Continuous event rounded or lost the exact native value");
+    NSCAssert(CGRectEqualToRect(oldSheet,gSheet.frame),@"Slider event caused synchronous sheet relayout");
+    CheckSliderValue(exact);
+}
+static void CheckPanelTransparency(void) {
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    CGFloat fractional=(CGFloat)(float).37125;
+    CheckSliderValue(Arg(@"--transparency-restore")?fractional:.5);
+    // Exercise previous enum migration and invalid preference repair.
+    for(NSNumber *old in @[@0,@1,@2]){
+        [ud removeObjectForKey:kPanelTransparencyKey];[ud setObject:old forKey:kPanelDensityKey];
+        CheckSliderValue(old.doubleValue/2);
+        NSCAssert([ud doubleForKey:kPanelTransparencyKey]==old.doubleValue/2,@"Legacy material preference not migrated");
     }
-    NSCAssert(selected==1,@"Material selector must have exactly one selected option");
-    if(Arg(@"--large"))NSCAssert(gPanelDensityButtons.axis==UILayoutConstraintAxisVertical,@"Material options did not reflow for accessibility");
-}
-static void ChooseDensity(M3GlassDensity choice) {
-    [gPanelDensityOptions[choice] sendActionsForControlEvents:UIControlEventTouchUpInside];
-    CheckDensitySelection(choice);
-    NSCAssert([NSUserDefaults.standardUserDefaults integerForKey:kPanelDensityKey]==choice,@"Material action did not store choice");
-}
-static void CheckPanelDensity(void) {
-    CheckDensitySelection(Arg(@"--density-restore")?M3GlassDensityTransparent:M3GlassDensityBalanced);
+    [ud setDouble:1.75 forKey:kPanelTransparencyKey];CheckSliderValue(1);
+    [ud setDouble:-.25 forKey:kPanelTransparencyKey];CheckSliderValue(0);
+    [ud setObject:@"invalid" forKey:kPanelTransparencyKey];CheckSliderValue(.5);
+    NSCAssert(M3ClampPanelTransparency(NAN)==.5&&M3ClampPanelTransparency(INFINITY)==.5,@"Invalid nonfinite transparency not clamped");
+    // UIKit owns the actual VoiceOver incremental action.
+    MoveTransparency(.5);
+    [gPanelTransparencySlider accessibilityIncrement];
+    CGFloat incremented=gPanelTransparencySlider.value;
+    NSCAssert(incremented>.5&&[ud doubleForKey:kPanelTransparencyKey]==(double)incremented,@"VoiceOver increment did not change/persist the native slider");
+    [gPanelTransparencySlider accessibilityDecrement];
+    CGFloat decremented=gPanelTransparencySlider.value;
+    NSCAssert(decremented<incremented&&[ud doubleForKey:kPanelTransparencyKey]==(double)decremented,@"VoiceOver decrement did not change/persist the native slider");
     BOOL light=Arg(@"--light");
     UIVisualEffectView *normalGroup=nil;
     for(UIView *item in gStack.arrangedSubviews)if([item isKindOfClass:UIVisualEffectView.class]&&item!=gStatusCard){normalGroup=(UIVisualEffectView *)item;break;}
     NSCAssert(normalGroup!=nil,@"Material content group missing");
     NSArray *surfaces=@[gSheet,gStatusCard,normalGroup];
     CGFloat lastSheet=2,lastGroup=2,lastScrim=2;
-    for(NSNumber *value in @[@(M3GlassDensityDense),@(M3GlassDensityBalanced),@(M3GlassDensityTransparent)]){
-        M3GlassDensity mode=value.integerValue;
-        ChooseDensity(mode);CheckSheetGlass();
+    for(NSNumber *v in @[@0,@.125,@.25,@.375,@.5,@.625,@.75,@.875,@1]){
+        CGFloat value=v.doubleValue;MoveTransparency(value);
         CGFloat sheet=ColorAlpha(M3GlassTestContentTint(gSheet)),group=ColorAlpha(normalGroup.contentView.backgroundColor),scrim=ColorAlpha(gScrim.backgroundColor);
-        NSCAssert(sheet<lastSheet&&group<lastGroup&&scrim<lastScrim,@"Presets did not progressively reveal the backdrop");
+        NSCAssert(sheet<lastSheet&&group<lastGroup&&scrim<lastScrim,@"Fractional positions did not progressively reveal backdrop");
         lastSheet=sheet;lastGroup=group;lastScrim=scrim;
-        CGFloat expectedSheet=mode==M3GlassDensityDense?(light?.29:.40):mode==M3GlassDensityBalanced?(light?.24:.32):(light?.20:.25);
-        CGFloat expectedGroup=mode==M3GlassDensityDense?(light?.94:.84):mode==M3GlassDensityBalanced?(light?.90:.74):(light?.86:.68);
-        NSCAssert(fabs(sheet-expectedSheet)<.005&&fabs(group-expectedGroup)<.005,@"Live preset material differs from specified tint");
+        CGFloat expectedSheet=light?M3InterpolatePanelTransparency(value,.29,.24,.20):M3InterpolatePanelTransparency(value,.40,.32,.25);
+        CGFloat expectedGroup=light?M3InterpolatePanelTransparency(value,.94,.90,.86):M3InterpolatePanelTransparency(value,.84,.74,.68);
+        NSCAssert(fabs(sheet-expectedSheet)<.005&&fabs(group-expectedGroup)<.005,@"Live interpolation differs from original anchors");
+        NSCAssert(gSheet.alpha==1&&normalGroup.effect==nil&&normalGroup.alpha==1,@"Continuous slider changed lens/ancestor opacity");
+        if(@available(iOS 26.0,*))NSCAssert([gSheet.effect isKindOfClass:UIGlassEffect.class],@"Slider replaced native glass");
+        else NSCAssert([gSheet.effect isKindOfClass:UIBlurEffect.class],@"Slider replaced legacy blur");
+        NSCAssert(SheetFillContrast(normalGroup.contentView.backgroundColor,M3(@"onSurfaceVariant"),normalGroup.traitCollection)>=4.5&&
+            SheetFillContrast(normalGroup.contentView.backgroundColor,M3(@"primary"),normalGroup.traitCollection)>=4.5&&
+            SheetFillContrast(gStatusCard.contentView.backgroundColor,gStatusTitle.textColor,gStatusCard.traitCollection)>=4.5,@"Fractional material contrast below 4.5");
     }
-    // Local simulation of Reduce Transparency. Native system preferences
-    // are not modified; test the material branch and saved setting.
+    // Local simulation of Reduce Transparency; system preferences unchanged.
     for(UIVisualEffectView *surface in surfaces)M3GlassTestSetReduceTransparency(surface,YES);
-    ChooseDensity(M3GlassDensityDense);
-    for(UIVisualEffectView *surface in surfaces)NSCAssert(surface.effect==nil&&ColorAlpha(surface.contentView.backgroundColor)>.999,@"Preset broke opaque accessibility override");
-    ChooseDensity(M3GlassDensityTransparent);
+    MoveTransparency(.25);
+    for(UIVisualEffectView *surface in surfaces)NSCAssert(surface.effect==nil&&ColorAlpha(surface.contentView.backgroundColor)>.999,@"Slider weakened opaque override");
+    MoveTransparency(fractional);
     for(UIVisualEffectView *surface in surfaces){
-        NSCAssert(surface.effect==nil&&surface.alpha==1&&ColorAlpha(surface.contentView.backgroundColor)>.999,@"Transparency preset weakened opaque fallback");
+        NSCAssert(surface.effect==nil&&surface.alpha==1&&ColorAlpha(surface.contentView.backgroundColor)>.999,@"Fractional slider weakened opaque fallback");
         M3GlassTestSetReduceTransparency(surface,NO);
     }
-    NSCAssert(PanelDensityChoice()==M3GlassDensityTransparent,@"Accessibility policy rewrote saved material choice");
+    NSCAssert(PanelTransparencyChoice()==fractional,@"Accessibility override rewrote exact preference");
     if(@available(iOS 17.0,*)){
         gRoot.traitOverrides.accessibilityContrast=UIAccessibilityContrastHigh;
-        FlushLayout();CheckDensitySelection(M3GlassDensityTransparent);
-        NSCAssert(gSheet.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh&&!gPanelDensityHint.hidden,@"Increase Contrast override not active");
+        FlushLayout();CheckSliderValue(fractional);
+        NSCAssert(gSheet.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh&&!gPanelTransparencyHint.hidden,@"Increase Contrast override not active");
         M3GlassTestSetReduceTransparency(gSheet,NO);M3GlassTestSetReduceTransparency(normalGroup,NO);
         NSCAssert(fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-.68)<.005&&fabs(ColorAlpha(normalGroup.contentView.backgroundColor)-.98)<.005,@"Increase Contrast material too transparent");
         gRoot.traitOverrides.accessibilityContrast=UIAccessibilityContrastNormal;
-        FlushLayout();CheckDensitySelection(M3GlassDensityTransparent);
+        FlushLayout();CheckSliderValue(fractional);
         M3GlassTestSetReduceTransparency(gSheet,NO);M3GlassTestSetReduceTransparency(normalGroup,NO);
-        NSCAssert(gPanelDensityHint.hidden&&fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-(light?.20:.25))<.005,@"User preset did not restore after Increase Contrast");
+        CGFloat restored=light?M3InterpolatePanelTransparency(fractional,.29,.24,.20):M3InterpolatePanelTransparency(fractional,.40,.32,.25);
+        NSCAssert(gPanelTransparencyHint.hidden&&fabs(ColorAlpha(M3GlassTestContentTint(gSheet))-restored)<.005,@"Exact material did not restore after Increase Contrast");
     }
-    M3GlassDensity requested=Arg(@"--density-dense")?M3GlassDensityDense:
-        (Arg(@"--density-transparent")||Arg(@"--density-restore"))?M3GlassDensityTransparent:M3GlassDensityBalanced;
-    ChooseDensity(requested);
-    CheckSheetGlass();
-    NSLog(@"DEMO density=%ld sheetTint=%.2f groupFill=%.2f scrim=%.2f",(long)requested,ColorAlpha(M3GlassTestContentTint(gSheet)),ColorAlpha(normalGroup.contentView.backgroundColor),ColorAlpha(gScrim.backgroundColor));
+    CGFloat requested=Arg(@"--transparency-dense")?0:Arg(@"--transparency-transparent")?1:
+        (Arg(@"--transparency-fractional")||Arg(@"--transparency-restore"))?fractional:.5;
+    MoveTransparency(requested);CheckSheetGlass();
+    NSLog(@"DEMO transparency=%.9f sheetTint=%.3f groupFill=%.3f scrim=%.3f",PanelTransparencyChoice(),ColorAlpha(M3GlassTestContentTint(gSheet)),ColorAlpha(normalGroup.contentView.backgroundColor),ColorAlpha(gScrim.backgroundColor));
 }
 static void CheckGeometry(BOOL large, BOOL landscape) {
     CGRect root=gRoot.view.bounds, sheet=gSheet.frame;
@@ -537,7 +566,9 @@ static void CheckImport(void) {
     NSCAssert(ready,@"Could not change actual simulator orientation");
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     [ud removeObjectForKey:kPosKey];[ud setInteger:0 forKey:kDockKey];[ud setBool:YES forKey:kEnabledKey];
-    if(!Arg(@"--density-restore"))[ud removeObjectForKey:kPanelDensityKey];
+    if(!Arg(@"--transparency-restore")){
+        [ud removeObjectForKey:kPanelTransparencyKey];[ud removeObjectForKey:kPanelDensityKey];
+    }
     // Real UI, no YMCUIStart, player/native hook installation or refresh handler.
     gSafeMode=YES; BuildUI(self.scene);
     // The fixture exercises only explicit programmatic interactions below.
@@ -551,7 +582,7 @@ static void CheckImport(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self checkPanel];});
 }
 - (void)checkPanel {
-    FlushLayout(); CheckPanelDensity(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    FlushLayout(); CheckPanelTransparency(); CheckStatusStates(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
     CheckImport();
     NSCAssert([gRoot accessibilityPerformEscape],@"Escape did not close actual sheet");
     NSCAssert(!gSheetOpen,@"Sheet failed to close");
@@ -594,7 +625,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, live three-step saved density and passive groups, callback status transitions/retention (synthetic), analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

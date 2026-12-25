@@ -1,5 +1,6 @@
 #import "YMCTheme.h"
 #import "YMCGlassMotion.h"
+#include <math.h>
 
 static UIColor *H(uint32_t h) {
     return [UIColor colorWithRed:((h >> 16) & 255) / 255.0 green:((h >> 8) & 255) / 255.0 blue:(h & 255) / 255.0 alpha:1];
@@ -103,12 +104,29 @@ static void Haptic(void) {
 @property (nonatomic) BOOL capsule;
 @property (nonatomic) BOOL sheet;
 @property (nonatomic) BOOL group;
-@property (nonatomic) M3GlassDensity density;
+@property (nonatomic) CGFloat panelTransparency;
 @property (nonatomic) BOOL nativeGlass;
 @property (nonatomic) BOOL transparencyReduced;
 - (void)applyTransparencyReduced:(BOOL)reduced;
 - (void)applyTint;
 @end
+
+CGFloat M3ClampPanelTransparency(CGFloat value) {
+    if(!isfinite(value))return .5;
+    return MIN(1,MAX(0,value));
+}
+CGFloat M3InterpolatePanelTransparency(CGFloat value,CGFloat dense,CGFloat balanced,CGFloat transparent) {
+    CGFloat t=M3ClampPanelTransparency(value);
+    return t<=.5?dense+(balanced-dense)*(2*t):balanced+(transparent-balanced)*(2*t-1);
+}
+static UIColor *PanelSurfaceColor(CGFloat value, UITraitCollection *traits) {
+    UIColor *dense=[M3(@"surfaceContainerHigh") resolvedColorWithTraitCollection:traits];
+    UIColor *open=[M3(@"surface") resolvedColorWithTraitCollection:traits];
+    CGFloat t=MIN(1,2*M3ClampPanelTransparency(value));
+    CGFloat dr,dg,db,da,lr,lg,lb,la;
+    if(![dense getRed:&dr green:&dg blue:&db alpha:&da]||![open getRed:&lr green:&lg blue:&lb alpha:&la])return t<.5?dense:open;
+    return [UIColor colorWithRed:dr+(lr-dr)*t green:dg+(lg-dg)*t blue:db+(lb-db)*t alpha:da+(la-da)*t];
+}
 
 @implementation M3GlassHost
 - (void)dealloc {
@@ -143,13 +161,14 @@ static void Haptic(void) {
     if(self.group) {
         CGFloat coverage;
         if(contrast)coverage=.98;
-        else if(self.density==M3GlassDensityDense)coverage=light?.94:.84;
-        else if(hasSemantic)coverage=self.density==M3GlassDensityTransparent?(light?.72:.76):(light?.82:.80);
-        else coverage=self.density==M3GlassDensityTransparent?(light?.86:.68):(light?.90:.74);
+        else if(hasSemantic)coverage=light?M3InterpolatePanelTransparency(self.panelTransparency,.94,.82,.72):
+            M3InterpolatePanelTransparency(self.panelTransparency,.84,.80,.76);
+        else coverage=light?M3InterpolatePanelTransparency(self.panelTransparency,.94,.90,.86):
+            M3InterpolatePanelTransparency(self.panelTransparency,.84,.74,.68);
         // For lighter presets choose the more extreme system-role surface
         // (dark/light) behind dense content, rather than changing gold text
         // or flattening the entire sheet. Semantic status colors are retained.
-        UIColor *fill=!hasSemantic&&!contrast&&self.density!=M3GlassDensityDense?M3(@"surface"):semantic;
+        UIColor *fill=!hasSemantic&&!contrast?PanelSurfaceColor(self.panelTransparency,self.traitCollection):semantic;
         self.contentView.backgroundColor=[[fill resolvedColorWithTraitCollection:self.traitCollection] colorWithAlphaComponent:MAX(coverage,self.semanticAlpha)];
         self.tintView.hidden=YES;
         return;
@@ -158,9 +177,8 @@ static void Haptic(void) {
     self.tintView.hidden=NO;
     if(self.sheet) {
         self.tintView.backgroundColor=[M3(@"surfaceContainerHigh") resolvedColorWithTraitCollection:self.traitCollection];
-        self.tintView.alpha=contrast?.68:
-            self.density==M3GlassDensityDense?(light?.29:.40):
-            self.density==M3GlassDensityTransparent?(light?.20:.25):(light?.24:.32);
+        self.tintView.alpha=contrast?.68:(light?M3InterpolatePanelTransparency(self.panelTransparency,.29,.24,.20):
+            M3InterpolatePanelTransparency(self.panelTransparency,.40,.32,.25));
     } else {
         self.tintView.backgroundColor=self.semanticTint?:UIColor.clearColor;
         self.tintView.alpha=self.semanticAlpha;
@@ -219,7 +237,7 @@ static UIVisualEffectView *GlassBase(CGFloat r, M3GlassKind kind) {
     glass.capsule = capsule;
     glass.sheet = sheet;
     glass.group = group;
-    glass.density = M3GlassDensityBalanced;
+    glass.panelTransparency=.5;
     glass.nativeGlass = nativeGlass;
     glass.layer.cornerRadius = r;
     glass.layer.cornerCurve = capsule ? kCACornerCurveCircular : kCACornerCurveContinuous;
@@ -248,14 +266,14 @@ UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999,M3GlassKindCapsu
 UIVisualEffectView *M3GlassSheet(CGFloat r) { return GlassBase(r,M3GlassKindSheet); }
 UIVisualEffectView *M3GlassGroup(CGFloat r) { return GlassBase(r,M3GlassKindGroup); }
 
-void M3GlassSetPanelDensity(UIVisualEffectView *glass,M3GlassDensity density) {
+void M3GlassSetPanelTransparency(UIVisualEffectView *glass,CGFloat value) {
     if(![glass isKindOfClass:M3GlassHost.class])return;
     M3GlassHost *host=(M3GlassHost *)glass;
     if(!host.sheet&&!host.group)return;
-    if(density<M3GlassDensityDense||density>M3GlassDensityTransparent)density=M3GlassDensityBalanced;
-    if(host.density==density)return;
-    host.density=density;
-    [host applyTint]; // Never replace the native effect or change its alpha.
+    CGFloat clamped=M3ClampPanelTransparency(value);
+    if(host.panelTransparency==clamped)return;
+    host.panelTransparency=clamped;
+    [host applyTint]; // Continuous content-only change; the lens stays intact.
 }
 
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
