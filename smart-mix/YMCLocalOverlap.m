@@ -1,6 +1,7 @@
 #import "YMCLocalOverlap.h"
 #import <math.h>
 #import <string.h>
+#import "YMCOnsetEnvelope.h"
 
 static AVAudioPCMBuffer *YMCFail(NSError **error, NSInteger code, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"YMC.LocalOverlap" code:code
@@ -66,9 +67,26 @@ static AVAudioPCMBuffer *YMCStretch(AVAudioPCMBuffer *in, AVAudioFrameCount coun
     return failed?nil:result;
 }
 
-AVAudioPCMBuffer *YMCRenderLocalOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBuffer *incoming,
-                                        YMCMixPlan plan, YMCMixCancelled cancelled, NSError **error) {
+static YMCMixAlignment YMCMeasureBuffers(AVAudioPCMBuffer *in, AVAudioPCMBuffer *out,
+                                         AVAudioFrameCount offset, AVAudioFrameCount count, double rate) {
+    YMCMixAlignment bad={0,0,0,0,0,false};
+    if(offset>out.frameLength||count>out.frameLength-offset)return bad;
+    float source[YMC_ALIGN_MAX],rendered[YMC_ALIGN_MAX];
+    const float *src[YMC_ONSET_MAX_CHANNELS]={0},*dst[YMC_ONSET_MAX_CHANNELS]={0};
+    unsigned channels=in.format.channelCount;double hz=in.format.sampleRate;
+    for(unsigned c=0;c<channels;c++){src[c]=in.floatChannelData[c];dst[c]=out.floatChannelData[c]+offset;}
+    YMCOnsetExtractor a,b;
+    if(!YMCOnsetInit(&a,hz,channels,source,YMC_ALIGN_MAX)||
+       !YMCOnsetInit(&b,hz,channels,rendered,YMC_ALIGN_MAX)||
+       !YMCOnsetFeed(&a,src,in.frameLength)||!YMCOnsetFeed(&b,dst,count))return bad;
+    return YMCMeasureAlignment(source,a.written,rendered,b.written,rate);
+}
+
+static AVAudioPCMBuffer *YMCRenderOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBuffer *incoming,
+                                        YMCMixPlan plan, YMCMixCancelled cancelled,
+                                        BOOL verified, YMCMixAlignment *measured, NSError **error) {
     if (error) *error=nil;
+    if (measured) *measured=(YMCMixAlignment){0,0,0,0,0,false};
     if (cancelled && cancelled()) return YMCFail(error,2,@"Cancelled");
     if (!YMCValidPCM(outgoing)||!YMCValidPCM(incoming)||
         ![outgoing.format isEqual:incoming.format]||
@@ -83,8 +101,22 @@ AVAudioPCMBuffer *YMCRenderLocalOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBu
     double needed=ceil(frames*plan.incomingRate)+(stretch?ceil(.5*hz):0);
     if (outgoing.frameLength<frames||incoming.frameLength<needed)
         return YMCFail(error,1,@"Not enough source frames for overlap");
-    AVAudioPCMBuffer *adjusted=stretch?YMCStretch(incoming,frames,plan.incomingRate,cancelled,error):incoming;
+    AVAudioFrameCount padding=verified&&stretch?(AVAudioFrameCount)ceil(.25*hz):0;
+    AVAudioPCMBuffer *adjusted=stretch?YMCStretch(incoming,frames+padding,plan.incomingRate,cancelled,error):incoming;
     if (!adjusted) return nil;
+    AVAudioFrameCount offset=0;
+    if (verified&&stretch) {
+        if(cancelled&&cancelled())return YMCFail(error,2,@"Cancelled");
+        YMCMixAlignment first=YMCMeasureBuffers(incoming,adjusted,0,frames,plan.incomingRate);
+        if(measured)*measured=first;
+        if(!first.usable||first.delay<-.02||first.delay>.20)
+            return YMCFail(error,5,@"Beat alignment uncertain; use ordinary playback");
+        if(first.delay>0)offset=(AVAudioFrameCount)llround(first.delay*hz);
+        YMCMixAlignment residual=YMCMeasureBuffers(incoming,adjusted,offset,frames,plan.incomingRate);
+        if(measured)*measured=residual;
+        if(!residual.usable||fabs(residual.delay)>.02)
+            return YMCFail(error,5,@"Beat alignment residual too large; use ordinary playback");
+    }
     AVAudioPCMBuffer *result=[[AVAudioPCMBuffer alloc] initWithPCMFormat:outgoing.format frameCapacity:frames];
     if (!result) return YMCFail(error,3,@"Cannot allocate mixed buffer");
     result.frameLength=frames;
@@ -93,7 +125,7 @@ AVAudioPCMBuffer *YMCRenderLocalOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBu
     // gain trim, only when needed, to avoid clipping/distorting the overlap.
     double peak=1;
     for (AVAudioChannelCount c=0;c<channels;c++) for (AVAudioFrameCount i=0;i<frames;i++) {
-        float s=adjusted.floatChannelData[c][i];
+        float s=adjusted.floatChannelData[c][i+offset];
         if (!isfinite(s)) return YMCFail(error,4,@"Invalid rendered PCM");
         peak=fmax(peak,fabs(s));
     }
@@ -102,7 +134,16 @@ AVAudioPCMBuffer *YMCRenderLocalOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBu
         YMCMixGains g=YMCMixGainsAt((double)i/(frames-1));
         for (AVAudioChannelCount c=0;c<channels;c++)
             result.floatChannelData[c][i]=(float)(g.outgoing*outgoing.floatChannelData[c][i]+
-                 g.incoming*adjusted.floatChannelData[c][i]/peak);
+                 g.incoming*adjusted.floatChannelData[c][i+offset]/peak);
     }
     return result;
+}
+
+AVAudioPCMBuffer *YMCRenderLocalOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBuffer *incoming,
+                                        YMCMixPlan plan, YMCMixCancelled cancelled, NSError **error) {
+    return YMCRenderOverlap(outgoing,incoming,plan,cancelled,NO,NULL,error);
+}
+AVAudioPCMBuffer *YMCRenderVerifiedLocalOverlap(AVAudioPCMBuffer *outgoing, AVAudioPCMBuffer *incoming,
+                                        YMCMixPlan plan, YMCMixCancelled cancelled, YMCMixAlignment *measured, NSError **error) {
+    return YMCRenderOverlap(outgoing,incoming,plan,cancelled,YES,measured,error);
 }

@@ -16,6 +16,8 @@ jobs:
           /tmp/ymc-smart-mix
           cc -std=c11 -O2 -Wall -Wextra -Werror test_onset_envelope.c -lm -o /tmp/ymc-onset
           /tmp/ymc-onset
+          cc -std=c11 -O2 -Wall -Wextra -Werror test_mix_alignment.c -lm -o /tmp/ymc-alignment
+          /tmp/ymc-alignment
       - run: |
           cd smart-mix
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation YMCFileMixAnalysis.m test_file_analysis.m -o /tmp/ymc-file-analysis

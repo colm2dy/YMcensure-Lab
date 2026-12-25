@@ -65,6 +65,31 @@ int main(void) {
             printf("rate %.2f output %u frames, %.1f Hz, RMS %.3f\n",rate,n,frequency,sqrt(energy/(hi-lo)));
             assert(fabs(frequency-1000)<22 && sqrt(energy/(hi-lo))>.04);
         }
+        // Guarded renderer: flat tone has no reliable onset pattern, so it must
+        // reject rather than presenting the unverified tempo adjustment as aligned.
+        YMCMixAlignment measured;
+        assert(!YMCRenderVerifiedLocalOverlap(a,b,(YMCMixPlan){0,0,2,1.05,true},nil,&measured,&err) && err.code==5);
+        // Real AVAudioUnitTimePitch transient measurement, using diagnostic bursts only.
+        // A safe rejection is an explicitly supported outcome on a given OS/audio unit.
+        for(int j=0;j<2;j++){
+            double rate=j?1.05:.95;
+            b=Buffer(f,(AVAudioFrameCount)(3*hz),0);
+            double times[]={.33,.68,1.11,1.54,1.84,2.2};
+            for(unsigned k=0;k<6;k++){
+                unsigned start=(unsigned)(times[k]*hz);
+                for(unsigned q=0;q<480;q++) {
+                    float sample=.7f*(q%2?1:-1)*exp(-q/90.0);
+                    b.floatChannelData[0][start+q]=sample;
+                    b.floatChannelData[1][start+q]=-sample;
+                }
+            }
+            m=YMCRenderVerifiedLocalOverlap(a,b,(YMCMixPlan){0,0,2,rate,true},nil,&measured,&err);
+            printf("guarded rate %.2f %s delay %.0fms correlation %.3f margin %.3f peaks %u max deviation %.0fms\\n",
+                   rate,m?"accepted":"rejected",measured.delay*1000,measured.correlation,measured.margin,
+                   measured.peakCount,measured.maxDeviation*1000);
+            if(m)assert(m.frameLength==n&&!err&&measured.usable&&fabs(measured.delay)<=.02);
+            else assert(err.code==5);
+        }
         puts("offline overlap: exact dry timing, gain endpoints, headroom, cancellation and pitch checks passed");
     }
 }
