@@ -41,6 +41,41 @@ int main(void) {
     assert(!LyricsDatabaseIndex(@{@"version":@2,@"tracks":@[exact]}));
     assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"title":@"Без автора",@"plain":@"Тест"}]}));
     assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@123,@"plain":@"Тест"}]}));
-    puts("Lyrics format, metadata matching, ambiguous versions, import and privacy-safe source templates OK");
+    // Validate every explicitly supplied field before publishing any index.
+    // These are synthetic placeholders only, never actual song lyrics.
+    const NSUInteger limit=128*1024;
+    NSString *plainLimit=[@"" stringByPaddingToLength:limit withString:@"X" startingAtIndex:0];
+    NSString *timedLimit=[@"[00:00.00] " stringByPaddingToLength:limit withString:@"X" startingAtIndex:0];
+    NSString *plainOver=[plainLimit stringByAppendingString:@"X"],*timedOver=[timedLimit stringByAppendingString:@"X"];
+    NSDictionary *boundary=@{@"id":@"200", @"plain":plainLimit, @"synced":timedLimit};
+    NSDictionary *boundaryIndex=LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary]});
+    NSDictionary *boundaryEntry=LyricsDatabaseLookup(boundaryIndex,@"200",nil,nil,0);
+    assert([boundaryEntry[@"plain"] length]==limit&&[boundaryEntry[@"synced"] length]==limit);
+    NSDictionary *aliases=@{@"id":@"201",@"plainLyrics":@"DEMO",@"lrc":@"[00:00.00] DEMO"};
+    NSDictionary *aliasEntry=LyricsDatabaseLookup(LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[aliases]}),@"201",nil,nil,0);
+    assert([aliasEntry[@"plain"] isEqual:@"DEMO"]&&[aliasEntry[@"synced"] isEqual:@"[00:00.00] DEMO"]);
+    NSDictionary *valid=@{@"id":@"202",@"plain":@"DEMO",@"synced":@"[00:00.00] DEMO"};
+    // Even an unused alias must be well-formed; a valid companion field
+    // formerly masked wrong types and oversized data.
+    for(NSString *field in @[@"plain",@"plainLyrics",@"synced",@"syncedLyrics",@"lrc"]){
+        NSMutableDictionary *bad=[valid mutableCopy];
+        bad[field]=@123;
+        assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        bad[field]=NSNull.null;
+        assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        bad[field]=[field hasPrefix:@"plain"]?plainOver:timedOver;
+        assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        if(![field hasPrefix:@"plain"]){
+            bad[field]=@"DEMO без тайминга";
+            assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[boundary,bad]}));
+        }
+    }
+    // Empty optional strings are allowed, but each row still needs at least
+    // one usable text. Shared LyricsEntry tolerance is intentionally unchanged.
+    assert(LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@"203",@"plain":@"DEMO",@"synced":@" \n "}]}));
+    assert(LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@"204",@"plain":@"",@"synced":@"[00:00.00] DEMO"}]}));
+    assert(!LyricsDatabaseIndex(@{@"version":@1,@"tracks":@[@{@"id":@"205",@"plain":@"",@"synced":@" "}]}));
+    assert([LyricsEntry(@{@"plain":@"DEMO",@"synced":@123})[@"plain"] isEqual:@"DEMO"]);
+    puts("Lyrics format, metadata matching, ambiguous versions, strict local import fields and privacy-safe source templates OK");
   }
 }

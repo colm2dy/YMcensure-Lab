@@ -51,6 +51,25 @@ static inline BOOL LyricsMetadataMatches(id title,id artist,NSInteger duration,N
     return k&&r&&[k isEqualToString:r]&&duration>0&&d>0&&llabs((long long)d-duration)<=2000;
 }
 
+// Import is all-or-nothing. LyricsEntry deliberately tolerates an invalid
+// optional field when the other field is usable (manual/remote callers).
+// A versioned local database must not silently discard malformed supplied
+// fields or aliases before replacing the previous import.
+static inline BOOL LyricsDatabaseFieldValid(id raw,BOOL timed) {
+    if(!raw)return YES; // absent optional field
+    if(![raw isKindOfClass:NSString.class]||[raw length]>128*1024)return NO;
+    if(!timed)return YES;
+    NSString *clean=LyricsString(raw);
+    return !clean||IsTimedLyrics(clean); // empty/whitespace optional field
+}
+static inline BOOL LyricsDatabaseFieldsValid(NSDictionary *row) {
+    return LyricsDatabaseFieldValid(row[@"plain"],NO)&&
+           LyricsDatabaseFieldValid(row[@"plainLyrics"],NO)&&
+           LyricsDatabaseFieldValid(row[@"synced"],YES)&&
+           LyricsDatabaseFieldValid(row[@"syncedLyrics"],YES)&&
+           LyricsDatabaseFieldValid(row[@"lrc"],YES);
+}
+
 // A database is a versioned JSON object with tracks. Build immutable indexes once;
 // rejects entire invalid import and duplicate exact IDs. No approximate title-only matching.
 static inline NSDictionary *LyricsDatabaseIndex(id value) {
@@ -59,7 +78,9 @@ static inline NSDictionary *LyricsDatabaseIndex(id value) {
     NSMutableDictionary *byID=[NSMutableDictionary dictionary],*byMeta=[NSMutableDictionary dictionary];
     for(id raw in value[@"tracks"]){
         if(![raw isKindOfClass:NSDictionary.class])return nil;
-        NSDictionary *row=raw,*entry=LyricsEntry(row);
+        NSDictionary *row=raw;
+        if(!LyricsDatabaseFieldsValid(row))return nil;
+        NSDictionary *entry=LyricsEntry(row);
         if(!entry)return nil;
         NSString *tid=row[@"id"];
         BOOL hasID=ValidLyricsID(tid);
