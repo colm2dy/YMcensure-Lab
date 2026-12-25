@@ -25,3 +25,12 @@ jobs:
           path: glass-preview/build/screens/*.png
           if-no-files-found: error
           retention-days: 7
+      - name: Actual settings panel simulator fixture
+        run: bash glass-preview/run-panel.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-panel-preview
+          path: glass-preview/build/panel-screens/
+          if-no-files-found: warn
+          retention-days: 7

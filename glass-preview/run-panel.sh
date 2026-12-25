@@ -43,3 +43,5 @@ capture portrait
 capture accessibility --large
 capture import --import
 capture landscape --landscape --import
+
+xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate 'process == "YMcensurePanelPreview"' > build/panel-screens/runtime.log || true
