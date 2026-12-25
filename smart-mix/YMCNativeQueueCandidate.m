@@ -1,8 +1,12 @@
 #import "YMCNativeQueueCandidate.h"
 
 static NSString *YMCPath(NSURL *url) {
-    if(!url.isFileURL||!url.path.length||(url.host.length&&![url.host isEqualToString:@"localhost"]))return nil;
-    return url.URLByStandardizingPath.path;
+    if(!url.isFileURL||url.host.length||url.user.length||url.password.length||url.port||
+       url.query!=nil||url.fragment!=nil||!url.path.length||![url.path hasPrefix:@"/"])return nil;
+    // Do not resolve or standardize an AVPlayerItem URL into an authorized one.
+    NSArray *components=[url.path componentsSeparatedByString:@"/"];
+    if([components containsObject:@"."]||[components containsObject:@".."])return nil;
+    return url.path;
 }
 static NSDictionary *YMCImportedIdentityAndURL(NSURL *url,YMCLocalMediaStore *store, NSURL **authorizedURL) {
     NSString *path=YMCPath(url);
@@ -12,7 +16,8 @@ static NSDictionary *YMCImportedIdentityAndURL(NSURL *url,YMCLocalMediaStore *st
     for(NSDictionary *record in store.tracks){
         if(![record[@"file"] isEqual:path.lastPathComponent])continue;
         NSURL *allowed=[store fileURLForTrack:record];
-        if(!allowed||![YMCPath(allowed) isEqual:path])return nil;
+        if(!allowed||![YMCPath(allowed) isEqual:path]||
+           ![url.absoluteString isEqualToString:allowed.absoluteString])return nil;
         id identity=nil;NSNumber *size=nil;NSDate *modified=nil;
         if(![allowed getResourceValue:&identity forKey:NSURLFileResourceIdentifierKey error:nil]||
            ![allowed getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||

@@ -33,6 +33,7 @@ static AVAudioPCMBuffer *Slice(AVAudioFile *file, double start, AVAudioFrameCoun
         *error=Problem(4,@"Slice or lookahead exceeds source");return nil;
     }
     file.framePosition=first;
+    if(file.framePosition!=first){*error=Problem(4,@"Slice seek did not reach requested frame");return nil;}
     AVAudioPCMBuffer *dst=[[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:count];
     AVAudioPCMBuffer *tmp=[[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:MIN(count,4096u)];
     if(!dst.floatChannelData||!tmp.floatChannelData){*error=Problem(4,@"Cannot allocate local slice");return nil;}
@@ -42,7 +43,7 @@ static AVAudioPCMBuffer *Slice(AVAudioFile *file, double start, AVAudioFrameCoun
         AVAudioFrameCount want=MIN(count-n,tmp.frameCapacity);
         if(![file readIntoBuffer:tmp frameCount:want error:error])return nil;
         AVAudioFrameCount got=tmp.frameLength;
-        if(!got||got>want){*error=Problem(4,@"Incomplete slice");return nil;}
+        if(!got||got>want||file.framePosition!=first+n+got){*error=Problem(4,@"Incomplete slice");return nil;}
         for(unsigned c=0;c<file.processingFormat.channelCount;c++)
             memcpy(dst.floatChannelData[c]+n,tmp.floatChannelData[c],sizeof(float)*got);
         n+=got;
@@ -92,7 +93,11 @@ YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue,YMCLocalM
     // Main-thread-owned admission flag; no unbounded queue of audio buffers/jobs.
     static BOOL occupied=NO;
     YMCNativeQueueCandidate *pair=nil;
-    if(NSThread.isMainThread && !occupied)pair=[YMCNativeQueueCandidate snapshotQueue:queue store:store];
+    @try {
+        if(NSThread.isMainThread && !occupied)pair=[YMCNativeQueueCandidate snapshotQueue:queue store:store];
+    } @catch (NSException *exception) {
+        pair=nil;
+    }
     if(!pair){
         NSError *why=Problem(1,@"Missing eligible pair, busy, or not on main");
         dispatch_async(dispatch_get_main_queue(),^{ completion(nil,(YMCMixPlan){0},why); });
@@ -103,13 +108,26 @@ YMCLocalMixTicket *YMCPrepareImportedQueueOverlap(AVQueuePlayer *queue,YMCLocalM
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{ @autoreleasepool {
         NSError *err=nil;
         YMCMixPlan plan={0};
-        AVAudioPCMBuffer *pcm=Prepare(pair,store,ticket,&plan,&err);
+        AVAudioPCMBuffer *pcm=nil;
+        @try {
+            pcm=Prepare(pair,store,ticket,&plan,&err);
+        } @catch (NSException *exception) {
+            err=Problem(4,@"Offline decoder or renderer raised an exception");
+            pcm=nil;
+        }
         dispatch_async(dispatch_get_main_queue(),^{
             occupied=NO;
             NSError *why=err;
             if(ticket.isCancelled)why=Problem(2,@"Cancelled");
-            else if(![pair isCurrentForQueue:weakQueue store:store])why=Problem(3,@"Queue or imported source changed");
-            else if(!pcm && !why)why=Problem(4,@"Offline preparation failed");
+            else {
+                @try {
+                    if(![pair isCurrentForQueue:weakQueue store:store])
+                        why=Problem(3,@"Queue or imported source changed");
+                    else if(!pcm && !why)why=Problem(4,@"Offline preparation failed");
+                } @catch (NSException *exception) {
+                    why=Problem(3,@"Queue identity could not be revalidated");
+                }
+            }
             completion(why?nil:pcm,why?(YMCMixPlan){0}:plan,why);
         });
     }});

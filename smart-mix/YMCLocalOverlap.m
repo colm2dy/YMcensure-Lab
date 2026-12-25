@@ -28,43 +28,59 @@ static AVAudioPCMBuffer *YMCStretch(AVAudioPCMBuffer *in, AVAudioFrameCount coun
     AVAudioEngine *engine=[AVAudioEngine new];
     AVAudioPlayerNode *node=[AVAudioPlayerNode new];
     AVAudioUnitTimePitch *pitch=[AVAudioUnitTimePitch new];
-    pitch.rate=(float)rate;
-    pitch.pitch=0; // cents; preserve pitch rather than resampling the input
-    [engine attachNode:node]; [engine attachNode:pitch];
-    [engine connect:node to:pitch format:format];
-    [engine connect:pitch to:engine.mainMixerNode format:format];
-    const AVAudioFrameCount quantum=1024;
-    if (![engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline
-                                    format:format maximumFrameCount:quantum error:error]) return nil;
-    AVAudioPCMBuffer *result=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:count];
-    AVAudioPCMBuffer *chunk=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:quantum];
-    if (!result || !chunk) return YMCFail(error,3,@"Cannot allocate overlap buffers");
-    result.frameLength=count;
-    [node scheduleBuffer:in atTime:nil options:0 completionHandler:nil];
-    if (![engine startAndReturnError:error]) return nil;
-    [node play];
-    AVAudioFrameCount written=0;
-    unsigned stalls=0;
-    BOOL failed=NO;
-    while (written<count) {
-        if (cancelled && cancelled()) { YMCFail(error,2,@"Cancelled"); failed=YES; break; }
-        AVAudioFrameCount request=MIN(quantum,count-written);
-        chunk.frameLength=0;
-        AVAudioEngineManualRenderingStatus status=[engine renderOffline:request toBuffer:chunk error:error];
-        if (status==AVAudioEngineManualRenderingStatusError) { failed=YES; break; }
-        if (chunk.frameLength>request) { YMCFail(error,4,@"Unexpected render length"); failed=YES; break; }
-        if (!chunk.frameLength) {
-            if (++stalls>16) { YMCFail(error,4,@"Offline renderer stalled"); failed=YES; break; }
-            continue;
+    BOOL manual=NO,started=NO;
+    @try {
+        pitch.rate=(float)rate;
+        pitch.pitch=0; // cents; preserve pitch rather than resampling the input
+        [engine attachNode:node]; [engine attachNode:pitch];
+        [engine connect:node to:pitch format:format];
+        [engine connect:pitch to:engine.mainMixerNode format:format];
+        const AVAudioFrameCount quantum=1024;
+        if (![engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline
+                                        format:format maximumFrameCount:quantum error:error]) return nil;
+        manual=YES;
+        AVAudioPCMBuffer *result=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:count];
+        AVAudioPCMBuffer *chunk=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:quantum];
+        if (!result || !chunk) return YMCFail(error,3,@"Cannot allocate overlap buffers");
+        result.frameLength=count;
+        [node scheduleBuffer:in atTime:nil options:0 completionHandler:nil];
+        if (![engine startAndReturnError:error]) return nil;
+        started=YES;
+        [node play];
+        AVAudioFrameCount written=0;
+        unsigned stalls=0;
+        BOOL failed=NO;
+        while (written<count) {
+            if (cancelled && cancelled()) { YMCFail(error,2,@"Cancelled"); failed=YES; break; }
+            AVAudioFrameCount request=MIN(quantum,count-written);
+            chunk.frameLength=0;
+            AVAudioEngineManualRenderingStatus status=[engine renderOffline:request toBuffer:chunk error:error];
+            if (status==AVAudioEngineManualRenderingStatusError) { failed=YES; break; }
+            if (chunk.frameLength>request) { YMCFail(error,4,@"Unexpected render length"); failed=YES; break; }
+            if (!chunk.frameLength) {
+                if (++stalls>16) { YMCFail(error,4,@"Offline renderer stalled"); failed=YES; break; }
+                continue;
+            }
+            stalls=0;
+            for (AVAudioChannelCount c=0;c<format.channelCount;c++)
+                memcpy(result.floatChannelData[c]+written,chunk.floatChannelData[c],
+                       sizeof(float)*chunk.frameLength);
+            written+=chunk.frameLength;
         }
-        stalls=0;
-        for (AVAudioChannelCount c=0;c<format.channelCount;c++)
-            memcpy(result.floatChannelData[c]+written,chunk.floatChannelData[c],
-                   sizeof(float)*chunk.frameLength);
-        written+=chunk.frameLength;
+        return failed?nil:result;
+    } @finally {
+        // Release the manual offline graph on every exit, including exceptions.
+        // A cleanup exception must not prevent the remaining cleanup steps.
+        NSException *cleanupError=nil;
+        if(started) {
+            @try { [node stop]; } @catch (NSException *exception) { cleanupError=exception; }
+            @try { [engine stop]; } @catch (NSException *exception) { cleanupError=cleanupError?:exception; }
+        }
+        if(manual) {
+            @try { [engine disableManualRenderingMode]; } @catch (NSException *exception) { cleanupError=cleanupError?:exception; }
+        }
+        if(cleanupError)@throw cleanupError;
     }
-    [node stop]; [engine stop]; [engine disableManualRenderingMode];
-    return failed?nil:result;
 }
 
 static YMCMixAlignment YMCMeasureBuffers(AVAudioPCMBuffer *in, AVAudioPCMBuffer *out,

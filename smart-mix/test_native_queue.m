@@ -31,6 +31,21 @@ int main(void) {
         assert(a&&b&&YMCQueueURLIsImported(a,store)&&YMCQueueURLIsImported(b,store));
         assert(!YMCQueueURLIsImported(source,store)); // local does not imply authorized
         assert(!YMCQueueURLIsImported([NSURL URLWithString:@"https://example.invalid/track"],store)); // URL string only; never accessed
+        // Only literal store URLs qualify, even if a different spelling normalizes
+        // to the same file. Test the raw predicate without opening alias assets.
+        NSRange slash=[a.absoluteString rangeOfString:@"/" options:NSBackwardsSearch];
+        NSString *prefix=[a.absoluteString substringToIndex:slash.location];
+        for(NSString *spelling in @[
+            [NSString stringWithFormat:@"%@/../imported/%@",prefix,a.lastPathComponent],
+            [NSString stringWithFormat:@"%@/%%2e/%@",prefix,a.lastPathComponent],
+            [a.absoluteString stringByAppendingString:@"?source=alias"],
+            [a.absoluteString stringByAppendingString:@"#alias"]
+        ]){
+            NSURL *alias=[NSURL URLWithString:spelling];
+            assert(alias && ![alias.absoluteString isEqual:a.absoluteString] && !YMCQueueURLIsImported(alias,store));
+        }
+        NSURLComponents *remote=[NSURLComponents componentsWithURL:a resolvingAgainstBaseURL:NO];
+        remote.host=@"example.invalid";assert(!YMCQueueURLIsImported(remote.URL,store));
         AVPlayerItem *ia=Item(a),*ib=Item(b);
         AVQueuePlayer *queue=[AVQueuePlayer queuePlayerWithItems:@[ia,ib]];
         NSArray *original=[queue.items copy];

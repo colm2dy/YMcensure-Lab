@@ -60,7 +60,18 @@ int main(void) {
         AVQueuePlayer *q=Pair(a,b);NSArray *same=q.items;
         Run(q,store,0,nil);
         assert(q.rate==0 && [q.items isEqualToArray:same] && q.currentItem==same[0]);
-        Run(q,store,2,^(YMCLocalMixTicket *t){[t cancel];});
+        __block unsigned busyCalls=0;
+        Run(q,store,2,^(YMCLocalMixTicket *t){
+            YMCPrepareImportedQueueOverlap(q,store,^(AVAudioPCMBuffer *pcm,YMCMixPlan plan,NSError *err){
+                assert(NSThread.isMainThread && !busyCalls && !pcm && err.code==1 && plan.seconds==0);busyCalls++;
+            });
+            [t cancel];
+        });
+        NSDate *busyDeadline=[NSDate dateWithTimeIntervalSinceNow:2];
+        while(!busyCalls && busyDeadline.timeIntervalSinceNow>0)
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+        assert(busyCalls==1);
+        Run(q,store,0,nil); // cancelled job and rejected admission do not wedge later work
         Run(Pair(a,rawB),store,1,nil);
         Run(Pair(a,c),store,4,nil);
         Run(q,store,3,^(YMCLocalMixTicket *t){[q removeItem:q.items.lastObject];});

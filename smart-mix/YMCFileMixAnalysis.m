@@ -35,6 +35,8 @@ BOOL YMCAnalyzeOpenMixFile(AVAudioFile *file, BOOL tail, BOOL (^cancelled)(void)
     AVAudioFramePosition count=MIN(file.length,(AVAudioFramePosition)floor(hz*20));
     AVAudioFramePosition start=tail? file.length-count:0;
     file.framePosition=start;
+    if(file.framePosition!=start)return Fail(error,8,@"Analysis seek did not reach requested frame");
+    AVAudioFramePosition position=start;
     AVAudioPCMBuffer *buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:4096];
     if(!buffer)return Fail(error,4,@"Unable to allocate analysis buffer.");
     float envelope[20*YMC_ONSET_HZ+2];
@@ -46,6 +48,8 @@ BOOL YMCAnalyzeOpenMixFile(AVAudioFile *file, BOOL tail, BOOL (^cancelled)(void)
         AVAudioFrameCount want=(AVAudioFrameCount)MIN(count,(AVAudioFramePosition)buffer.frameCapacity);
         if(![file readIntoBuffer:buffer frameCount:want error:error])return NO;
         if(!buffer.frameLength || buffer.frameLength>want)return Fail(error,8,@"Incomplete analysis window");
+        position+=buffer.frameLength;
+        if(file.framePosition!=position)return Fail(error,8,@"Analysis read position mismatch");
         if(!buffer.floatChannelData)return Fail(error,8,@"Float PCM data unavailable.");
         const float *planes[YMC_ONSET_MAX_CHANNELS];
         for(unsigned c=0;c<format.channelCount;c++)planes[c]=buffer.floatChannelData[c];
