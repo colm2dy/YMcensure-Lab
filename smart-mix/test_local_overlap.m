@@ -78,15 +78,15 @@ int main(void) {
             for(unsigned k=0;k<6;k++){
                 unsigned start=(unsigned)(times[k]*hz);
                 for(unsigned q=0;q<480;q++) {
-                    float sample=.7f*(q%2?1:-1)*exp(-q/90.0);
+                    float sample=(float)(.7*sin(2*M_PI*1500*q/hz)*exp(-(double)q/90.0));
                     b.floatChannelData[0][start+q]=sample;
                     b.floatChannelData[1][start+q]=-sample;
                 }
             }
             m=YMCRenderVerifiedLocalOverlap(a,b,(YMCMixPlan){0,0,2,rate,true},nil,&measured,&err);
-            printf("guarded rate %.2f %s delay %.0fms correlation %.3f margin %.3f peaks %u max deviation %.0fms\\n",
+            printf("guarded rate %.2f %s delay %.0fms correlation %.3f margin %.3f peaks %u max deviation %.0fms error %ld\n",
                    rate,m?"accepted":"rejected",measured.delay*1000,measured.correlation,measured.margin,
-                   measured.peakCount,measured.maxDeviation*1000);
+                   measured.peakCount,measured.maxDeviation*1000,(long)err.code);
             if(m)assert(m.frameLength==n&&!err&&measured.usable&&fabs(measured.delay)<=.02);
             else assert(err.code==5);
         }
