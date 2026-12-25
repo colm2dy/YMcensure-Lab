@@ -23,3 +23,6 @@ ios/*.ipa
 base/
 Payload/
 *.dylib
+
+# Local-only preview artefacts
+lab-preview/build/

@@ -1,25 +1,37 @@
-# Сборка iOS-твика (YMcensure.dylib). Готовую IPA здесь не собираем: для неё нужна копия приложения
-# Яндекс Музыки, а выкладывать её в открытый репозиторий нельзя. IPA владелец собирает у себя.
-name: Tweak
+name: Lab iOS tests and tweak
 on:
   workflow_dispatch:
+    inputs:
+      preview:
+        description: Build standalone simulator preview
+        type: boolean
+        default: false
   push:
-    branches: ["bro/local-library"]
-    tags: ["tweak-v*"]
+    branches: [main]
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Test local IPA packaging
+        run: cd packaging/ios && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_package_ipa.py
       - run: bash ios-tweak/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: tweak
           path: ios-tweak/YMcensure.dylib
           if-no-files-found: error
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+          retention-days: 7
+      - name: Build standalone simulator preview
+        if: inputs.preview == true
+        run: |
+          bash lab-preview/build-simulator.sh
+          ditto -c -k --keepParent lab-preview/build/YMcensureLabPreview.app lab-preview/build/preview.zip
+      - uses: actions/upload-artifact@v4
+        if: inputs.preview == true
         with:
-          files: ios-tweak/YMcensure.dylib
+          name: simulator-preview
+          path: lab-preview/build/preview.zip
+          retention-days: 7
