@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,readonly) NSURL *outgoingURL;
 @property(nonatomic,readonly) NSURL *incomingURL;
 + (nullable instancetype)snapshotQueue:(AVQueuePlayer *)queue store:(YMCLocalMediaStore *)store;
+// Thread-safe store/file identity check; does not access the queue or any AVAsset.
+- (BOOL)filesStillMatchStore:(YMCLocalMediaStore *)store;
 - (BOOL)isCurrentForQueue:(AVQueuePlayer *)queue store:(YMCLocalMediaStore *)store;
 @end
 

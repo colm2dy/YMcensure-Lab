@@ -4,7 +4,7 @@ static NSString *YMCPath(NSURL *url) {
     if(!url.isFileURL||!url.path.length||(url.host.length&&![url.host isEqualToString:@"localhost"]))return nil;
     return url.URLByStandardizingPath.path;
 }
-static NSDictionary *YMCImportedIdentity(NSURL *url,YMCLocalMediaStore *store) {
+static NSDictionary *YMCImportedIdentityAndURL(NSURL *url,YMCLocalMediaStore *store, NSURL **authorizedURL) {
     NSString *path=YMCPath(url);
     if(!path||!store)return nil;
     // Match the exact UUID-named file in the user's import store; other file
@@ -18,9 +18,13 @@ static NSDictionary *YMCImportedIdentity(NSURL *url,YMCLocalMediaStore *store) {
            ![allowed getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||
            ![allowed getResourceValue:&modified forKey:NSURLContentModificationDateKey error:nil]||
            !identity||!size.unsignedLongLongValue||!modified)return nil;
+        if(authorizedURL)*authorizedURL=allowed;
         return @{@"path":path,@"fileID":identity,@"size":size,@"modified":modified,@"record":record[@"id"]};
     }
     return nil;
+}
+static NSDictionary *YMCImportedIdentity(NSURL *url,YMCLocalMediaStore *store) {
+    return YMCImportedIdentityAndURL(url,store,NULL);
 }
 BOOL YMCQueueURLIsImported(NSURL *url,YMCLocalMediaStore *store) {
     return YMCImportedIdentity(url,store)!=nil;
@@ -45,13 +49,18 @@ static NSURL *YMCCandidateURL(AVPlayerItem *item) {
     NSArray<AVPlayerItem *> *items=queue.items;
     if(items.count<2||items.count>256||queue.currentItem!=items[0])return nil;
     NSURL *out=YMCCandidateURL(items[0]),*in=YMCCandidateURL(items[1]);
-    NSDictionary *a=YMCImportedIdentity(out,store),*b=YMCImportedIdentity(in,store);
+    NSURL *localOut=nil,*localIn=nil;
+    NSDictionary *a=YMCImportedIdentityAndURL(out,store,&localOut),*b=YMCImportedIdentityAndURL(in,store,&localIn);
     if(!a||!b||[a[@"record"] isEqual:b[@"record"]]||[a[@"fileID"] isEqual:b[@"fileID"]])return nil;
     YMCNativeQueueCandidate *candidate=[self new];candidate.queue=queue;
     candidate.items=[items copy];
-    candidate.outgoingURL=out;candidate.incomingURL=in;
+    candidate.outgoingURL=localOut;candidate.incomingURL=localIn;
     candidate.outgoingIdentity=a;candidate.incomingIdentity=b;
     return candidate;
+}
+- (BOOL)filesStillMatchStore:(YMCLocalMediaStore *)store {
+    return [YMCImportedIdentity(self.outgoingURL,store) isEqual:self.outgoingIdentity] &&
+           [YMCImportedIdentity(self.incomingURL,store) isEqual:self.incomingIdentity];
 }
 - (BOOL)isCurrentForQueue:(AVQueuePlayer *)queue store:(YMCLocalMediaStore *)store {
     if(!NSThread.isMainThread||!queue||self.queue!=queue||queue.currentItem!=self.items.firstObject)return NO;

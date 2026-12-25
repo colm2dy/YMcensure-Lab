@@ -34,7 +34,12 @@ jobs:
           cd smart-mix
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation ../ios-tweak/YMCLocalMedia.m YMCNativeQueueCandidate.m test_native_queue.m -o /tmp/ymc-native-queue
           /tmp/ymc-native-queue
+      - name: Prepare offline overlap through authorized local queue entry point
+        run: |
+          cd smart-mix
+          xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation ../ios-tweak/YMCLocalMedia.m YMCNativeQueueCandidate.m YMCFileMixAnalysis.m YMCLocalOverlap.m YMCLocalMixPreparation.m test_local_preparation.m -o /tmp/ymc-local-preparation
+          /tmp/ymc-local-preparation
       - name: Check iOS SDK compile
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m smart-mix/YMCLocalOverlap.m smart-mix/YMCNativeQueueCandidate.m
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -fsyntax-only smart-mix/YMCFileMixAnalysis.m smart-mix/YMCLocalOverlap.m smart-mix/YMCNativeQueueCandidate.m smart-mix/YMCLocalMixPreparation.m
