@@ -212,6 +212,25 @@ static YMCSheetStatus StatusKind(NSString **word) {
     *word=@"список получен";return YMCSheetStatusReady;
 }
 
+// Presentation only: these two flags are existing diagnostics, not a crash
+// measurement or a guarantee that the application is stable.
+static NSString *CompatibilityStatusLine(BOOL group,BOOL url) {
+    return group&&url?@"✓ Флаги совместимости: оба включены. Стабильность не проверялась."
+                     :@"✗ Флаги совместимости: не все включены. Стабильность не проверялась.";
+}
+
+// Describe only a local list-result snapshot. An error after a successful
+// result must not inherit its success label, and no raw error text is needed.
+static NSString *ListDiagnosticStatusLine(NSInteger count,BOOL hadResult,BOOL hadError) {
+    if(hadError){
+        if(hadResult)return [NSString stringWithFormat:@"✗ Ошибка %@ списка; предыдущий результат: %ld записей. Доступность не подтверждена.",count>0?@"обновления":@"получения",(long)count];
+        return @"✗ Ошибка получения списка. Успешного результата за этот запуск ещё не было.";
+    }
+    if(!hadResult)return @"✗ Результат получения списка за этот запуск ещё не поступил.";
+    if(count==0)return @"✗ Получен пустой список: 0 записей. Можно повторить обновление.";
+    return [NSString stringWithFormat:@"✓ Список замен получен: %ld записей. Это не подтверждает воспроизведение.",(long)count];
+}
+
 static UIColor *KindDot(YMCSheetStatus kind) {
     switch(kind){
         case YMCSheetStatusReady:return M3(@"good");
@@ -385,7 +404,7 @@ static void LayoutSheet(void) {
         case YMCSheetStatusSafe:
             bg=M3(@"errorContainer");fg=M3(@"onErrorContainer");
             title=@"Безопасный режим";
-            sub=@"Перехват отключён на этот запуск. Переключатели отражают сохранённые настройки; включённые функции смогут примениться после обычного перезапуска приложения.";
+            sub=@"Перехват отключён на этот запуск. Предыдущий запуск мог не дойти до контрольной отметки (например, при быстром закрытии); это не подтверждает сбой. Переключатели отражают сохранённые настройки. Обычный перезапуск может их применить.";
             break;
         case YMCSheetStatusDisabled:
             title=@"Подмена выключена";
@@ -905,12 +924,12 @@ static void Haptic(void) {
     __weak UIWindow *originWindow=gWindow;
     uint64_t originGeneration=gSheetTransitionGeneration;
     Haptic();
-    NSInteger lc = gListCount, subs = gSubstituted; NSString *lerr = gListError; BOOL ph = gPlayerHooked;
+    NSInteger lc = gListCount, subs = gSubstituted;
+    BOOL hadListResult=gListDate!=nil,hadListError=gListError!=nil,ph=gPlayerHooked;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDictionary *dg = YMCDiagnostics();
         NSMutableArray *L = [NSMutableArray array];
-        [L addObject:lc > 0 ? [NSString stringWithFormat:@"✓ Список замен: %ld треков", (long)lc]
-                            : [NSString stringWithFormat:@"✗ Список замен не загружен%@", lerr ? [@" (" stringByAppendingFormat:@"%@)", lerr] : @""]];
+        [L addObject:ListDiagnosticStatusLine(lc,hadListResult,hadListError)];
         NSString *sample = YMCAnyReplacementURL();
         if (sample) {
             NSInteger st = YMCHeadStatus(sample);
@@ -925,7 +944,7 @@ static void Haptic(void) {
         else [L addObject:@"! Запросов звука ещё не было. Включите любой трек"];
         [L addObject:ph ? @"✓ Перехват плеера включён" : @"✗ Перехват плеера не включился"];
         [L addObject:[dg[@"keychain"] boolValue] ? @"✓ Вход в аккаунт: связка ключей исправлена" : @"✗ Исправление связки ключей не включилось"];
-        [L addObject:([dg[@"group"] boolValue] && [dg[@"url"] boolValue]) ? @"✓ Защита от вылета включена" : @"✗ Защита от вылета не включилась"];
+        [L addObject:CompatibilityStatusLine([dg[@"group"] boolValue],[dg[@"url"] boolValue])];
         NSInteger days = YMCProvisionDaysLeft();
         if (days != NSIntegerMax) [L addObject:days >= 0 ? [NSString stringWithFormat:@"%@ Подпись приложения: осталось %ld дн.", days <= 2 ? @"!" : @"✓", (long)days]
                                                       : @"✗ Подпись приложения истекла, переподпишите его"];

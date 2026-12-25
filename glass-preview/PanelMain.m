@@ -594,40 +594,62 @@ static void CheckMetadataChips(void){
     FixtureHostVersion=savedVersion;FixtureHostVerified=savedVerified;FlushLayout();
     CheckMetadataChip(StatusHostVersionChipText(savedVersion,savedVerified),savedVerified?M3ChipGood:M3ChipError);
 }
+static void CheckListDiagnosticLine(NSString *expected) {
+    NSString *actual=ListDiagnosticStatusLine(gListCount,gListDate!=nil,gListError!=nil);
+    NSCAssert([actual isEqualToString:expected],@"List diagnostic summary disagrees with local result: %@",actual);
+}
 static void CheckStatusStates(void) {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     NSCAssert(gSafeMode && YMCEnabled(),@"Safe-mode fixture baseline missing");
     CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error");
-    NSCAssert(gSwMain.on&&[gStatusSub.text containsString:@"сохранённые настройки"]&&[gStatusSub.text containsString:@"перезапуска"],@"Safe mode misrepresented saved switch");
+    NSString *safeCopy=[gStatusSub.text copy];
+    NSCAssert(gSwMain.on&&[safeCopy containsString:@"Перехват отключён на этот запуск"]&&
+        [safeCopy containsString:@"мог не дойти до контрольной отметки"]&&[safeCopy containsString:@"при быстром закрытии"]&&
+        [safeCopy containsString:@"не подтверждает сбой"]&&[safeCopy containsString:@"сохранённые настройки"]&&
+        [safeCopy containsString:@"перезапуск может"],@"Safe mode must explain uncertain marker and preserve saved settings");
+    // Pure display formatter only; never invoke YMCDiagnostics or a live test.
+    NSString *both=@"✓ Флаги совместимости: оба включены. Стабильность не проверялась.";
+    NSString *incomplete=@"✗ Флаги совместимости: не все включены. Стабильность не проверялась.";
+    NSCAssert([CompatibilityStatusLine(YES,YES) isEqualToString:both]&&
+        [CompatibilityStatusLine(YES,NO) isEqualToString:incomplete]&&
+        [CompatibilityStatusLine(NO,YES) isEqualToString:incomplete]&&
+        [CompatibilityStatusLine(NO,NO) isEqualToString:incomplete],@"Compatibility flags must not claim crash protection or alter pass/error markers");
     gSafeMode=NO;
     [ud setBool:NO forKey:kEnabledKey];
     CheckListStatus(@"Подмена выключена",@"подмена выключена",@"outline");
     [ud setBool:YES forKey:kEnabledKey];
     CheckListStatus(@"Ожидание списка",@"ожидание списка",@"warn");
+    CheckListDiagnosticLine(@"✗ Результат получения списка за этот запуск ещё не поступил.");
     ApplyListResult(-1,@"DEMO initial error");
     CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error");
     NSCAssert(!gListDate&&[gStatusSub.text containsString:@"успешного результата за этот запуск ещё не было"],@"Initial failure presented as old success");
+    CheckListDiagnosticLine(@"✗ Ошибка получения списка. Успешного результата за этот запуск ещё не было.");
     ApplyListResult(0,nil);
     CheckListStatus(@"Получен пустой список",@"список пуст",@"warn");
     NSCAssert([gStatusSub.text containsString:@"0 записей"],@"Successful empty result was not distinguished");
+    CheckListDiagnosticLine(@"✗ Получен пустой список: 0 записей. Можно повторить обновление.");
     NSDate *emptyDate=gListDate;
     ApplyListResult(-1,@"DEMO error");
     CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error");
     NSCAssert(gListCount==0&&gListDate==emptyDate&&[gStatusSub.text containsString:@"0 записей"],@"Empty previous result was lost after error");
+    CheckListDiagnosticLine(@"✗ Ошибка получения списка; предыдущий результат: 0 записей. Доступность не подтверждена.");
     ApplyListResult(37,nil);
     CheckListStatus(@"Список получен",@"список получен",@"good");
     NSCAssert([gStatusSub.text containsString:@"37 записей"]&&[gStatusSub.text containsString:@"не подтверждает воспроизведение"],@"Ready status overstated callback");
+    CheckListDiagnosticLine(@"✓ Список замен получен: 37 записей. Это не подтверждает воспроизведение.");
     NSDate *readyDate=gListDate;
     ApplyListResult(-1,@"DEMO raw error");
     CheckListStatus(@"Ошибка обновления списка",@"ошибка обновления",@"error");
     NSCAssert(gListCount==37&&gListDate==readyDate&&[gStatusSub.text containsString:@"37 записей"]&&
         ![gStatusSub.text containsString:@"DEMO raw error"],@"Retained success was lost or raw error exposed");
+    CheckListDiagnosticLine(@"✗ Ошибка обновления списка; предыдущий результат: 37 записей. Доступность не подтверждена.");
     ApplyListResult(8,nil);
     CheckListStatus(@"Список получен",@"список получен",@"good");
     NSCAssert(gListError==nil&&gListCount==8&&[gStatusSub.text containsString:@"8 записей"],@"Successful callback failed to clear error");
+    CheckListDiagnosticLine(@"✓ Список замен получен: 8 записей. Это не подтверждает воспроизведение.");
     gSafeMode=YES;
     CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error");
-    NSCAssert(gSwMain.on,@"Status rewrote saved preference in safe mode");
+    NSCAssert(gSwMain.on&&[gStatusSub.text isEqualToString:safeCopy],@"Status rewrote saved preference or startup explanation in safe mode");
 
     // Preserve the default safe-mode baseline for all other screenshots;
     // dedicated DEMO captures show actual states driven by synthetic results.
@@ -1324,7 +1346,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), qualified safe-mode and compatibility/list summaries, explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);
