@@ -557,6 +557,9 @@ static void Haptic(void) {
     [gRoot presentViewController:vc animated:YES completion:nil];
 }
 - (void)dialogButton:(UIButton *)b {
+    // An old scrim can remain during its fade. Never let a late action on
+    // that view dismiss a replacement dialog or invoke its handler.
+    if(!gDlg || ![b isDescendantOfView:gDlg])return;
     void (^h)(NSInteger) = gDlgHandler; gDlgHandler = nil;
     DismissDialog();
     if (h) h(b.tag);
@@ -958,7 +961,7 @@ static UIView *GlassGroup(NSArray<UIView *> *rows) {
     UIStackView *inner = [[UIStackView alloc] initWithArrangedSubviews:rows];
     inner.axis = UILayoutConstraintAxisVertical; inner.spacing = 10;
     inner.translatesAutoresizingMaskIntoConstraints = NO;
-    UIVisualEffectView *card = M3GlassPanel(22);
+    UIVisualEffectView *card = M3GlassGroup(22);
     [card.contentView addSubview:inner];
     UIEdgeInsets in = UIEdgeInsetsMake(14, 18, 14, 18);
     [NSLayoutConstraint activateConstraints:@[
@@ -1053,11 +1056,14 @@ static void BuildUI(UIWindowScene *scene) {
     [gPill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:act action:@selector(pan:)]];
 
     // затемнение и нижний лист
-    gScrim = [UIView new]; gScrim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.42]; gScrim.hidden = YES;
+    gScrim = [UIView new];
+    CGFloat scrimOpacity=.42;
+    if(@available(iOS 26.0,*))scrimOpacity=.30;
+    gScrim.backgroundColor=[UIColor colorWithWhite:0 alpha:scrimOpacity]; gScrim.hidden=YES;
     [gScrim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(closePanel)]];
     [gRoot.view addSubview:gScrim];
 
-    gSheet = M3GlassPanel(28);
+    gSheet = M3GlassSheet(28);
     gSheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     gSheet.hidden = YES;
     gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = YES;
@@ -1102,7 +1108,7 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub, gInfoRow]];
     st.axis = UILayoutConstraintAxisVertical; st.spacing = 8;
     [st setCustomSpacing:12 afterView:gStatusSub];
-    gStatusCard = M3GlassPanel(22);
+    gStatusCard = M3GlassGroup(22);
     st.translatesAutoresizingMaskIntoConstraints = NO;
     [gStatusCard.contentView addSubview:st];
     UIEdgeInsets sin = UIEdgeInsetsMake(16, 20, 16, 20);

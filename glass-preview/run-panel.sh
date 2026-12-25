@@ -9,7 +9,7 @@ sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 out="$PWD/build/YMcensurePanelPreview.app"
 mkdir -p "$out" build/panel-screens
 cp panel-Info.plist "$out/Info.plist"
-xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=17.0 -fobjc-arc -Wall \
+xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=17.0 -fobjc-arc -Wall -DYMC_GLASS_TESTING=1 \
   -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework AVFoundation -framework UniformTypeIdentifiers \
   PanelMain.m ../ios-tweak/YMCNativeGlass.m ../ios-tweak/YMCTheme.m -o "$out/YMcensurePanelPreview"
 codesign --force --sign - "$out"
@@ -40,6 +40,7 @@ capture(){
 }
 capture capsule --capsule
 capture portrait
+capture sheet-light --light
 capture accessibility --large
 capture import --import
 capture landscape --landscape --import

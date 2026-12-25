@@ -81,6 +81,55 @@ static void CheckAction(UIControl *control, UIControlEvents event, SEL action) {
     NSArray<NSString *> *names=[control actionsForTarget:[YMCActions shared] forControlEvent:event];
     NSCAssert([names containsObject:NSStringFromSelector(action)],@"Missing production action: %@",NSStringFromSelector(action));
 }
+static double SheetComponent(double x){return x<=.04045?x/12.92:pow((x+.055)/1.055,2.4);}
+static double SheetLuminance(double r,double g,double b){
+    return .2126*SheetComponent(r)+.7152*SheetComponent(g)+.0722*SheetComponent(b);
+}
+static double SheetFillContrast(UIColor *fill,UIColor *ink,UITraitCollection *traits) {
+    CGFloat r,g,b,a,ir,ig,ib,ia;
+    NSCAssert([[fill resolvedColorWithTraitCollection:traits] getRed:&r green:&g blue:&b alpha:&a] &&
+              [[ink resolvedColorWithTraitCollection:traits] getRed:&ir green:&ig blue:&ib alpha:&ia],@"Expected RGB roles");
+    // Worst extreme backdrop; not a claim about actual system glass pixel
+    // colors. Proves passive group fills support their existing dense text.
+    double backdrop=traits.userInterfaceStyle==UIUserInterfaceStyleLight?0:1;
+    double l=SheetLuminance(r*a+backdrop*(1-a),g*a+backdrop*(1-a),b*a+backdrop*(1-a));
+    double text=SheetLuminance(ir,ig,ib);
+    return (MAX(l,text)+.05)/(MIN(l,text)+.05);
+}
+static void CheckSheetGlass(void) {
+    NSMutableArray<UIVisualEffectView *> *groups=[NSMutableArray array];
+    for(UIView *item in gStack.arrangedSubviews)if([item isKindOfClass:UIVisualEffectView.class])
+        [groups addObject:(UIVisualEffectView *)item];
+    NSCAssert(groups.count==4,@"Actual grouped content inventory changed");
+    M3GlassTestSetReduceTransparency(gSheet,NO);
+    for(UIVisualEffectView *group in groups)M3GlassTestSetReduceTransparency(group,NO);
+    if(@available(iOS 26.0,*)){
+        NSCAssert([gSheet.effect isKindOfClass:UIGlassEffect.class] && !((UIGlassEffect *)gSheet.effect).interactive,
+                  @"Actual settings sheet must be one noninteractive native lens");
+    } else NSCAssert([gSheet.effect isKindOfClass:UIBlurEffect.class],@"Legacy sheet material missing");
+    NSCAssert(gSheet.alpha==1 && gSheet.clipsToBounds && gSheet.layer.shadowOpacity==0 &&
+        gSheet.layer.maskedCorners==(kCALayerMinXMinYCorner|kCALayerMaxXMinYCorner) &&
+        fabs(gSheet.layer.cornerRadius-28)<.5,@"Sheet clipping, corners or opacity changed");
+    NSCAssert((gSheet.traitCollection.userInterfaceStyle==UIUserInterfaceStyleLight)==Arg(@"--light"),@"Sheet style did not match fixture");
+    for(UIVisualEffectView *group in groups){
+        NSCAssert(group.effect==nil && group.alpha==1 && group.clipsToBounds,@"Nested group became a second lens");
+        UIColor *fill=group.contentView.backgroundColor;
+        double contrast=SheetFillContrast(fill,group==gStatusCard?gStatusTitle.textColor:M3(@"onSurfaceVariant"),group.traitCollection);
+        NSCAssert(contrast>=4.5,@"Group text contrast %.3f",contrast);
+        if(group!=gStatusCard)NSCAssert(SheetFillContrast(fill,M3(@"primary"),group.traitCollection)>=4.5,@"Group accent contrast insufficient");
+    }
+    NSArray<UIVisualEffectView *> *all=[@[gSheet] arrayByAddingObjectsFromArray:groups];
+    for(UIVisualEffectView *surface in all){
+        M3GlassTestSetReduceTransparency(surface,YES);
+        CGFloat r,g,b,a;
+        NSCAssert(surface.effect==nil && surface.alpha==1 && [surface.contentView.backgroundColor getRed:&r green:&g blue:&b alpha:&a] && a>.999,
+                  @"Reduce Transparency left a translucent material");
+        M3GlassTestSetReduceTransparency(surface,NO);
+    }
+    if(@available(iOS 26.0,*))NSCAssert([gSheet.effect isKindOfClass:UIGlassEffect.class],@"Native sheet did not restore");
+    else NSCAssert([gSheet.effect isKindOfClass:UIBlurEffect.class],@"Legacy sheet did not restore");
+    for(UIVisualEffectView *group in groups)NSCAssert(group.effect==nil,@"Group gained a lens during restoration");
+}
 static void CheckGeometry(BOOL large, BOOL landscape) {
     CGRect root=gRoot.view.bounds, sheet=gSheet.frame;
     UIEdgeInsets safe=gRoot.view.safeAreaInsets;
@@ -88,6 +137,7 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
     NSCAssert(gSheetOpen && gSheet.accessibilityViewIsModal && gPillHost.accessibilityElementsHidden,@"Modal state incorrect");
     NSCAssert(CGRectContainsRect(CGRectInset(root,-1,-1),sheet) && CGRectGetMinY(sheet)>=safe.top-1,@"Sheet escaped safe viewport");
     NSCAssert(gSheet.clipsToBounds && gStatusCard.clipsToBounds,@"Glass content is not clipped");
+    CheckSheetGlass();
     NSCAssert(CGRectGetMinX(gScroll.frame)>=safe.left-1 && CGRectGetMaxX(gScroll.frame)<=root.size.width-safe.right+1,@"Scroll viewport overlaps horizontal safe area");
     NSCAssert(gScroll.contentSize.height>gScroll.bounds.size.height,@"Scenario did not exercise scrollable content");
     NSCAssert(gSettingsButtons.count>0 && gSettingsPairs.count==3 && gSettingsSwitchRows.count>=4,@"Missing real settings elements");
@@ -191,8 +241,14 @@ static void CheckSyntheticDialogs(BOOL keepOpen) {
     ShowDialog(@"Проверка длинного диалога",DialogBody(),nil,buttons,^(NSInteger index){received=index;});
     YMCDialogContentHost *host=CheckDialogLayout(YES);
     // Exercise the real target/action and handler with a harmless callback.
-    [host.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    M3Button *stale=host.actions[1];
+    [stale sendActionsForControlEvents:UIControlEventTouchUpInside];
     NSCAssert(!gDlg && received==1,@"Dialog action did not dismiss and deliver the original index");
+    ShowDialog(@"Проверка смены диалога",DialogBody(),nil,buttons,^(NSInteger index){received=100+index;});
+    UIView *replacement=gDlg;
+    [stale sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(gDlg==replacement && received==1,@"Stale button reached the replacement handler");
+    NSCAssert([gRoot accessibilityPerformEscape] && !gDlg,@"Replacement dialog did not close");
     UITextField *first=Field(@"локальное значение",@"Первое поле",UIKeyboardTypeDefault);
     UITextField *second=Field(@"второе значение",@"Второе поле",UIKeyboardTypeDefault);
     UIWindow *originalKey=nil;
@@ -234,6 +290,44 @@ static void CheckImport(void) {
     NSCAssert(gLyricsImportButton.enabled && !gLyricsImportStatus.hidden && !gLyricsImportStatus.spinner.isAnimating,@"Retry feedback not rendered");
     NSCAssert([gLyricsImportStatus.messageLabel.text isEqualToString:gLyricsImportMessage],@"Failure message lost");
 }
+// Synthetic high-contrast artwork behind the real overlay, deliberately
+// giving the native lens detailed shapes to refract instead of a flat color.
+@interface PanelBackdropView : UIView
+@property(nonatomic,strong) CAGradientLayer *wash;
+@property(nonatomic,strong) CAShapeLayer *lines;
+@end
+@implementation PanelBackdropView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if((self=[super initWithFrame:frame])){
+        self.wash=[CAGradientLayer layer];
+        self.wash.colors=@[(id)[UIColor colorWithRed:.90 green:.12 blue:.10 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:.92 green:.54 blue:.08 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:.05 green:.55 blue:.63 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:.08 green:.04 blue:.20 alpha:1].CGColor];
+        self.wash.locations=@[@0,@.34,@.70,@1];
+        self.wash.startPoint=CGPointMake(0,0);self.wash.endPoint=CGPointMake(1,1);
+        [self.layer addSublayer:self.wash];
+        self.lines=[CAShapeLayer layer];self.lines.fillColor=UIColor.clearColor.CGColor;
+        self.lines.strokeColor=[UIColor colorWithWhite:1 alpha:.52].CGColor;
+        self.lines.lineWidth=9;
+        [self.layer addSublayer:self.lines];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [CATransaction begin];[CATransaction setDisableActions:YES];
+    self.wash.frame=self.bounds;self.lines.frame=self.bounds;
+    CGFloat w=self.bounds.size.width,h=self.bounds.size.height;
+    UIBezierPath *path=[UIBezierPath bezierPath];
+    for(NSUInteger i=0;i<6;i++){
+        CGFloat y=h/7*(i+1);
+        [path moveToPoint:CGPointMake(0,y)];
+        [path addCurveToPoint:CGPointMake(w,y-40) controlPoint1:CGPointMake(w*.32,y-65) controlPoint2:CGPointMake(w*.65,y+45)];
+    }
+    self.lines.path=path.CGPath;[CATransaction commit];
+}
+@end
 @interface PanelFixtureScene : UIResponder<UIWindowSceneDelegate>
 @property(nonatomic,strong) UIWindow *window;
 @property(nonatomic,strong) UIWindowScene *scene;
@@ -245,8 +339,8 @@ static void CheckImport(void) {
     self.scene=(UIWindowScene *)scene;
     self.window=[[UIWindow alloc]initWithWindowScene:self.scene];
     UIViewController *host=[UIViewController new];
-    host.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
-    host.view.backgroundColor=[UIColor colorWithRed:.28 green:.07 blue:.09 alpha:1];
+    host.overrideUserInterfaceStyle=Arg(@"--light")?UIUserInterfaceStyleLight:UIUserInterfaceStyleDark;
+    host.view=[[PanelBackdropView alloc]initWithFrame:CGRectZero];
     UILabel *label=[UILabel new]; label.text=@"ЛОКАЛЬНЫЙ UI-ТЕСТ · DEMO"; label.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]; label.textColor=UIColor.whiteColor; label.translatesAutoresizingMaskIntoConstraints=NO;
     [host.view addSubview:label];
     [NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:host.view.centerXAnchor],[label.topAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.topAnchor constant:8]]];
@@ -272,7 +366,7 @@ static void CheckImport(void) {
     gSafeMode=YES; BuildUI(self.scene);
     // The fixture exercises only explicit programmatic interactions below.
     gRoot.view.userInteractionEnabled=NO;
-    gRoot.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    gRoot.overrideUserInterfaceStyle=Arg(@"--light")?UIUserInterfaceStyleLight:UIUserInterfaceStyleDark;
     if (@available(iOS 17.0,*))
         gRoot.traitOverrides.preferredContentSizeCategory=Arg(@"--large")?UIContentSizeCategoryAccessibilityExtraExtraExtraLarge:UIContentSizeCategoryLarge;
     [UIView setAnimationsEnabled:NO];
@@ -320,7 +414,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material and passive groups, capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions and synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

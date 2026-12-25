@@ -101,6 +101,8 @@ static void Haptic(void) {
 @property (nonatomic, strong) UIColor *semanticTint;
 @property (nonatomic) CGFloat semanticAlpha;
 @property (nonatomic) BOOL capsule;
+@property (nonatomic) BOOL sheet;
+@property (nonatomic) BOOL group;
 @property (nonatomic) BOOL nativeGlass;
 @property (nonatomic) BOOL transparencyReduced;
 - (void)applyTransparencyReduced:(BOOL)reduced;
@@ -125,28 +127,53 @@ static void Haptic(void) {
     self.layer.borderWidth = self.nativeGlass && !self.transparencyReduced ? 0 : (highContrast ? 1.5 : 1);
 }
 - (void)applyTint {
-    // When transparency is reduced, the full semantic surface is opaque.
-    // Keeping it in contentView avoids alpha on UIVisualEffectView itself.
-    self.contentView.backgroundColor = self.transparencyReduced
-        ? (self.semanticTint && self.semanticAlpha > 0 ? self.semanticTint : M3(@"surfaceContainerHigh"))
-        : UIColor.clearColor;
-    self.tintView.hidden = self.transparencyReduced;
-    self.tintView.backgroundColor = self.semanticTint ?: UIColor.clearColor;
-    self.tintView.alpha = self.semanticAlpha;
+    // Opaque accessibility materials and passive inner fills use contentView,
+    // never opacity on UIVisualEffectView itself. The top-level sheet is
+    // the only lens in its hierarchy; inner groups are colored content.
+    UIColor *semantic=self.semanticTint && self.semanticAlpha>0 ? self.semanticTint : M3(@"surfaceContainerHigh");
+    BOOL light=self.traitCollection.userInterfaceStyle==UIUserInterfaceStyleLight;
+    BOOL contrast=self.traitCollection.accessibilityContrast==UIAccessibilityContrastHigh;
+    if(self.transparencyReduced) {
+        self.contentView.backgroundColor=[semantic resolvedColorWithTraitCollection:self.traitCollection];
+        self.tintView.hidden=YES;
+        return;
+    }
+    if(self.group) {
+        // Dense controls need contrast even over a very bright or dark cover:
+        // light mode requires a stronger fill for the existing yellow text.
+        CGFloat coverage=contrast?.98:(light?.94:.84);
+        self.contentView.backgroundColor=[[semantic resolvedColorWithTraitCollection:self.traitCollection] colorWithAlphaComponent:MAX(coverage,self.semanticAlpha)];
+        self.tintView.hidden=YES;
+        return;
+    }
+    self.contentView.backgroundColor=UIColor.clearColor;
+    self.tintView.hidden=NO;
+    if(self.sheet) {
+        // Keep the system's Regular material visible and avoid an additional
+        // blurred lens. This subtle adaptive content tint improves readability
+        // while retaining refraction/specular edges at the sheet boundary.
+        self.tintView.backgroundColor=[M3(@"surfaceContainerHigh") resolvedColorWithTraitCollection:self.traitCollection];
+        self.tintView.alpha=contrast?.68:(light?.29:.40);
+    } else {
+        self.tintView.backgroundColor=self.semanticTint?:UIColor.clearColor;
+        self.tintView.alpha=self.semanticAlpha;
+    }
 }
 - (void)applyTransparencyReduced:(BOOL)reduced {
     self.transparencyReduced = reduced;
     UIVisualEffect *target = reduced ? nil : self.normalEffect;
     if (self.effect != target) self.effect = target;
-    self.sheen.hidden = reduced || self.nativeGlass;
+    self.sheen.hidden = reduced || self.nativeGlass || self.group;
     [self applyBorder];
     [self applyTint];
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
     if(previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle ||
-       previousTraitCollection.accessibilityContrast != self.traitCollection.accessibilityContrast)
+       previousTraitCollection.accessibilityContrast != self.traitCollection.accessibilityContrast) {
         [self applyBorder];
+        [self applyTint];
+    }
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -163,14 +190,18 @@ static void Haptic(void) {
 }
 @end
 
-static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
-    UIVisualEffect *effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+typedef NS_ENUM(NSUInteger, M3GlassKind) { M3GlassKindPanel, M3GlassKindCapsule, M3GlassKindSheet, M3GlassKindGroup };
+static UIVisualEffectView *GlassBase(CGFloat r, M3GlassKind kind) {
+    BOOL capsule=kind==M3GlassKindCapsule, sheet=kind==M3GlassKindSheet, group=kind==M3GlassKindGroup;
+    // Only the capsule and top-level sheet can be native lenses. Groups
+    // intentionally have no visual effect, even on older iOS versions.
+    UIVisualEffect *effect = group?nil:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
     BOOL nativeGlass = NO;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
     if (@available(iOS 26.0, *)) {
-        if (capsule) {
+        if (capsule || sheet) {
             UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
-            liquid.interactive = YES;
+            liquid.interactive = capsule;
             effect = liquid;
             nativeGlass = YES;
         }
@@ -179,6 +210,8 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     M3GlassHost *glass = [[M3GlassHost alloc] initWithEffect:effect];
     glass.normalEffect = effect;
     glass.capsule = capsule;
+    glass.sheet = sheet;
+    glass.group = group;
     glass.nativeGlass = nativeGlass;
     glass.layer.cornerRadius = r;
     glass.layer.cornerCurve = capsule ? kCACornerCurveCircular : kCACornerCurveContinuous;
@@ -202,8 +235,10 @@ static UIVisualEffectView *GlassBase(CGFloat r, BOOL capsule) {
     return glass;
 }
 
-UIVisualEffectView *M3GlassPanel(CGFloat r) { return GlassBase(r, NO); }
-UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999, YES); }
+UIVisualEffectView *M3GlassPanel(CGFloat r) { return GlassBase(r,M3GlassKindPanel); }
+UIVisualEffectView *M3GlassCapsule(void) { return GlassBase(999,M3GlassKindCapsule); }
+UIVisualEffectView *M3GlassSheet(CGFloat r) { return GlassBase(r,M3GlassKindSheet); }
+UIVisualEffectView *M3GlassGroup(CGFloat r) { return GlassBase(r,M3GlassKindGroup); }
 
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     if (![glass isKindOfClass:[M3GlassHost class]]) return;

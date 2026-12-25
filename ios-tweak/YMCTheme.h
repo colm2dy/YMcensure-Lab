@@ -11,6 +11,8 @@ void M3Elevate(UIView *v, NSInteger level);   // тень уровня 1–5
 
 // «Жидкое стекло»: блюр, следующий системной теме, с лёгким бликом сверху и тонкой световой обводкой.
 UIVisualEffectView *M3GlassPanel(CGFloat cornerRadius);
+UIVisualEffectView *M3GlassSheet(CGFloat cornerRadius); // regular native glass from iOS 26, one lens for the sheet
+UIVisualEffectView *M3GlassGroup(CGFloat cornerRadius); // passive content fill, no stacked glass lens
 UIVisualEffectView *M3GlassCapsule(void);     // радиус = половине высоты на любом размере — настоящая капсула
 void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha);   // цветная подсветка поверх стекла; alpha 0 — убрать
 
