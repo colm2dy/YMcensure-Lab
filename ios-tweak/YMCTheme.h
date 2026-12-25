@@ -3,6 +3,9 @@
 
 UIColor *M3(NSString *role);          // surface, surfaceContainerHigh, primary, onPrimary, ...
 UIFont *M3Font(NSString *style);      // titleLarge, bodyMedium, labelLarge, ...
+// Opt-in Dynamic Type for the settings sheet; fixed host/capsule controls remain unchanged.
+UIFont *M3SettingsFont(NSString *style, UITraitCollection *traits);
+UILabel *M3SettingsLabel(NSString *style, NSString *color, NSString *text);
 void M3Elevate(UIView *v, NSInteger level);   // тень уровня 1–5
 
 // «Жидкое стекло»: блюр, следующий системной теме, с лёгким бликом сверху и тонкой световой обводкой.
@@ -17,6 +20,7 @@ typedef NS_ENUM(NSInteger, M3ChipStyle) { M3ChipFilter, M3ChipFilterSelected, M3
 @property (nonatomic) BOOL noCheck;   // без галочки у выбранного
 @property (nonatomic) M3ChipStyle style;
 + (instancetype)chip:(NSString *)text style:(M3ChipStyle)style;
+- (void)fitSettingsWidth:(CGFloat)width traits:(UITraitCollection *)traits;
 @end
 
 @interface M3Switch : UIControl
@@ -29,7 +33,12 @@ typedef NS_ENUM(NSInteger, M3ButtonStyle) { M3ButtonFilled, M3ButtonTonal, M3But
 
 @interface M3Button : UIButton
 + (instancetype)button:(NSString *)title style:(M3ButtonStyle)style symbol:(NSString *)symbol;
+- (CGFloat)settingsNaturalWidthForTraits:(UITraitCollection *)traits;
+- (void)fitSettingsWidth:(CGFloat)width traits:(UITraitCollection *)traits;
 @end
+
+void M3FitSettingsPair(UIStackView *pair, CGFloat width, UITraitCollection *traits);
+void M3FitSettingsSwitchRow(UIStackView *row, BOOL vertical);
 
 #ifdef YMC_GLASS_TESTING
 void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced);

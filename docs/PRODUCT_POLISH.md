@@ -15,5 +15,10 @@
 - Host-button glass automatically restores the underlying native state when Reduce Transparency is active. The user's own glass preference is unchanged; known weakly tracked roots are rescanned when re-enabled.
 - Adaptive light/dark borders and high-contrast fallback; fixed the light-theme green badge text contrast. Status tint changes avoid duplicate animations and respect Reduce Motion.
 - Simulator checks cover contrast ratios, opaque and glass restoration and unchanged native preference.
+## Iteration 4 — settings Dynamic Type
+- Settings-only font metrics; the overlay capsule, existing dialogs, history controls and original host buttons are deliberately not resized globally.
+- Real settings buttons use width-aware multiline text and adaptive height (at least 44pt). Two-button rows become single-column when titles cannot fit or an accessibility text category is selected; switch labels gain full width at accessibility sizes.
+- Status chip text wraps and expands when large or narrow, preserving the status data and normal layout when room allows.
+- Runtime font-change notification requests a fresh sheet layout; regression fixture covers actual shared settings typography, button actions, bounds, pair layout, switch reflow and chips.
 ## Next
-- Check CI; Dynamic Type, wrapping, error/progress states, production panel visual preview, and real-device validation.
+- Check CI; error/progress states, production panel visual preview, and real-device validation.

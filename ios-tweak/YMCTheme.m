@@ -59,6 +59,24 @@ UIFont *M3Font(NSString *style) {
     return [UIFont systemFontOfSize:[a[0] doubleValue] weight:[a[1] doubleValue]];
 }
 
+UIFont *M3SettingsFont(NSString *style, UITraitCollection *traits) {
+    UIFontTextStyle role = UIFontTextStyleBody;
+    if ([style hasPrefix:@"headline"]) role = UIFontTextStyleTitle2;
+    else if ([style hasPrefix:@"title"]) role = UIFontTextStyleHeadline;
+    else if ([style hasPrefix:@"label"]) role = UIFontTextStyleSubheadline;
+    else if ([style isEqual:@"bodySmall"]) role = UIFontTextStyleFootnote;
+    return [[UIFontMetrics metricsForTextStyle:role] scaledFontForFont:M3Font(style) compatibleWithTraitCollection:traits];
+}
+UILabel *M3SettingsLabel(NSString *style, NSString *color, NSString *text) {
+    UILabel *label=[UILabel new];
+    label.font=M3SettingsFont(style,label.traitCollection);
+    label.adjustsFontForContentSizeCategory=YES;
+    label.textColor=M3(color); label.text=text; label.numberOfLines=0;
+    label.lineBreakMode=NSLineBreakByWordWrapping;
+    [label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    return label;
+}
+
 void M3Elevate(UIView *v, NSInteger level) {
     // UIVisualEffectView requires its own rounded clip; use an external shadow host.
     if ([v isKindOfClass:[UIVisualEffectView class]]) return;
@@ -207,6 +225,8 @@ void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
 
 @implementation M3Chip {
     UILabel *_label;
+    UITraitCollection *_settingsTraits;
+    CGFloat _settingsWidth;
 }
 + (instancetype)chip:(NSString *)text style:(M3ChipStyle)style {
     M3Chip *c = [M3Chip new];
@@ -232,7 +252,8 @@ void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
 - (void)setStyle:(M3ChipStyle)s { _style = s; [self restyle]; }
 - (void)restyle {
     BOOL small = (_style == M3ChipGood || _style == M3ChipNeutral || _style == M3ChipError || _style == M3ChipBadge);
-    _label.font = small ? M3Font(@"labelMedium") : M3Font(@"labelLarge");
+    NSString *fontRole = small ? @"labelMedium" : @"labelLarge";
+    _label.font = _settingsTraits ? M3SettingsFont(fontRole,_settingsTraits) : M3Font(fontRole);
     NSString *t = _text ?: @"";
     if (_style == M3ChipFilterSelected && !_noCheck) t = [@"✓ " stringByAppendingString:t];
     _label.text = t;
@@ -253,11 +274,28 @@ void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
 }
 - (CGSize)sizeThatFits:(CGSize)s {
     BOOL small = (_style == M3ChipGood || _style == M3ChipNeutral || _style == M3ChipError || _style == M3ChipBadge);
+    CGFloat padding=small?16:28;
+    if (_settingsTraits) {
+        CGFloat available=MAX(1,_settingsWidth-padding);
+        CGSize ls=[_label sizeThatFits:CGSizeMake(available,CGFLOAT_MAX)];
+        return CGSizeMake(MIN(_settingsWidth,ceil(ls.width)+padding),MAX(small?24:32,ceil(ls.height)+10));
+    }
     CGSize ls = [_label sizeThatFits:CGSizeMake(300, 30)];
-    return CGSizeMake(ceil(ls.width) + (small ? 16 : 28), small ? 24 : 32);
+    return CGSizeMake(ceil(ls.width) + padding, small ? 24 : 32);
 }
 - (CGSize)intrinsicContentSize { return [self sizeThatFits:CGSizeZero]; }
-- (void)layoutSubviews { [super layoutSubviews]; _label.frame = self.bounds; }
+- (void)fitSettingsWidth:(CGFloat)width traits:(UITraitCollection *)traits {
+    width=MAX(1,width);
+    if (_settingsTraits && [_settingsTraits isEqual:traits] && _settingsWidth==width) return;
+    _settingsTraits=traits; _settingsWidth=width; _label.numberOfLines=0;
+    _label.lineBreakMode=NSLineBreakByWordWrapping;
+    [self restyle];
+    [self setNeedsLayout];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _label.frame = _settingsTraits ? CGRectInset(self.bounds, MIN(8,self.bounds.size.width/4), 3) : self.bounds;
+}
 @end
 
 #pragma mark - переключатель
@@ -348,6 +386,9 @@ void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
 @implementation M3Button {
     M3ButtonStyle _style;
     BOOL _hasSymbol;
+    NSLayoutConstraint *_settingsHeight;
+    CGFloat _settingsWidth;
+    UITraitCollection *_settingsTraits;
 }
 + (instancetype)button:(NSString *)title style:(M3ButtonStyle)style symbol:(NSString *)symbol {
     M3Button *b = [M3Button buttonWithType:UIButtonTypeCustom];
@@ -375,9 +416,44 @@ void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
     }
     return b;
 }
+- (CGFloat)settingsNaturalWidthForTraits:(UITraitCollection *)traits {
+    UIFont *f=M3SettingsFont(@"labelLarge",traits);
+    CGFloat imageWidth=_hasSymbol?self.currentImage.size.width+8:0;
+    return ceil([self.currentTitle sizeWithAttributes:@{NSFontAttributeName:f}].width)+24+imageWidth;
+}
+- (void)fitSettingsWidth:(CGFloat)width traits:(UITraitCollection *)traits {
+    width=MAX(1,width);
+    if (_settingsHeight && [_settingsTraits isEqual:traits] && fabs(_settingsWidth-width)<.1) return;
+    _settingsWidth=width; _settingsTraits=traits;
+    self.titleLabel.font=M3SettingsFont(@"labelLarge",traits);
+    self.titleLabel.numberOfLines=0;
+    self.titleLabel.lineBreakMode=NSLineBreakByWordWrapping;
+    self.titleLabel.textAlignment=self.contentHorizontalAlignment==UIControlContentHorizontalAlignmentLeft?NSTextAlignmentLeft:NSTextAlignmentCenter;
+    CGFloat imageWidth=_hasSymbol?self.currentImage.size.width+8:0;
+    CGFloat titleWidth=MAX(1,width-24-imageWidth);
+    CGSize fit=[self.titleLabel sizeThatFits:CGSizeMake(titleWidth,CGFLOAT_MAX)];
+    CGFloat height=MAX(44,ceil(MAX(fit.height,self.currentImage.size.height))+18);
+    if (!_settingsHeight) { _settingsHeight=[self.heightAnchor constraintEqualToConstant:height]; _settingsHeight.active=YES; }
+    else _settingsHeight.constant=height;
+    [self invalidateIntrinsicContentSize]; [self setNeedsLayout];
+}
 - (CGSize)intrinsicContentSize {
+    if (_settingsHeight) return CGSizeMake(MIN(_settingsWidth,[self settingsNaturalWidthForTraits:_settingsTraits]),_settingsHeight.constant);
     CGSize s = [super intrinsicContentSize];
     return CGSizeMake(s.width + 40 + (_hasSymbol ? 8 : 0), 40);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (!_settingsHeight) return;
+    CGFloat width=self.bounds.size.width,height=self.bounds.size.height;
+    CGFloat imageWidth=_hasSymbol?self.currentImage.size.width:0;
+    CGFloat gap=_hasSymbol?8:0;
+    CGFloat available=MAX(1,width-24-imageWidth-gap);
+    CGSize fit=[self.titleLabel sizeThatFits:CGSizeMake(available,CGFLOAT_MAX)];
+    CGFloat tw=MIN(available,ceil(fit.width));
+    CGFloat x=self.contentHorizontalAlignment==UIControlContentHorizontalAlignmentLeft?12:MAX(12,(width-imageWidth-gap-tw)/2);
+    if (_hasSymbol) self.imageView.frame=CGRectMake(x,(height-self.currentImage.size.height)/2,imageWidth,self.currentImage.size.height);
+    self.titleLabel.frame=CGRectMake(x+imageWidth+gap,(height-fit.height)/2,tw,fit.height);
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
@@ -399,3 +475,31 @@ void M3GlassTestSetReduceTransparency(UIVisualEffectView *glass, BOOL reduced) {
     if (_style == M3ButtonOutlined) self.layer.borderColor = M3(@"outline").CGColor;
 }
 @end
+
+void M3FitSettingsPair(UIStackView *pair, CGFloat width, UITraitCollection *traits) {
+    NSArray *items=pair.arrangedSubviews;
+    if (items.count!=2 || ![items[0] isKindOfClass:M3Button.class] || ![items[1] isKindOfClass:M3Button.class]) return;
+    CGFloat half=MAX(1,(width-pair.spacing)/2);
+    BOOL vertical=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
+    for(M3Button *b in items) if([b settingsNaturalWidthForTraits:traits]>half) vertical=YES;
+    pair.axis=vertical?UILayoutConstraintAxisVertical:UILayoutConstraintAxisHorizontal;
+    // In a vertical pair, independently measured button heights may differ.
+    pair.distribution=vertical?UIStackViewDistributionFill:UIStackViewDistributionFillEqually;
+    for(M3Button *b in items) [b fitSettingsWidth:vertical?width:half traits:traits];
+}
+void M3FitSettingsSwitchRow(UIStackView *row, BOOL vertical) {
+    UIView *text=row.arrangedSubviews.firstObject;
+    if (!text || row.arrangedSubviews.count!=2) return;
+    NSString *key=@"ymc.settings.switch.textWidth";
+    NSLayoutConstraint *textWidth=nil;
+    for(NSLayoutConstraint *c in row.constraints) if([c.identifier isEqualToString:key]) {textWidth=c;break;}
+    if(vertical) {
+        row.axis=UILayoutConstraintAxisVertical;
+        row.alignment=UIStackViewAlignmentLeading;
+        if(!textWidth) {textWidth=[text.widthAnchor constraintEqualToAnchor:row.layoutMarginsGuide.widthAnchor];textWidth.identifier=key;textWidth.active=YES;}
+    } else {
+        textWidth.active=NO;
+        row.axis=UILayoutConstraintAxisHorizontal;
+        row.alignment=UIStackViewAlignmentCenter;
+    }
+}

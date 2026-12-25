@@ -116,6 +116,9 @@ static UILabel *gStatusTitle, *gStatusSub, *gSheetTitle;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static UIView *gInfoFill;
+static NSArray<M3Button *> *gSettingsButtons;
+static NSArray<UIStackView *> *gSettingsPairs, *gSettingsSwitchRows;
+static M3Button *gSettingsAuthor, *gSettingsChannel;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject <UIDocumentPickerDelegate>
@@ -251,14 +254,25 @@ static void LayoutSheet(void) {
     CGFloat scrollWidth = MIN(600, MAX(1, w - si.left - si.right));
     CGFloat scrollX = si.left + MAX(0, w - si.left - si.right - scrollWidth)/2;
     gScroll.frame = CGRectMake(scrollX,0,scrollWidth,gScroll.bounds.size.height);
+    UITraitCollection *traits=gRoot.traitCollection;
+    CGFloat contentWidth=MAX(1,scrollWidth-48), groupWidth=MAX(1,contentWidth-36);
+    BOOL accessibility=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
+    for(M3Button *button in gSettingsButtons) [button fitSettingsWidth:groupWidth traits:traits];
+    [gSettingsAuthor fitSettingsWidth:MAX(1,contentWidth-56) traits:traits];
+    [gSettingsChannel fitSettingsWidth:contentWidth traits:traits];
+    for(UIStackView *pair in gSettingsPairs) M3FitSettingsPair(pair,groupWidth,traits);
+    for(UIStackView *row in gSettingsSwitchRows) M3FitSettingsSwitchRow(row,accessibility);
     CGFloat chipsWidth = 0; NSUInteger count = 0;
     for (UIView *chip in gInfoRow.arrangedSubviews) {
-        if (chip != gInfoFill) { chipsWidth += chip.intrinsicContentSize.width; count++; }
+        if (chip != gInfoFill) {
+            [(M3Chip *)chip fitSettingsWidth:MAX(1,contentWidth-40) traits:traits];
+            chipsWidth += chip.intrinsicContentSize.width; count++;
+        }
     }
     if (count > 1) chipsWidth += (count-1)*gInfoRow.spacing;
-    BOOL stackChips = chipsWidth > MAX(0,scrollWidth-48-40);
+    BOOL stackChips = accessibility || chipsWidth > MAX(0,scrollWidth-48-40);
     gInfoRow.axis = stackChips ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
-    gInfoRow.alignment = stackChips ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
+    gInfoRow.alignment = stackChips ? UIStackViewAlignmentFill : UIStackViewAlignmentCenter;
     gInfoFill.hidden = stackChips;
     [gScroll layoutIfNeeded];
     CGSize fit = [gStack systemLayoutSizeFittingSize:CGSizeMake(MAX(1,scrollWidth-48), 0)
@@ -741,8 +755,8 @@ static UILabel *Lbl(NSString *style, NSString *color, NSString *text) {
 }
 
 // строка настройки: заголовок, пояснение и переключатель справа
-static UIView *SwitchRow(NSString *headline, NSString *supporting, M3Switch *sw) {
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[Lbl(@"bodyLarge", @"onSurface", headline), Lbl(@"bodyMedium", @"onSurfaceVariant", supporting)]];
+static UIStackView *SwitchRow(NSString *headline, NSString *supporting, M3Switch *sw) {
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[M3SettingsLabel(@"bodyLarge", @"onSurface", headline), M3SettingsLabel(@"bodyMedium", @"onSurfaceVariant", supporting)]];
     text.axis = UILayoutConstraintAxisVertical; text.spacing = 2;
     [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -902,13 +916,11 @@ static void BuildUI(UIWindowScene *scene) {
     ]];
 
     // шапка: название, автор, закрыть
-    UIButton *author = [UIButton buttonWithType:UIButtonTypeCustom];
-    [author setTitle:@"by t.me/censuregram" forState:UIControlStateNormal];
-    [author setTitleColor:M3(@"primary") forState:UIControlStateNormal];
-    author.titleLabel.font = M3Font(@"labelLarge");
+    M3Button *author = [M3Button button:@"by t.me/censuregram" style:M3ButtonText symbol:nil];
+    gSettingsAuthor=author;
     author.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [author addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
-    gSheetTitle = Lbl(@"headlineSmall", @"onSurface", @"YMcensure");
+    gSheetTitle = M3SettingsLabel(@"headlineSmall", @"onSurface", @"YMcensure");
     gSheetTitle.accessibilityTraits |= UIAccessibilityTraitHeader;
     UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[gSheetTitle, author]];
     titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 0;
@@ -924,8 +936,8 @@ static void BuildUI(UIWindowScene *scene) {
     header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter; header.spacing = 12;
 
     // статус-карточка: статус + сведения о сборке в одной стеклянной панели
-    gStatusTitle = Lbl(@"titleMedium", @"onSurface", @"");
-    gStatusSub = Lbl(@"bodyMedium", @"onSurface", @"");
+    gStatusTitle = M3SettingsLabel(@"titleMedium", @"onSurface", @"");
+    gStatusSub = M3SettingsLabel(@"bodyMedium", @"onSurface", @"");
     gInfoRow = [UIStackView new];
     gInfoRow.axis = UILayoutConstraintAxisHorizontal; gInfoRow.spacing = 8; gInfoRow.alignment = UIStackViewAlignmentCenter;
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub, gInfoRow]];
@@ -949,9 +961,9 @@ static void BuildUI(UIWindowScene *scene) {
     gSwBlock = [M3Switch new]; [gSwBlock addTarget:act action:@selector(blockChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMain.on = YMCEnabled(); gSwRevive.on = YMCReviveEnabled(); gSwMarks.on = YMCMarksEnabled();
     gSwBlock.on = YMCBlockAnalytics();
-    UILabel *section = Lbl(@"labelLarge", @"primary", @"Защита");
-    UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Трек и тексты");
-    UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
+    UILabel *section = M3SettingsLabel(@"labelLarge", @"primary", @"Защита");
+    UILabel *playerSection = M3SettingsLabel(@"labelLarge", @"primary", @"Трек и тексты");
+    UILabel *dataSection = M3SettingsLabel(@"labelLarge", @"primary", @"Данные и проверка");
     for (UILabel *heading in @[section, playerSection, dataSection]) heading.accessibilityTraits |= UIAccessibilityTraitHeader;
 
     M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
@@ -964,7 +976,7 @@ static void BuildUI(UIWindowScene *scene) {
     [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
     M3Button *importLyrics = [M3Button button:@"Импорт базы текстов" style:M3ButtonOutlined symbol:@"square.and.arrow.down"];
     [importLyrics addTarget:act action:@selector(importLyricsDatabase) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[copy, find, own, lyrics, importLyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+ 
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -985,23 +997,27 @@ static void BuildUI(UIWindowScene *scene) {
     [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
     [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[hist, test, refresh, likes, report, src, mine, logb, chan]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+    gSettingsButtons=@[copy,find,own,lyrics,importLyrics,hist,logb]; gSettingsChannel=chan;
 
-    UIView *swBlock = SwitchRow(@"Блокировать аналитику", @"Запросы AppMetrica и Метрики не уходят из приложения", gSwBlock);
-    UIView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
+    UIStackView *swBlock = SwitchRow(@"Блокировать аналитику", @"Запросы AppMetrica и Метрики не уходят из приложения", gSwBlock);
+    UIStackView *rowPair1 = Pair(test, refresh), *rowPair2 = Pair(likes, report), *rowPair3 = Pair(src, mine);
+    gSettingsPairs=@[rowPair1,rowPair2,rowPair3];
 
     // переключатели и кнопки больше не висят прямо на фоне листа отдельными рядами —
     // сгруппированы в стеклянные карточки, как секции в современных настройках
-    UIView *protectionCard = GlassGroup(@[
-        SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain), HairlineDivider(),
-        SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive), HairlineDivider(),
-        SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks), HairlineDivider(),
-        swBlock,
-    ]);
+    UIStackView *swMain=SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain);
+    UIStackView *swRevive=SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive);
+    UIStackView *swMarks=SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks);
+    NSMutableArray *switchRows=[NSMutableArray arrayWithArray:@[swMain,swRevive,swMarks,swBlock]];
+    UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock]);
     gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
     [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
     NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics, importLyrics]];
-    if(@available(iOS 26.0,*)){[playerRows insertObject:SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass) atIndex:0];}
+    if(@available(iOS 26.0,*)){
+        UIStackView *glassRow=SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass);
+        [playerRows insertObject:glassRow atIndex:0]; [switchRows addObject:glassRow];
+    }
+    gSettingsSwitchRows=[switchRows copy];
     UIView *playerCard = GlassGroup(playerRows);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 
@@ -1079,6 +1095,10 @@ static void InstallPlayerHook(void) {
 void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
     if (!safeMode) { InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);}); }
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        // Allow UIKit to update the view's preferred-content-size traits first.
+        dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; Redraw(); });
+    }];
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { LayoutPill(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {

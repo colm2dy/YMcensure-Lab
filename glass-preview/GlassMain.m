@@ -108,6 +108,50 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSCAssert(view.effect!=nil && [view.contentView.backgroundColor isEqual:UIColor.clearColor],@"normal material not restored");
         [view removeFromSuperview];
     }
+    // Exercise the same opt-in settings components used by the real sheet.
+    UITraitCollection *standard=[UITraitCollection traitCollectionWithPreferredContentSizeCategory:UIContentSizeCategoryLarge];
+    UITraitCollection *largest=[UITraitCollection traitCollectionWithPreferredContentSizeCategory:UIContentSizeCategoryAccessibilityExtraExtraExtraLarge];
+    NSCAssert(M3SettingsFont(@"bodyMedium",largest).pointSize>M3SettingsFont(@"bodyMedium",standard).pointSize,@"Dynamic Type metrics did not scale");
+    UILabel *settingLabel=M3SettingsLabel(@"bodyMedium",@"onSurfaceVariant",@"Поддержка крупного текста");
+    NSCAssert(settingLabel.adjustsFontForContentSizeCategory && settingLabel.numberOfLines==0,@"settings labels must scale and wrap");
+    M3Button *first=[M3Button button:@"Проверка" style:M3ButtonTonal symbol:@"checkmark.seal"];
+    M3Button *second=[M3Button button:@"Обновить" style:M3ButtonTonal symbol:@"arrow.clockwise"];
+    [first addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *settingsPair=[[UIStackView alloc] initWithArrangedSubviews:@[first,second]];
+    settingsPair.spacing=8;
+    M3FitSettingsPair(settingsPair,320,standard);
+    NSCAssert(settingsPair.axis==UILayoutConstraintAxisHorizontal,@"normal pair should remain horizontal");
+    M3FitSettingsPair(settingsPair,200,largest);
+    NSCAssert(settingsPair.axis==UILayoutConstraintAxisVertical && settingsPair.distribution==UIStackViewDistributionFill,@"large settings pair did not reflow");
+    CGSize pairFit=[settingsPair systemLayoutSizeFittingSize:CGSizeMake(200,0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    settingsPair.frame=CGRectMake(0,0,200,pairFit.height);
+    [settingsPair layoutIfNeeded];
+    for(M3Button *button in settingsPair.arrangedSubviews) {
+        NSCAssert(button.bounds.size.height>44 && button.titleLabel.numberOfLines==0,@"large button must grow and wrap");
+        NSCAssert(CGRectContainsRect(CGRectInset(button.bounds,-1,-1),button.titleLabel.frame),@"button text escapes bounds");
+        NSCAssert(button.titleLabel.font.pointSize>M3Font(@"labelLarge").pointSize,@"button font did not scale");
+    }
+    NSInteger beforeTap=self.taps;
+    [first sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(self.taps==beforeTap+1,@"settings button actions changed");
+    self.taps=beforeTap;
+    M3FitSettingsPair(settingsPair,320,standard);
+    NSCAssert(settingsPair.axis==UILayoutConstraintAxisHorizontal,@"normal layout did not restore");
+    M3Chip *longChip=[M3Chip chip:@"Версия 823 не проверена" style:M3ChipError];
+    CGFloat oldHeight=longChip.intrinsicContentSize.height;
+    [longChip fitSettingsWidth:180 traits:largest];
+    NSCAssert(longChip.intrinsicContentSize.width<=180 && longChip.intrinsicContentSize.height>oldHeight,@"status chip must wrap without clipping");
+    M3Switch *rowSwitch=[M3Switch new];
+    UIStackView *textColumn=[[UIStackView alloc] initWithArrangedSubviews:@[settingLabel]];
+    textColumn.axis=UILayoutConstraintAxisVertical;
+    UIStackView *settingRow=[[UIStackView alloc] initWithArrangedSubviews:@[textColumn,rowSwitch]];
+    settingRow.layoutMarginsRelativeArrangement=YES;
+    [rowSwitch.widthAnchor constraintEqualToConstant:52].active=YES;
+    [rowSwitch.heightAnchor constraintEqualToConstant:44].active=YES;
+    M3FitSettingsSwitchRow(settingRow,YES);
+    NSCAssert(settingRow.axis==UILayoutConstraintAxisVertical,@"switch row must reflow");
+    M3FitSettingsSwitchRow(settingRow,NO);
+    NSCAssert(settingRow.axis==UILayoutConstraintAxisHorizontal,@"switch row must restore");
     YMCNativeGlassTestSetReduceTransparency(NO);
     NSArray *args=NSProcessInfo.processInfo.arguments;BOOL after=[args containsObject:@"--after"];
     NSMutableArray *frames=[NSMutableArray array],*configs=[NSMutableArray array],*actions=[NSMutableArray array];
@@ -149,7 +193,7 @@ static NSUInteger AddedGlassCount(UIView *v){
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>
