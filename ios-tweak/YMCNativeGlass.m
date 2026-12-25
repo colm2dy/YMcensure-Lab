@@ -1,0 +1,248 @@
+#import "YMCNativeGlass.h"
+#import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
+#import <math.h>
+
+static NSString *const kGlassEnabled=@"ymc_native_glass_enabled";
+static const char kStyleState,kScanState;
+static NSHashTable<UIView *> *Styled;
+static NSMutableSet<NSString *> *Logged;
+static void (^Log)(NSString *);
+static BOOL Installed;
+
+@interface YMCGlassState : NSObject
+@property(nonatomic,strong) UIVisualEffectView *added;
+@property(nonatomic,strong) UIVisualEffectView *backgroundEffectView;
+@property(nonatomic,strong) UIVisualEffect *oldEffect;
+@property(nonatomic,strong) UIVisualEffect *appliedEffect;
+@property(nonatomic,strong) UIButtonConfiguration *oldConfig API_AVAILABLE(ios(15.0));
+@property(nonatomic,strong) UIColor *oldBackground;
+@property(nonatomic) BOOL clearedBackground;
+@end
+@implementation YMCGlassState
+@end
+@interface YMCGlassScan : NSObject
+@property(nonatomic) BOOL pending;
+@end
+@implementation YMCGlassScan
+@end
+
+BOOL YMCNativeGlassEnabled(void) {
+    id val=[NSUserDefaults.standardUserDefaults objectForKey:kGlassEnabled];
+    return val?[val boolValue]:YES;
+}
+static NSSet<NSString *> *IDs(void){
+    static NSSet *ids;static dispatch_once_t once;
+    dispatch_once(&once,^{ids=[NSSet setWithArray:@[
+        @"big_player_component_context_menu_button",@"big_player_component_dislike_button",
+        @"big_player_component_like_button",@"big_player_component_lyrics_fullscreen_button",
+        @"big_player_component_next_button",@"big_player_component_play_pause_button",
+        @"big_player_component_prev_button",@"big_player_component_share_button",
+        @"main_player_header_close_button",@"main_player_header_list_button",
+        @"fullscreen_player_close_button",@"generative_player_dislike_button",@"generative_player_like_button",
+        @"mini_player_play_button",@"mini_player_controls_like",
+        @"wave_screen_play_button",@"wave_screen_context_reset_button",
+        @"wave_screen_mini_player_like_button",@"wave_screen_mini_player_pause_button"
+    ]];});return ids;
+}
+static BOOL IsHostContainerName(NSString *name){
+    return [name containsString:@"MusicPlayerLandingMaple"]&&[name containsString:@"PlayerNavBar"]
+        || [name containsString:@"MusicWaveScreenMaple"]&&[name containsString:@"WaveScreenNavigationBar"];
+}
+static NSString *Target(UIView *view){
+    NSString *identifier=view.accessibilityIdentifier;
+    if([IDs() containsObject:identifier ?: @""])return identifier;
+    NSString *name=NSStringFromClass(view.class);
+    if([name isEqual:@"MusicLegacyMaple.MiniPlayerCapsuleView"] || [name isEqual:@"_TtC16MusicLegacyMaple21MiniPlayerCapsuleView"])return @"native_mini_player_capsule";
+    // Only the specific host button type inside an observed host navigation bar,
+    // never all UIButtons, all SwiftUI hosting views or all controls.
+    if([view isKindOfClass:UIControl.class] && ([name isEqual:@"MusicCommonUI.HitTestButton"]||[name isEqual:@"_TtC13MusicCommonUI13HitTestButton"])){
+        UIView *parent=view.superview;
+        for(NSUInteger i=0;parent&&i<6;i++,parent=parent.superview)if(IsHostContainerName(NSStringFromClass(parent.class)))return @"native_player_navigation_button";
+    }
+    return nil;
+}
+static BOOL Fits(UIView *v,NSString *idValue){
+    CGSize s=v.bounds.size;
+    if(!v.window||v.hidden||v.alpha<0.05||!isfinite(s.width)||!isfinite(s.height))return NO;
+    if([idValue isEqual:@"native_mini_player_capsule"])return s.width>=100&&s.width<=520&&s.height>=36&&s.height<=100&&s.width/s.height>=2;
+    return s.width>=26&&s.height>=26&&s.width<=320&&s.height<=110&&s.width/s.height>=.45&&s.width/s.height<=5;
+}
+static BOOL ExistingGlass(UIView *v,UIView *ours,NSUInteger depth){
+    if(depth>4)return NO;
+    for(UIView *child in v.subviews){
+        if(child==ours)continue;
+        NSString *name=NSStringFromClass(child.class);
+        if([name containsString:@"LiquidGlassBackgroundView"])return YES;
+        if(@available(iOS 26.0,*))if([child isKindOfClass:UIVisualEffectView.class]&&[((UIVisualEffectView *)child).effect isKindOfClass:UIGlassEffect.class])return YES;
+        if(ExistingGlass(child,ours,depth+1))return YES;
+    }
+    return NO;
+}
+static BOOL HasForeground(UIView *v,NSUInteger depth) {
+    if(depth>3)return NO;
+    if([v isKindOfClass:UIButton.class]) {
+        UIButton *b=(UIButton *)v;return b.currentImage!=nil||b.currentTitle.length>0||b.configuration.image!=nil||b.configuration.title.length>0;
+    }
+    for(UIView *sub in v.subviews){
+        if(sub.hidden||sub.alpha<.05||[sub isKindOfClass:UIVisualEffectView.class])continue;
+        if([sub isKindOfClass:UILabel.class]||[sub isKindOfClass:UIImageView.class]||HasForeground(sub,depth+1))return YES;
+    }
+    return NO;
+}
+static UIVisualEffectView *FullSizeBlur(UIView *view) {
+    for(UIView *v in view.subviews){
+        if(![v isKindOfClass:UIVisualEffectView.class]||v.hidden)continue;
+        UIVisualEffectView *effect=(UIVisualEffectView *)v;
+        CGRect f=v.frame,b=view.bounds;
+        if([effect.effect isKindOfClass:UIBlurEffect.class]&&fabs(f.size.width-b.size.width)<3&&fabs(f.size.height-b.size.height)<3&&fabs(f.origin.x-b.origin.x)<3&&fabs(f.origin.y-b.origin.y)<3)return effect;
+    }
+    return nil;
+}
+static UIGlassEffect *NewGlass(UIColor *color) API_AVAILABLE(ios(26.0)){
+    UIGlassEffect *glass=[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+    // Passive so the real host control owns interaction and highlight semantics.
+    glass.interactive=NO;
+    if(color){
+        CGFloat r=0,g=0,b=0,a=0,w=0;
+        BOOL rgb=[color getRed:&r green:&g blue:&b alpha:&a];
+        if(!rgb&&[color getWhite:&w alpha:&a])r=g=b=w;
+        // Preserve the host's colored fills. Neutral materials remain system glass.
+        CGFloat spread=MAX(r,MAX(g,b))-MIN(r,MIN(g,b));
+        if(a>.08&&spread>.12)glass.tintColor=[color colorWithAlphaComponent:MIN(a,.75)];
+    }
+    return glass;
+}
+static void Restore(UIView *v){
+    YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
+    if(s.oldConfig&&[v isKindOfClass:UIButton.class]){
+        UIButton *b=(UIButton *)v;
+        if(b.configuration.background.visualEffect==s.appliedEffect)b.configuration=s.oldConfig;
+    }
+    if(s.backgroundEffectView.effect==s.appliedEffect)s.backgroundEffectView.effect=s.oldEffect;
+    [s.added removeFromSuperview];
+    if(s.clearedBackground&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=s.oldBackground;
+    objc_setAssociatedObject(v,&kStyleState,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void Record(UIView *v,YMCGlassState *s,NSString *identifier,NSString *strategy){
+    objc_setAssociatedObject(v,&kStyleState,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(!Styled)Styled=[NSHashTable weakObjectsHashTable];[Styled addObject:v];
+    if(!Logged)Logged=[NSMutableSet new];
+    NSString *entry=[NSString stringWithFormat:@"%@ · %@",identifier,strategy];
+    if(![Logged containsObject:entry]){[Logged addObject:entry];if(Log)Log([@"native glass: " stringByAppendingString:entry]);}
+}
+static void Style(UIView *v){
+    if(@available(iOS 26.0,*)){
+        if(!YMCNativeGlassEnabled()){Restore(v);return;}
+        NSString *identifier=Target(v);
+        if(!identifier||!Fits(v,identifier)){Restore(v);return;}
+        YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
+        if(state){
+            if(state.added){state.added.frame=v.bounds;state.added.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;return;}
+            if(state.oldConfig&&((UIButton *)v).configuration.background.visualEffect==state.appliedEffect)return;
+            if(state.backgroundEffectView.effect==state.appliedEffect)return;
+            // Host supplied a new appearance; never restore a stale configuration.
+            Restore(v);
+        }
+        if(ExistingGlass(v,nil,0))return;
+        if([v isKindOfClass:UIButton.class]){
+            UIButton *b=(UIButton *)v;UIButtonConfiguration *configuration=b.configuration;
+            if(configuration&&[configuration.background.visualEffect isKindOfClass:UIGlassEffect.class])return;
+            if(configuration && !configuration.background.image&&!configuration.background.customView){
+                state=[YMCGlassState new];state.oldConfig=configuration;
+                UIButtonConfiguration *changed=[configuration copy];UIBackgroundConfiguration *background=[configuration.background copy];
+                UIColor *base=configuration.baseBackgroundColor?:background.backgroundColor?:b.backgroundColor;
+                UIGlassEffect *glass=NewGlass(base);state.appliedEffect=glass;
+                background.visualEffect=glass;background.backgroundColor=UIColor.clearColor;
+                // Keep native icon, text, spacing, size, actions and foreground color.
+                changed.background=background;changed.baseBackgroundColor=UIColor.clearColor;
+                Record(v,state,identifier,@"native configuration");b.configuration=changed;return;
+            }
+            if([b backgroundImageForState:UIControlStateNormal])return;
+        }
+        UIVisualEffectView *existing=FullSizeBlur(v);
+        if(existing){
+            state=[YMCGlassState new];state.backgroundEffectView=existing;state.oldEffect=existing.effect;
+            state.appliedEffect=NewGlass(v.backgroundColor);Record(v,state,identifier,@"existing material");existing.effect=state.appliedEffect;return;
+        }
+        // Never paint over a custom-drawn bitmap/layer. Only insert under a
+        // real foreground UIKit button/icon/label hierarchy.
+        if(v.layer.contents||!HasForeground(v,0))return;
+        if([v isKindOfClass:UIVisualEffectView.class])return;
+        state=[YMCGlassState new];state.oldBackground=v.backgroundColor;state.clearedBackground=v.backgroundColor!=nil;
+        UIGlassEffect *glass=NewGlass(v.backgroundColor);
+        UIVisualEffectView *material=[[UIVisualEffectView alloc]initWithEffect:glass];
+        material.frame=v.bounds;material.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        material.layer.cornerRadius=MIN(v.bounds.size.width,v.bounds.size.height)/2;material.layer.cornerCurve=kCACornerCurveContinuous;
+        material.clipsToBounds=YES;material.userInteractionEnabled=NO;material.accessibilityElementsHidden=YES;
+        state.added=material;Record(v,state,identifier,@"behind foreground");
+        if(state.clearedBackground)v.backgroundColor=UIColor.clearColor;
+        [v insertSubview:material atIndex:0];
+    }
+}
+static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget) {
+    if(!v||depth>14||!*budget||v.hidden||v.alpha<.05)return;
+    --*budget;
+    Style(v);
+    YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
+    for(UIView *child in v.subviews.copy)if(child!=state.added)Scan(child,depth+1,budget);
+}
+void YMCNativeGlassStyleTree(UIView *root){
+    if(!NSThread.isMainThread)return;
+    NSUInteger budget=900;Scan(root,0,&budget);
+}
+void YMCSetNativeGlassEnabled(BOOL enabled){
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kGlassEnabled];
+    if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{YMCSetNativeGlassEnabled(enabled);});return;}
+    if(!enabled){for(UIView *v in Styled.allObjects)Restore(v);return;}
+    // New views are styled by scoped layout hooks; rescan active known roots.
+    for(UIView *v in Styled.allObjects)Style(v);
+}
+static void Schedule(UIView *root) {
+    if(!root.window||!YMCNativeGlassEnabled())return;
+    YMCGlassScan *s=objc_getAssociatedObject(root,&kScanState);
+    if(!s){s=[YMCGlassScan new];objc_setAssociatedObject(root,&kScanState,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    if(s.pending)return;s.pending=YES;__weak UIView *weakRoot=root;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        s.pending=NO;UIView *v=weakRoot;if(v.window)YMCNativeGlassStyleTree(v);
+    });
+}
+static void HookController(NSString *name) {
+    Class cls=NSClassFromString(name);if(!cls||![cls isSubclassOfClass:UIViewController.class])return;
+    SEL layout=@selector(viewDidLayoutSubviews);Method m=class_getInstanceMethod(cls,layout);if(!m)return;
+    IMP old=method_getImplementation(m);
+    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc){((void(*)(id,SEL))old)(vc,layout);if([vc isMemberOfClass:cls]&&vc.isViewLoaded)Schedule(vc.view);});
+    if(!class_addMethod(cls,layout,hook,method_getTypeEncoding(m)))class_replaceMethod(cls,layout,hook,method_getTypeEncoding(m));
+    SEL appear=@selector(viewDidAppear:);Method am=class_getInstanceMethod(cls,appear);if(!am)return;
+    IMP previous=method_getImplementation(am);
+    IMP a=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc,BOOL animated){
+        ((void(*)(id,SEL,BOOL))previous)(vc,appear,animated);
+        if([vc isMemberOfClass:cls]){
+            Schedule(vc.view);__weak UIViewController *weak=vc;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(weak.viewIfLoaded.window)Schedule(weak.view);});
+        }
+    });
+    if(!class_addMethod(cls,appear,a,method_getTypeEncoding(am)))class_replaceMethod(cls,appear,a,method_getTypeEncoding(am));
+    if(Log)Log([@"native glass scope: " stringByAppendingString:name]);
+}
+static void HookView(NSString *name){
+    Class cls=NSClassFromString(name);if(!cls||![cls isSubclassOfClass:UIView.class])return;
+    SEL layout=@selector(layoutSubviews);Method m=class_getInstanceMethod(cls,layout);if(!m)return;
+    IMP old=method_getImplementation(m);
+    IMP hook=imp_implementationWithBlock(^(__unsafe_unretained UIView *v){((void(*)(id,SEL))old)(v,layout);if([v isMemberOfClass:cls])Schedule(v);});
+    if(!class_addMethod(cls,layout,hook,method_getTypeEncoding(m)))class_replaceMethod(cls,layout,hook,method_getTypeEncoding(m));
+    if(Log)Log([@"native glass scope: " stringByAppendingString:name]);
+}
+void YMCNativeGlassInstall(void (^logger)(NSString *)){
+    if(Installed)return;Installed=YES;Log=[logger copy];
+    if(@available(iOS 26.0,*)){
+        HookController(@"MusicPlayerLandingMaple.PlayerViewController");
+        HookController(@"MusicWaveScreenMaple.WaveScreenViewController");
+        HookController(@"MusicWaveScreenMaple.WaveScreenNavigationBarViewController");
+        HookController(@"MusicLegacyMaple.YPPlayerDetailsViewController");
+        HookController(@"MusicLegacyMaple.YPGenerativePlayerViewController");
+        HookView(@"MusicCommonUI.HitTestButton");
+        HookView(@"MusicLegacyMaple.MiniPlayerCapsuleView");
+        HookView(@"MusicLegacyMaple.MiniPlayerView");
+    }
+}

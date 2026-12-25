@@ -1,0 +1,28 @@
+name: Native glass validation
+on:
+  push:
+    branches: [bro/native-glass]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios-tweak/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tweak
+          path: ios-tweak/YMcensure.dylib
+          if-no-files-found: error
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash glass-preview/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-preview
+          path: glass-preview/build/screens/*.png
+          if-no-files-found: error

@@ -1,0 +1,99 @@
+#import <UIKit/UIKit.h>
+#import "../ios-tweak/YMCNativeGlass.h"
+
+@interface GlassFixture : UIViewController
+@property(nonatomic,strong) NSArray<UIButton *> *targets;
+@property(nonatomic,strong) UIButton *unknown;
+@property(nonatomic) NSInteger taps;
+@property(nonatomic) BOOL ran;
+@end
+@implementation GlassFixture
+- (void)press:(id)sender { self.taps++; }
+- (UILabel *)label:(NSString *)title size:(CGFloat)size weight:(UIFontWeight)weight{
+    UILabel *label=[UILabel new];label.text=title;label.textColor=UIColor.whiteColor;label.font=[UIFont systemFontOfSize:size weight:weight];label.textAlignment=NSTextAlignmentCenter;label.numberOfLines=0;return label;
+}
+- (UIButton *)button:(NSString *)symbol identifier:(NSString *)identifier width:(CGFloat)width height:(CGFloat)height yellow:(BOOL)yellow {
+    UIButtonConfiguration *config=[UIButtonConfiguration filledButtonConfiguration];
+    config.image=[UIImage systemImageNamed:symbol];config.baseBackgroundColor=yellow?[UIColor colorWithRed:1 green:.84 blue:.12 alpha:1]:[UIColor colorWithWhite:.25 alpha:.8];
+    config.baseForegroundColor=yellow?UIColor.blackColor:UIColor.whiteColor;config.cornerStyle=UIButtonConfigurationCornerStyleCapsule;
+    UIButton *b=[UIButton buttonWithConfiguration:config primaryAction:nil];b.accessibilityIdentifier=identifier;
+    [b.widthAnchor constraintEqualToConstant:width].active=YES;[b.heightAnchor constraintEqualToConstant:height].active=YES;
+    [b addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchUpInside];return b;
+}
+- (UIStackView *)row:(NSArray<UIView *> *)items {
+    UIStackView *s=[[UIStackView alloc]initWithArrangedSubviews:items];s.axis=UILayoutConstraintAxisHorizontal;s.spacing=12;s.alignment=UIStackViewAlignmentCenter;return s;
+}
+- (void)viewDidLoad{
+    [super viewDidLoad];self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    self.view.backgroundColor=[UIColor colorWithRed:.10 green:.05 blue:.08 alpha:1];
+    CAGradientLayer *gradient=[CAGradientLayer layer];gradient.colors=@[(id)[UIColor colorWithRed:.35 green:.09 blue:.12 alpha:1].CGColor,(id)[UIColor colorWithRed:.05 green:.07 blue:.16 alpha:1].CGColor];gradient.startPoint=CGPointMake(0,0);gradient.endPoint=CGPointMake(1,1);gradient.frame=CGRectMake(0,0,500,1300);[self.view.layer insertSublayer:gradient atIndex:0];
+    UILabel *title=[self label:@"Тест штатных кнопок" size:25 weight:UIFontWeightBold];
+    UILabel *sub=[self label:@"Одинаковые элементы · меняется только материал" size:15 weight:UIFontWeightRegular];
+    UIButton *back=[self button:@"xmark" identifier:@"main_player_header_close_button" width:46 height:46 yellow:NO];
+    UIButton *queue=[self button:@"list.bullet" identifier:@"main_player_header_list_button" width:46 height:46 yellow:NO];
+    UIButton *prev=[self button:@"backward.end.fill" identifier:@"big_player_component_prev_button" width:56 height:56 yellow:NO];
+    UIButton *play=[self button:@"play.fill" identifier:@"big_player_component_play_pause_button" width:76 height:76 yellow:YES];
+    UIButton *next=[self button:@"forward.end.fill" identifier:@"big_player_component_next_button" width:56 height:56 yellow:NO];
+    UIButton *like=[self button:@"heart" identifier:@"big_player_component_like_button" width:52 height:52 yellow:NO];
+    UIButton *lyrics=[self button:@"text.quote" identifier:@"big_player_component_lyrics_fullscreen_button" width:52 height:52 yellow:NO];
+    UIButton *share=[self button:@"square.and.arrow.up" identifier:@"big_player_component_share_button" width:52 height:52 yellow:NO];
+    UIButton *wave=[self button:@"play.fill" identifier:@"wave_screen_play_button" width:174 height:58 yellow:YES];
+    UIButtonConfiguration *waveConfig=wave.configuration;waveConfig.title=@"Моя волна";wave.configuration=waveConfig;
+    UIButton *mini=[self button:@"pause.fill" identifier:@"mini_player_play_button" width:54 height:48 yellow:NO];
+    UIButton *unknown=[self button:@"ellipsis" identifier:@"not_an_allowed_target" width:54 height:48 yellow:NO];self.unknown=unknown;
+    self.targets=@[back,queue,prev,play,next,like,lyrics,share,wave,mini];
+    UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[
+        title,sub,[self label:@"Плеер" size:18 weight:UIFontWeightSemibold],[self row:@[back,queue]],
+        [self row:@[prev,play,next]],[self row:@[like,lyrics,share]],
+        [self label:@"Моя волна" size:18 weight:UIFontWeightSemibold],wave,
+        [self label:@"Мини-плеер" size:18 weight:UIFontWeightSemibold],[self row:@[mini,unknown]],
+        [self label:@"Кнопка «…» не входит в список и не изменяется" size:13 weight:UIFontWeightRegular]
+    ]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=20;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[[stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],[stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[stack.widthAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor constant:-24]]];
+}
+- (void)viewDidAppear:(BOOL)animated{
+    [super viewDidAppear:animated];if(self.ran)return;self.ran=YES;
+    [self.view layoutIfNeeded];
+    NSArray *args=NSProcessInfo.processInfo.arguments;BOOL after=[args containsObject:@"--after"];
+    NSMutableArray *frames=[NSMutableArray array],*configs=[NSMutableArray array],*actions=[NSMutableArray array];
+    for(UIButton *b in self.targets){[frames addObject:[NSValue valueWithCGRect:b.frame]];[configs addObject:b.configuration];[actions addObject:b.allTargets];}
+    YMCSetNativeGlassEnabled(NO);YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);YMCNativeGlassStyleTree(self.view);
+    if(@available(iOS 26.0,*)){
+        for(NSUInteger i=0;i<self.targets.count;i++){
+            UIButton *b=self.targets[i];UIButtonConfiguration *old=configs[i];
+            NSCAssert([b.configuration.background.visualEffect isKindOfClass:UIGlassEffect.class],@"allowlisted button must gain native glass");
+            NSCAssert(CGRectEqualToRect(b.frame,[frames[i] CGRectValue]),@"frame changed");
+            NSCAssert([b.allTargets isEqual:actions[i]],@"target/action changed");
+            NSCAssert((!old.title&&!b.configuration.title)||[old.title isEqual:b.configuration.title],@"title changed");
+            NSCAssert([old.image isEqual:b.configuration.image],@"image changed");
+            [b sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+        NSCAssert(self.taps==self.targets.count,@"original actions must still fire");
+        NSCAssert(![self.unknown.configuration.background.visualEffect isKindOfClass:UIGlassEffect.class],@"unknown button modified");
+    }
+    YMCSetNativeGlassEnabled(NO);
+    for(NSUInteger i=0;i<self.targets.count;i++){
+        UIButton *b=self.targets[i];UIButtonConfiguration *old=configs[i];NSCAssert([b.configuration.baseBackgroundColor isEqual:old.baseBackgroundColor],@"original fill not restored");
+    }
+    if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
+    NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [@"PASS: original targets, actions, frames, titles, images, unknown control, restoration" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+@end
+@interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@end
+@implementation GlassPreviewScene
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    if(![scene isKindOfClass:UIWindowScene.class])return;
+    self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];self.window.rootViewController=[GlassFixture new];[self.window makeKeyAndVisible];
+}
+@end
+@interface GlassPreviewApp : UIResponder<UIApplicationDelegate>@end
+@implementation GlassPreviewApp
+- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    UISceneConfiguration *config=[[UISceneConfiguration alloc]initWithName:@"Default" sessionRole:session.role];config.delegateClass=GlassPreviewScene.class;return config;
+}
+@end
+int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(GlassPreviewApp.class));}}

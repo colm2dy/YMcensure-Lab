@@ -5,7 +5,7 @@
 #import "YMCHistory.h"
 #import "YMCRevive.h"
 #import "YMCTheme.h"
-#import "YMCLocalPlayerVC.h"
+#import "YMCNativeGlass.h"
 #import "YMCExtras.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
@@ -103,7 +103,7 @@ static UIVisualEffectView *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub;
-static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock;
+static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static BOOL gSheetOpen;
 
@@ -374,8 +374,8 @@ static void Haptic(void) {
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kMarksKey];
     YMCLogExt(s.on ? @"метки ✓ включены" : @"метки ✓ выключены");
 }
+- (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
 - (void)openHistory { YMCShowHistory(gRoot); }
-- (void)openLocalPlayer { YMCShowLocalPlayer(gRoot); }
 - (void)openChannel {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
 }
@@ -844,8 +844,6 @@ static void BuildUI(UIWindowScene *scene) {
     UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Трек и тексты");
     UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
 
-    M3Button *local = [M3Button button:@"Моя музыка · локальный плеер" style:M3ButtonFilled symbol:@"music.note.list"];
-    [local addTarget:act action:@selector(openLocalPlayer) forControlEvents:UIControlEventTouchUpInside];
     M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
     [copy addTarget:act action:@selector(copyTrack) forControlEvents:UIControlEventTouchUpInside];
     M3Button *own = [M3Button button:@"Свои тексты" style:M3ButtonOutlined symbol:@"text.alignleft"];
@@ -854,7 +852,7 @@ static void BuildUI(UIWindowScene *scene) {
     [find addTarget:act action:@selector(findLyrics) forControlEvents:UIControlEventTouchUpInside];
     M3Button *lyrics = [M3Button button:@"Источник текстов" style:M3ButtonOutlined symbol:@"link"];
     [lyrics addTarget:act action:@selector(lyricsSource) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *b in @[local, copy, find, own, lyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
+    for (UIView *b in @[copy, find, own, lyrics]) [b.heightAnchor constraintEqualToConstant:44].active = YES;
 
     // действия
     M3Button *hist = [M3Button button:@"История и статистика" style:M3ButtonFilled symbol:@"clock.arrow.circlepath"];
@@ -888,7 +886,11 @@ static void BuildUI(UIWindowScene *scene) {
         SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks), HairlineDivider(),
         swBlock,
     ]);
-    UIView *playerCard = GlassGroup(@[local, copy, find, own, lyrics]);
+    gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
+    [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
+    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics]];
+    if(@available(iOS 26.0,*)){[playerRows insertObject:SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass) atIndex:0];}
+    UIView *playerCard = GlassGroup(playerRows);
     UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
 
     gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, gStatusCard,
@@ -964,7 +966,7 @@ static void InstallPlayerHook(void) {
 
 void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
-    if (!safeMode) InstallPlayerHook();
+    if (!safeMode) { InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);}); }
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
