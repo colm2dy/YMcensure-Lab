@@ -33,6 +33,13 @@ static NSUInteger AddedGlassCount(UIView *v){
 - (NSUInteger)count { self.countReads++;return 10000; }
 - (id)objectAtIndex:(NSUInteger)index { self.objectReads++;return self.repeatedObject; }
 @end
+@interface GlassAXProbeRoot : UIView
+@property(nonatomic,strong) NSArray *fixtureElements;
+@property(nonatomic) NSUInteger fixtureReads;
+@end
+@implementation GlassAXProbeRoot
+- (NSArray *)accessibilityElements { self.fixtureReads++;return self.fixtureElements; }
+@end
 @interface GlassFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *targets;
 @property(nonatomic,strong) UIButton *unknown;
@@ -187,6 +194,9 @@ static NSUInteger AddedGlassCount(UIView *v){
         for(NSUInteger i=0;i<14;i++)deep=@[deep];
         NSCAssert(YMCNativeGlassTestCountExplicitAX(deep)==15&&wide.countReads==0&&wide.objectReads==0&&leaf.reads==0,
             @"Depth-bound array children were enumerated");
+        // Reset the synthetic direct traversal counters before the real
+        // scoped-pass checks below.
+        NSCAssert(YMCNativeGlassDiagnosticsBegin(),@"Diagnostic reset failed");
         UIView *scope=[[UIView alloc]initWithFrame:CGRectMake(0,0,280,100)];[self.view addSubview:scope];
         YMCNativeGlassTestMarkPlayerScope(scope);
         UIStackView *row=[[UIStackView alloc]initWithFrame:CGRectMake(0,0,260,60)];
@@ -223,7 +233,24 @@ static NSUInteger AddedGlassCount(UIView *v){
         UIAccessibilityElement *lyricsAX=[[UIAccessibilityElement alloc]initWithAccessibilityContainer:axScope];
         lyricsAX.accessibilityIdentifier=@"big_player_component_fullscreen_track_lyrics";lyricsAX.accessibilityLabel=@"NEVER_READ_LYRICS_AX";
         axScope.accessibilityElements=@[known,unknown,lyricsAX];
-        YMCNativeGlassStyleTree(axScope);YMCNativeGlassStyleTree(axScope); // explicit AX sampled once per root
+        YMCNativeGlassStyleTree(axScope);YMCNativeGlassStyleTree(axScope); // nonempty AX sampled once per root
+
+        GlassAXProbeRoot *retryScope=[[GlassAXProbeRoot alloc]initWithFrame:CGRectMake(0,220,180,60)];[self.view addSubview:retryScope];
+        UIView *anonymous=[[UIView alloc]initWithFrame:CGRectMake(1,1,20,20)];[retryScope addSubview:anonymous];
+        UIView *unknownView=[[UIView alloc]initWithFrame:CGRectMake(22,1,20,20)];unknownView.accessibilityIdentifier=@"NEVER_EXPORT_UNKNOWN_UI_ID";[retryScope addSubview:unknownView];
+        YMCNativeGlassTestMarkPlayerScope(retryScope);
+        NSUInteger retryBefore=retryScope.fixtureReads;YMCNativeGlassStyleTree(retryScope);
+        UIAccessibilityElement *late=[[UIAccessibilityElement alloc]initWithAccessibilityContainer:retryScope];
+        late.accessibilityIdentifier=@"big_player_component_text_lyrics";late.accessibilityLabel=@"NEVER_READ_LATE_LABEL";
+        retryScope.fixtureElements=@[late];
+        YMCNativeGlassStyleTree(retryScope);YMCNativeGlassStyleTree(retryScope);
+        NSCAssert(retryScope.fixtureReads==retryBefore+2,@"Missing→available AX probe must read exactly twice");
+
+        GlassAXProbeRoot *emptyScope=[[GlassAXProbeRoot alloc]initWithFrame:CGRectMake(-1000,-1000,100,60)];[self.view addSubview:emptyScope];
+        emptyScope.fixtureElements=@[];YMCNativeGlassTestMarkPlayerScope(emptyScope);
+        NSUInteger emptyBefore=emptyScope.fixtureReads;
+        YMCNativeGlassStyleTree(emptyScope);YMCNativeGlassStyleTree(emptyScope);YMCNativeGlassStyleTree(emptyScope);
+        NSCAssert(emptyScope.fixtureReads==emptyBefore+2,@"Persistent empty AX probe must stop after two reads");
         YMCNativeGlassTestFinishDiagnostics();
         NSString *report=YMCNativeGlassDiagnosticsReport();
         NSCAssert(!YMCNativeGlassDiagnosticsRunning()&&[report containsString:@"direct-stack-candidate"]&&
@@ -235,9 +262,16 @@ static NSUInteger AddedGlassCount(UIView *v){
             [report containsString:@"big_player_component_fullscreen_track_lyrics: 1"],@"Exact content type/viewport/AX evidence absent");
         NSCAssert(![report containsString:@"big_player_component_subtitle"]&&![report containsString:@"big_player_component_lyrics_line:"],
             @"Out-of-scope or hidden content was collected");
-        NSCAssert(![report containsString:@"NEVER_"],@"Diagnostic retained unknown AX ID, label or placeholder text");
+        NSCAssert([report containsString:@"big_player_component_text_lyrics: 1"]&&
+            [report containsString:@"повторных чтений: 2"]&&[report containsString:@"повторно доступен: 1"],
+            @"Retry did not observe late exact AX content once");
+        NSCAssert([report containsString:@"partial-viewport:"]&&[report containsString:@"offscreen-viewport: 3"]&&
+            [report containsString:@"with-id:"]&&[report containsString:@"without-id:"]&&
+            [report containsString:@"nonUIView-with-id:"],@"Missing root/UIView/AX aggregate coverage");
+        NSCAssert(![report containsString:@"NEVER_"],@"Diagnostic retained unknown UI/AX ID, label or placeholder text");
         NSCAssert(row.arrangedSubviews.count==3,@"Diagnostic inserted an unverified fourth button");
         [scope removeFromSuperview];[axScope removeFromSuperview];[outside removeFromSuperview];
+        [retryScope removeFromSuperview];[emptyScope removeFromSuperview];
     }
 }
 - (void)viewDidAppear:(BOOL)animated{
@@ -376,7 +410,7 @@ static NSUInteger AddedGlassCount(UIView *v){
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, exact scoped content class/viewport/AX evidence without reading text, no insertion or unknown labels; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, exact scoped content class/viewport/AX evidence without reading text, fixed root/UIView-id coverage and capped AX retry, no insertion or unknown labels; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>

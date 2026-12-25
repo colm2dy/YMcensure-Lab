@@ -127,8 +127,9 @@ static BOOL DiagStarted;
 static NSMutableDictionary<NSString *,NSMutableDictionary<NSString *,NSNumber *> *> *DiagTargets,*DiagContent;
 static NSMutableDictionary<NSString *,NSNumber *> *DiagScopes,*DiagRows,*DiagAXOnly,*DiagContentAXOnly;
 static NSMutableSet<NSString *> *InstalledScopes;
-static NSHashTable<UIView *> *DiagAXVisited;
-static NSUInteger DiagScans,DiagPlayerScans,DiagBudgetStops,DiagDepthStops,DiagAXUnavailable;
+static NSMapTable<UIView *,NSNumber *> *DiagAXState; // weak roots, one unavailable retry only
+static NSMutableDictionary<NSString *,NSNumber *> *DiagRootCoverage,*DiagViewCoverage,*DiagAXCoverage;
+static NSUInteger DiagScans,DiagPlayerScans,DiagBudgetStops,DiagDepthStops,DiagAXUnavailable,DiagAXReads,DiagAXRetries,DiagAXRetryAvailable;
 static NSString *OutcomeName(YMCGlassOutcome outcome){
     static NSArray<NSString *> *names;static dispatch_once_t once;
     dispatch_once(&once,^{names=@[@"outside-player",@"size",@"disabled",@"ancestor-lens",@"native-existing",@"retained",
@@ -140,6 +141,49 @@ BOOL YMCNativeGlassDiagnosticsRunning(void){
 }
 static void Bump(NSMutableDictionary<NSString *,NSNumber *> *counts,NSString *key){
     NSUInteger n=[counts[key] unsignedIntegerValue];if(n<9999)counts[key]=@(n+1);
+}
+// Existing scoped pass only. Fixed categories, never class names,
+// identifiers, raw coordinates or scene/window identity in this summary.
+static void NoteRootCoverage(UIView *root){
+    if(!YMCNativeGlassDiagnosticsRunning())return;
+    UIWindow *window=root.window;
+    if(!window){Bump(DiagRootCoverage,@"no-window");return;}
+    Bump(DiagRootCoverage,window.windowLevel==UIWindowLevelNormal?@"normal-window":@"other-window");
+    Bump(DiagRootCoverage,window.isKeyWindow?@"key-window":@"nonkey-window");
+    UIWindowScene *scene=window.windowScene;
+    Bump(DiagRootCoverage,!scene?@"no-scene":(scene.activationState==UISceneActivationStateForegroundActive?@"foreground-active":@"scene-not-active"));
+    UIView *ancestor=root;
+    BOOL obscured=NO;
+    NSUInteger depth=0;
+    for(;ancestor&&depth<=14;ancestor=ancestor.superview,depth++){
+        if(ancestor.hidden||ancestor.alpha<.05)obscured=YES;
+        if(ancestor==window)break;
+    }
+    Bump(DiagRootCoverage,obscured?@"hidden-ancestor":(ancestor==window?@"ancestor-chain-visible":@"ancestor-depth-unknown"));
+    CGRect viewport=window.bounds,frame=[root convertRect:root.bounds toView:window];
+    CGRect overlap=CGRectIntersection(viewport,frame);
+    if(CGRectIsEmpty(viewport)||!isfinite(viewport.size.width)||!isfinite(viewport.size.height)||
+        !isfinite(frame.size.width)||!isfinite(frame.size.height)||!isfinite(frame.origin.x)||!isfinite(frame.origin.y))
+        Bump(DiagRootCoverage,@"viewport-unknown");
+    else if(CGRectIsNull(overlap)||CGRectIsEmpty(overlap))Bump(DiagRootCoverage,@"offscreen-viewport");
+    else if(overlap.size.width>=viewport.size.width*.85&&overlap.size.height>=viewport.size.height*.85)
+        Bump(DiagRootCoverage,@"full-viewport");
+    else Bump(DiagRootCoverage,@"partial-viewport");
+}
+static void NoteVisitedView(UIView *view,NSString *identifier){
+    if(!YMCNativeGlassDiagnosticsRunning())return;
+    Bump(DiagViewCoverage,@"visited");
+    Bump(DiagViewCoverage,[identifier isKindOfClass:NSString.class]&&identifier.length?@"with-id":@"without-id");
+    if([view isKindOfClass:UILabel.class])Bump(DiagViewCoverage,@"UILabel");
+    else if([view isKindOfClass:UIImageView.class])Bump(DiagViewCoverage,@"UIImageView");
+    else if([view isKindOfClass:UIScrollView.class])Bump(DiagViewCoverage,@"UIScrollView");
+    else if([view isKindOfClass:UIControl.class])Bump(DiagViewCoverage,@"UIControl");
+    else Bump(DiagViewCoverage,@"other-UIView");
+}
+static void AppendCounts(NSMutableString *report,NSDictionary<NSString *,NSNumber *> *counts){
+    for(NSString *key in [counts.allKeys sortedArrayUsingSelector:@selector(compare:)])
+        [report appendFormat:@"%@: %@\n",key,counts[key]];
+    if(!counts.count)[report appendString:@"Нет наблюдений.\n"];
 }
 static BOOL DiagnosticID(NSString *identifier){
     if(![identifier isKindOfClass:NSString.class])return NO;
@@ -194,8 +238,9 @@ BOOL YMCNativeGlassDiagnosticsBegin(void){
     DiagStarted=YES;DiagDeadline=CACurrentMediaTime()+15;
     DiagTargets=[NSMutableDictionary new];DiagScopes=[NSMutableDictionary new];DiagContent=[NSMutableDictionary new];
     DiagRows=[NSMutableDictionary new];DiagAXOnly=[NSMutableDictionary new];DiagContentAXOnly=[NSMutableDictionary new];
-    DiagAXVisited=[NSHashTable weakObjectsHashTable];
-    DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=0;
+    DiagAXState=[NSMapTable weakToStrongObjectsMapTable];
+    DiagRootCoverage=[NSMutableDictionary new];DiagViewCoverage=[NSMutableDictionary new];DiagAXCoverage=[NSMutableDictionary new];
+    DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=DiagAXReads=DiagAXRetries=DiagAXRetryAvailable=0;
     return YES;
 }
 static NSString *PlayerRowKind(NSDictionary<NSString *,NSArray<UIView *> *> *found){
@@ -223,34 +268,55 @@ static NSString *PlayerRowKind(NSDictionary<NSString *,NSArray<UIView *> *> *fou
 static void CountExplicitAX(id node,NSUInteger depth,NSUInteger *budget,NSSet<NSString *> *matchedViews){
     if(!node||!*budget||depth>14)return;
     --*budget; // count every visited array/leaf, including the root.
+    Bump(DiagAXCoverage,@"visited");
     if([node isKindOfClass:NSArray.class]){
+        Bump(DiagAXCoverage,@"array");
         if(depth>=14)return; // never enumerate inaccessible children.
         NSArray *items=(NSArray *)node;
         NSUInteger count=items.count;
         for(NSUInteger i=0;i<count&&*budget;i++)CountExplicitAX(items[i],depth+1,budget,matchedViews);
-    }else if(![node isKindOfClass:UIView.class]&&[node respondsToSelector:@selector(accessibilityIdentifier)]){
+    }else if([node isKindOfClass:UIView.class])Bump(DiagAXCoverage,@"UIView");
+    else if([node respondsToSelector:@selector(accessibilityIdentifier)]){
         NSString *identifier=[(id<UIAccessibilityIdentification>)node accessibilityIdentifier];
+        Bump(DiagAXCoverage,[identifier isKindOfClass:NSString.class]&&identifier.length?@"nonUIView-with-id":@"nonUIView-without-id");
         if(![matchedViews containsObject:identifier?:@""]){
             if([PlayerSettingIDs() containsObject:identifier?:@""])Bump(DiagAXOnly,identifier);
             else if([PlayerContentIDs() containsObject:identifier?:@""])Bump(DiagContentAXOnly,identifier);
         }
-    }
+    }else Bump(DiagAXCoverage,@"other-object");
 }
 static void ProbeExplicitAX(UIView *root,NSSet<NSString *> *matchedViews){
-    if(!YMCNativeGlassDiagnosticsRunning()||[DiagAXVisited containsObject:root])return;
-    [DiagAXVisited addObject:root];
+    if(!YMCNativeGlassDiagnosticsRunning())return;
+    NSNumber *state=[DiagAXState objectForKey:root];
+    if(state.integerValue==2)return; // completed or retry exhausted
+    BOOL retry=state.integerValue==1;
+    [DiagAXState setObject:@2 forKey:root]; // guard any reentrant getter
+    if(DiagAXReads<9999)DiagAXReads++;
+    if(retry&&DiagAXRetries<9999)DiagAXRetries++;
     NSArray *elements=root.accessibilityElements;
-    if(![elements isKindOfClass:NSArray.class]||!elements.count){if(DiagAXUnavailable<9999)DiagAXUnavailable++;return;}
+    BOOL missing=!elements||([elements isKindOfClass:NSArray.class]&&!elements.count);
+    if(missing||![elements isKindOfClass:NSArray.class]){
+        if(DiagAXUnavailable<9999)DiagAXUnavailable++;
+        if(missing&&!retry)[DiagAXState setObject:@1 forKey:root];
+        return;
+    }
+    if(retry&&DiagAXRetryAvailable<9999)DiagAXRetryAvailable++;
+    // At most one nonempty traversal per weak root, even if the initial
+    // property read was nil/empty; the same 100-object/depth-14 cap.
     NSUInteger budget=100;CountExplicitAX(elements,0,&budget,matchedViews);
 }
 NSString *YMCNativeGlassDiagnosticsReport(void){
     if(!DiagStarted)return @"";
-    NSMutableString *report=[NSMutableString stringWithFormat:@"Проверка стекла · %@\nТолько локальные агрегированные счётчики проверок UI (не уникальные кнопки).\nСтекло: %@ · уменьшение прозрачности: %@\nПроходов: %lu · корней плеера: %lu · лимит прохода: %lu · глубина: %lu\n",
+    NSMutableString *report=[NSMutableString stringWithFormat:@"Проверка стекла · %@\nТолько локальные агрегированные счётчики проверок UI (не уникальные кнопки).\nСтекло: %@ · уменьшение прозрачности: %@\nПроходов: %lu · проходов полного корня плеера: %lu · лимит прохода: %lu · глубина: %lu\n",
         YMCNativeGlassDiagnosticsRunning()?@"идёт":@"готово",YMCNativeGlassEnabled()?@"вкл.":@"выкл.",UIAccessibilityIsReduceTransparencyEnabled()?@"вкл.":@"выкл.",
         (unsigned long)DiagScans,(unsigned long)DiagPlayerScans,(unsigned long)DiagBudgetStops,(unsigned long)DiagDepthStops];
     [report appendString:@"\nУстановленные области (вызовы):\n"];
     for(NSString *name in [InstalledScopes.allObjects sortedArrayUsingSelector:@selector(compare:)])
         [report appendFormat:@"%@: %@\n",name,DiagScopes[name]?:@0];
+    [report appendString:@"\nОкно/охват корня (счётчики проходов, не доказательство видимости):\n"];
+    AppendCounts(report,DiagRootCoverage);
+    [report appendString:@"\nПосещённые UIView в этих проходах (типы UIKit, наличие ID без его значения):\n"];
+    AppendCounts(report,DiagViewCoverage);
     [report appendString:@"\nРазрешённые UI-ID (результаты):\n"];
     for(NSString *identifier in [DiagTargets.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         NSDictionary *row=DiagTargets[identifier];NSMutableArray *parts=[NSMutableArray array];
@@ -273,7 +339,10 @@ NSString *YMCNativeGlassDiagnosticsReport(void){
     [report appendString:@"Явные AX текста/обложки/заголовков без совпавшего UIView в проходе:\n"];
     for(NSString *identifier in [DiagContentAXOnly.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",identifier,DiagContentAXOnly[identifier]];
     if(!DiagContentAXOnly.count)[report appendString:@"Нет совпадений в доступной пробе.\n"];
-    [report appendFormat:@"Явный AX-массив недоступен: %lu. AX проверяется один раз на корень. Отсутствие совпадения не доказывает отсутствие элемента. Тексты/изображения и их значения не читаются.\n",(unsigned long)DiagAXUnavailable];
+    [report appendString:@"\nЯвный AX-просмотр (типы объектов, наличие ID без его значения):\n"];
+    AppendCounts(report,DiagAXCoverage);
+    [report appendFormat:@"Чтений AX-массива: %lu · недоступен/пуст: %lu · повторных чтений: %lu · повторно доступен: %lu. Не более двух чтений на корень, один непустой просмотр. Отсутствие совпадения не доказывает отсутствие элемента или SwiftUI. Тексты/изображения и их значения не читаются.\n",
+        (unsigned long)DiagAXReads,(unsigned long)DiagAXUnavailable,(unsigned long)DiagAXRetries,(unsigned long)DiagAXRetryAvailable];
     return report;
 }
 static BOOL IsHostContainerName(NSString *name){
@@ -538,6 +607,7 @@ static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictiona
     --*budget;
     if(rowViews){
         NSString *identifier=v.accessibilityIdentifier;
+        NoteVisitedView(v,identifier);
         if([PlayerSettingIDs() containsObject:identifier?:@""]&&InKnownPlayerRoot(v)){
             NSMutableArray *same=rowViews[identifier];
             if(!same){same=[NSMutableArray new];rowViews[identifier]=same;}
@@ -559,7 +629,7 @@ void YMCNativeGlassStyleTree(UIView *root){
     BOOL diagnostic=YMCNativeGlassDiagnosticsRunning();
     BOOL player=diagnostic&&[KnownPlayerRoots containsObject:root];
     if(diagnostic&&DiagScans<9999)DiagScans++;
-    if(player&&DiagPlayerScans<9999)DiagPlayerScans++;
+    if(player){if(DiagPlayerScans<9999)DiagPlayerScans++;NoteRootCoverage(root);}
     NSMutableDictionary *rowViews=player?[NSMutableDictionary new]:nil;
     NSMutableSet *contentViews=player?[NSMutableSet new]:nil;
     NSUInteger budget=900;Scan(root,0,&budget,rowViews,contentViews);
