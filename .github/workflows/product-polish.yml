@@ -7,7 +7,7 @@ permissions:
 jobs:
   compile:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: bash ios-tweak/build.sh
@@ -15,5 +15,13 @@ jobs:
         with:
           name: tweak
           path: ios-tweak/YMcensure.dylib
+          if-no-files-found: error
+          retention-days: 7
+      - name: Simulator control and host-button regression checks
+        run: bash glass-preview/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-preview
+          path: glass-preview/build/screens/*.png
           if-no-files-found: error
           retention-days: 7

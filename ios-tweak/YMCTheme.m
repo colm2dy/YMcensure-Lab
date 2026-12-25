@@ -208,8 +208,10 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     CAShapeLayer *_check;
 }
 - (instancetype)initWithFrame:(CGRect)f {
-    if ((self = [super initWithFrame:CGRectMake(0, 0, 52, 32)])) {
-        _track = [[UIView alloc] initWithFrame:self.bounds];
+    if ((self = [super initWithFrame:CGRectMake(0, 0, 52, 44)])) {
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        _track = [[UIView alloc] initWithFrame:CGRectMake(0, 6, 52, 32)];
         _track.layer.cornerRadius = 16; _track.layer.borderWidth = 2; _track.userInteractionEnabled = NO;
         _sheen = [CAGradientLayer layer];
         _sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.35].CGColor, (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
@@ -228,7 +230,13 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
     }
     return self;
 }
-- (CGSize)intrinsicContentSize { return CGSizeMake(52, 32); }
+- (CGSize)intrinsicContentSize { return CGSizeMake(52, 44); }
+- (NSString *)accessibilityValue { return _on ? @"Включено" : @"Выключено"; }
+- (BOOL)accessibilityActivate {
+    if (!self.enabled) return NO;
+    [self tapped]; return YES;
+}
+- (void)toggleFromLabel { if (self.enabled) [self tapped]; }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
     [super traitCollectionDidChange:prev];
     if (prev.userInterfaceStyle != self.traitCollection.userInterfaceStyle) [self apply];
@@ -236,35 +244,39 @@ void M3GlassTint(UIVisualEffectView *glass, UIColor *color, CGFloat alpha) {
 - (void)apply {
     if (_on) {
         _track.backgroundColor = M3(@"primary"); _track.layer.borderColor = M3(@"primary").CGColor;
-        _thumb.bounds = CGRectMake(0, 0, 24, 24); _thumb.center = CGPointMake(36, 16); _thumb.backgroundColor = M3(@"onPrimary");
+        _thumb.bounds = CGRectMake(0, 0, 24, 24); _thumb.center = CGPointMake(CGRectGetMidX(self.bounds)+10, CGRectGetMidY(self.bounds)); _thumb.backgroundColor = M3(@"onPrimary");
         _check.strokeColor = M3(@"onPrimaryContainer").CGColor; _check.hidden = NO;
     } else {
         _track.backgroundColor = M3(@"surfaceContainerHighest"); _track.layer.borderColor = M3(@"outline").CGColor;
-        _thumb.bounds = CGRectMake(0, 0, 16, 16); _thumb.center = CGPointMake(16, 16); _thumb.backgroundColor = M3(@"outline");
+        _thumb.bounds = CGRectMake(0, 0, 16, 16); _thumb.center = CGPointMake(CGRectGetMidX(self.bounds)-10, CGRectGetMidY(self.bounds)); _thumb.backgroundColor = M3(@"outline");
         _check.hidden = YES;
     }
     _thumb.layer.cornerRadius = _thumb.bounds.size.width / 2;
 }
 - (void)setOn:(BOOL)on { [self setOn:on animated:NO]; }
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
-    if (_on == on && !animated) { [self apply]; return; }
+    if (_on == on) { if (!animated) [self apply]; return; }
     _on = on;
-    if (animated) {
-        // «flip»: бегунок вздувается в прозрачное стекло, пока пересекает дорожку, и оседает на месте
-        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-            self->_thumb.transform = CGAffineTransformMakeScale(1.3, 1.3);
-            self->_thumb.alpha = 0.72;
-        } completion:^(BOOL done) {
-            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0 options:0 animations:^{
-                [self apply];
-                self->_thumb.transform = CGAffineTransformIdentity;
-                self->_thumb.alpha = 1;
-            } completion:nil];
-        }];
-    } else [self apply];
+    // One interruptible animation, rather than queued completion blocks that can
+    // momentarily show an older state after rapid toggles.
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ [self apply]; } completion:nil];
+    } else {
+        [_thumb.layer removeAllAnimations];
+        [_track.layer removeAllAnimations];
+        [self apply];
+    }
 }
-- (void)layoutSubviews { [super layoutSubviews]; _sheen.frame = _track.bounds; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _track.frame = CGRectMake(CGRectGetMidX(self.bounds)-26, CGRectGetMidY(self.bounds)-16, 52, 32);
+    _sheen.frame = _track.bounds;
+    [self apply];
+}
 - (void)tapped {
+    if (!self.enabled) return;
     [self setOn:!_on animated:YES];
     Haptic();
     [self sendActionsForControlEvents:UIControlEventValueChanged];

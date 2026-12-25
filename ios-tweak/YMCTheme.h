@@ -22,6 +22,7 @@ typedef NS_ENUM(NSInteger, M3ChipStyle) { M3ChipFilter, M3ChipFilterSelected, M3
 @interface M3Switch : UIControl
 @property (nonatomic) BOOL on;
 - (void)setOn:(BOOL)on animated:(BOOL)animated;
+- (void)toggleFromLabel;
 @end
 
 typedef NS_ENUM(NSInteger, M3ButtonStyle) { M3ButtonFilled, M3ButtonTonal, M3ButtonOutlined, M3ButtonText };

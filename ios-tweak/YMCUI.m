@@ -87,14 +87,23 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 
 @interface YMCRoot : UIViewController
 @property (nonatomic, copy) void (^onLayout)(void);
+@property (nonatomic, copy) BOOL (^onEscape)(void);
 @end
 @implementation YMCRoot
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (self.onLayout) self.onLayout(); }
+- (BOOL)accessibilityPerformEscape { return self.onEscape ? self.onEscape() : NO; }
+@end
+
+@interface YMCPillHost : UIView
+@property(nonatomic,copy) void (^onActivate)(void);
+@end
+@implementation YMCPillHost
+- (BOOL)accessibilityActivate { if (!self.onActivate) return NO; self.onActivate(); return YES; }
 @end
 
 static YMCWindow *gWindow;
 static YMCRoot *gRoot;
-static UIView *gPillHost;  // отдельный слой тени; стекло внутри всегда обрезано
+static YMCPillHost *gPillHost;  // отдельный слой тени; стекло внутри всегда обрезано
 static UIVisualEffectView *gPill;
 static UIView *gDot;
 static UILabel *gPillLabel;
@@ -103,9 +112,10 @@ static UIView *gScrim;
 static UIVisualEffectView *gSheet, *gStatusCard;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
-static UILabel *gStatusTitle, *gStatusSub;
+static UILabel *gStatusTitle, *gStatusSub, *gSheetTitle;
 static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
+static UIView *gInfoFill;
 static BOOL gSheetOpen;
 
 @interface YMCActions : NSObject <UIDocumentPickerDelegate>
@@ -142,7 +152,7 @@ static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
-    BOOL pulseAllowed = k == 0 && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL pulseAllowed = k == 0 && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
     if (pulseAllowed && ![gDot.layer animationForKey:@"pulse"]) {
         CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         pulse.fromValue = @1; pulse.toValue = @1.55;
@@ -157,6 +167,8 @@ static void LayoutPill(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger dock = [ud integerForKey:kDockKey];
     BOOL collapsed = dock != 0 && !gPillExpanded;
+    gPillHost.accessibilityValue = badge ? [word stringByAppendingString:@", оригинал"] : word;
+    gPillHost.accessibilityHint = collapsed ? @"Развернуть индикатор" : @"Открыть настройки мода";
     CGRect b = gRoot.view.bounds;
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
     YMCCapsuleArea area = YMCCapsuleAvailableArea(b.size.width, b.size.height, si.left, si.right, si.top, si.bottom);
@@ -181,6 +193,7 @@ static void LayoutPill(void) {
 static void SetPillExpanded(BOOL e);
 static void SchedulePillCollapse(void) {
     [gCollapseTimer invalidate];
+    if (UIAccessibilityIsVoiceOverRunning()) return;
     gCollapseTimer = [NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *t) {
         if (gSheetOpen) { SchedulePillCollapse(); return; }   // пока открыта панель, не прячем
         if ([[NSUserDefaults standardUserDefaults] integerForKey:kDockKey] != 0 && gPillExpanded) SetPillExpanded(NO);
@@ -230,15 +243,32 @@ static void LayoutSheet(void) {
     if (gSwMarks.on != YMCMarksEnabled()) [gSwMarks setOn:YMCMarksEnabled() animated:YES];
 
     CGFloat w = gRoot.view.bounds.size.width, H = gRoot.view.bounds.size.height;
+    if (w <= 0 || H <= 0) return;
     gScrim.frame = gRoot.view.bounds;
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
-    CGSize fit = [gStack systemLayoutSizeFittingSize:CGSizeMake(w - 48, 0)
+    // Let the scroll view stay clear of the landscape notch and keep a readable
+    // column on wider screens without changing the order of the controls.
+    CGFloat scrollWidth = MIN(600, MAX(1, w - si.left - si.right));
+    CGFloat scrollX = si.left + MAX(0, w - si.left - si.right - scrollWidth)/2;
+    gScroll.frame = CGRectMake(scrollX,0,scrollWidth,gScroll.bounds.size.height);
+    CGFloat chipsWidth = 0; NSUInteger count = 0;
+    for (UIView *chip in gInfoRow.arrangedSubviews) {
+        if (chip != gInfoFill) { chipsWidth += chip.intrinsicContentSize.width; count++; }
+    }
+    if (count > 1) chipsWidth += (count-1)*gInfoRow.spacing;
+    BOOL stackChips = chipsWidth > MAX(0,scrollWidth-48-40);
+    gInfoRow.axis = stackChips ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+    gInfoRow.alignment = stackChips ? UIStackViewAlignmentLeading : UIStackViewAlignmentCenter;
+    gInfoFill.hidden = stackChips;
+    [gScroll layoutIfNeeded];
+    CGSize fit = [gStack systemLayoutSizeFittingSize:CGSizeMake(MAX(1,scrollWidth-48), 0)
                        withHorizontalFittingPriority:UILayoutPriorityRequired
                              verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat h = MIN(fit.height + 12 + 24 + si.bottom, H * 0.88);
+    CGFloat maxHeight = MAX(1, MIN(H * 0.88, H - si.top - 8));
+    CGFloat h = MIN(fit.height + 12 + 24 + si.bottom, maxHeight);
     gSheet.bounds = CGRectMake(0, 0, w, h);
     gSheet.center = CGPointMake(w / 2, gSheetOpen ? H - h / 2 : H + h / 2);
-    gScroll.frame = gSheet.bounds;
+    gScroll.frame = CGRectMake(scrollX, 0, scrollWidth, h);
     gScroll.contentInset = UIEdgeInsetsMake(0, 0, si.bottom, 0);
 }
 
@@ -246,23 +276,35 @@ static void Redraw(void) { UpdateExtrasUI(); LayoutPill(); LayoutSheet(); }
 
 static void SetSheetOpen(BOOL open) {
     if (!gSheet || open == gSheetOpen) return;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     if (open) {
         gScrim.hidden = NO; gSheet.hidden = NO;
-        gSheetOpen = NO; LayoutSheet();                      // за экраном
+        gPillHost.accessibilityElementsHidden = YES;
+        gSheet.accessibilityViewIsModal = YES;
+        gSheetOpen = NO; LayoutSheet();
         gSheetOpen = YES;
         gScrim.alpha = 0;
-        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-            gScrim.alpha = 1;
-            LayoutSheet();
-        } completion:nil];
+        void (^show)(void) = ^{ gScrim.alpha = 1; LayoutSheet(); };
+        void (^done)(BOOL) = ^(BOOL finished) {
+            if (gSheetOpen && UIAccessibilityIsVoiceOverRunning())
+                UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, gSheetTitle);
+        };
+        if (reduce) { show(); done(YES); }
+        else [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:show completion:done];
     } else {
         gSheetOpen = NO;
-        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
-            gScrim.alpha = 0;
-            LayoutSheet();
-        } completion:^(BOOL done) {
-            if (!gSheetOpen) { gScrim.hidden = YES; gSheet.hidden = YES; }
-        }];
+        void (^hide)(void) = ^{ gScrim.alpha = 0; LayoutSheet(); };
+        void (^done)(BOOL) = ^(BOOL finished) {
+            if (!gSheetOpen) {
+                gScrim.hidden = YES; gSheet.hidden = YES;
+                gSheet.accessibilityViewIsModal = NO;
+                gPillHost.accessibilityElementsHidden = NO;
+                if (UIAccessibilityIsVoiceOverRunning())
+                    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, gPillHost);
+            }
+        };
+        if (reduce) { hide(); done(YES); }
+        else [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:hide completion:done];
     }
 }
 
@@ -708,7 +750,11 @@ static UIView *SwitchRow(NSString *headline, NSString *supporting, M3Switch *sw)
     row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.spacing = 16;
     row.layoutMargins = UIEdgeInsetsMake(10, 0, 10, 0); row.layoutMarginsRelativeArrangement = YES;
     [sw.widthAnchor constraintEqualToConstant:52].active = YES;
-    [sw.heightAnchor constraintEqualToConstant:32].active = YES;
+    [sw.heightAnchor constraintEqualToConstant:44].active = YES;
+    sw.accessibilityLabel = headline;
+    sw.accessibilityHint = supporting;
+    text.accessibilityElementsHidden = YES;
+    [text addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:sw action:@selector(toggleFromLabel)]];
     return row;
 }
 
@@ -797,9 +843,9 @@ static void UpdateExtrasUI(void) {
     gInfoSig = [sig copy];
     for (UIView *v in gInfoRow.arrangedSubviews) { [gInfoRow removeArrangedSubview:v]; [v removeFromSuperview]; }
     for (NSArray *s in specs) [gInfoRow addArrangedSubview:[M3Chip chip:s[0] style:(M3ChipStyle)[s[1] integerValue]]];
-    UIView *fill = [UIView new];
-    [fill setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    [gInfoRow addArrangedSubview:fill];
+    gInfoFill = [UIView new];
+    [gInfoFill setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [gInfoRow addArrangedSubview:gInfoFill];
 }
 
 static void BuildUI(UIWindowScene *scene) {
@@ -809,15 +855,21 @@ static void BuildUI(UIWindowScene *scene) {
     gRoot = [YMCRoot new];
     gRoot.view.backgroundColor = UIColor.clearColor;
     gRoot.onLayout = ^{ Redraw(); };
+    gRoot.onEscape = ^BOOL{ if (gDlg || !gSheetOpen) return NO; SetSheetOpen(NO); return YES; };
     gWindow.rootViewController = gRoot;
     gWindow.hidden = NO;
     YMCActions *act = [YMCActions shared];
 
     // плашка статуса: жидкое стекло, парит поверх приложения (уровень 3)
-    gPillHost = [UIView new];
+    gPillHost = [YMCPillHost new];
+    gPillHost.isAccessibilityElement = YES;
+    gPillHost.accessibilityLabel = @"YMcensure";
+    gPillHost.accessibilityTraits = UIAccessibilityTraitButton;
+    gPillHost.onActivate = ^{ [act pillTap]; };
     gPillHost.backgroundColor = UIColor.clearColor;
     M3Elevate(gPillHost, 3);  // тень снаружи, blur и блик внутри маски капсулы
     gPill = M3GlassCapsule();
+    gPill.accessibilityElementsHidden = YES;
     [gPillHost addSubview:gPill];
     gDot = [UIView new]; gDot.layer.cornerRadius = 5;
     gPillLabel = [UILabel new]; gPillLabel.lineBreakMode = NSLineBreakByTruncatingTail; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");
@@ -835,7 +887,8 @@ static void BuildUI(UIWindowScene *scene) {
     gSheet = M3GlassPanel(28);
     gSheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     gSheet.hidden = YES;
-    gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = NO;
+    gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = YES;
+    gScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [gSheet.contentView addSubview:gScroll];
     [gRoot.view addSubview:gSheet];
 
@@ -855,15 +908,18 @@ static void BuildUI(UIWindowScene *scene) {
     author.titleLabel.font = M3Font(@"labelLarge");
     author.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [author addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[Lbl(@"headlineSmall", @"onSurface", @"YMcensure"), author]];
+    gSheetTitle = Lbl(@"headlineSmall", @"onSurface", @"YMcensure");
+    gSheetTitle.accessibilityTraits |= UIAccessibilityTraitHeader;
+    UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[gSheetTitle, author]];
     titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 0;
     UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
     [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
     close.tintColor = M3(@"onSurfaceVariant");
-    close.backgroundColor = M3(@"surfaceContainerHighest"); close.layer.cornerRadius = 20;
+    close.backgroundColor = M3(@"surfaceContainerHighest"); close.layer.cornerRadius = 22;
+    close.accessibilityLabel = @"Закрыть настройки";
     [close addTarget:act action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
-    [close.widthAnchor constraintEqualToConstant:40].active = YES;
-    [close.heightAnchor constraintEqualToConstant:40].active = YES;
+    [close.widthAnchor constraintEqualToConstant:44].active = YES;
+    [close.heightAnchor constraintEqualToConstant:44].active = YES;
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titles, close]];
     header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter; header.spacing = 12;
 
@@ -896,6 +952,7 @@ static void BuildUI(UIWindowScene *scene) {
     UILabel *section = Lbl(@"labelLarge", @"primary", @"Защита");
     UILabel *playerSection = Lbl(@"labelLarge", @"primary", @"Трек и тексты");
     UILabel *dataSection = Lbl(@"labelLarge", @"primary", @"Данные и проверка");
+    for (UILabel *heading in @[section, playerSection, dataSection]) heading.accessibilityTraits |= UIAccessibilityTraitHeader;
 
     M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
     [copy addTarget:act action:@selector(copyTrack) forControlEvents:UIControlEventTouchUpInside];
@@ -1024,6 +1081,11 @@ void YMCUIStart(BOOL safeMode) {
     if (!safeMode) { InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);}); }
     [[NSNotificationCenter defaultCenter] addObserverForName:YMCExtrasChanged object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { Redraw(); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { LayoutPill(); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        LayoutPill();
+        if (UIAccessibilityIsVoiceOverRunning()) [gCollapseTimer invalidate];
+        else if (gPillExpanded) SchedulePillCollapse();
+    }];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ EnsureWindow(); });

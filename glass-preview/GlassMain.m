@@ -1,14 +1,18 @@
 #import <UIKit/UIKit.h>
 #import "../ios-tweak/YMCNativeGlass.h"
+#import "../ios-tweak/YMCTheme.h"
 
 @interface GlassFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *targets;
 @property(nonatomic,strong) UIButton *unknown;
 @property(nonatomic) NSInteger taps;
+@property(nonatomic) NSInteger switchChanges;
+@property(nonatomic,strong) M3Switch *testSwitch;
 @property(nonatomic) BOOL ran;
 @end
 @implementation GlassFixture
 - (void)press:(id)sender { self.taps++; }
+- (void)switchChanged:(id)sender { self.switchChanges++; }
 - (UILabel *)label:(NSString *)title size:(CGFloat)size weight:(UIFontWeight)weight{
     UILabel *label=[UILabel new];label.text=title;label.textColor=UIColor.whiteColor;label.font=[UIFont systemFontOfSize:size weight:weight];label.textAlignment=NSTextAlignmentCenter;label.numberOfLines=0;return label;
 }
@@ -42,18 +46,34 @@
     UIButton *mini=[self button:@"pause.fill" identifier:@"mini_player_play_button" width:54 height:48 yellow:NO];
     UIButton *unknown=[self button:@"ellipsis" identifier:@"not_an_allowed_target" width:54 height:48 yellow:NO];self.unknown=unknown;
     self.targets=@[back,queue,prev,play,next,like,lyrics,share,wave,mini];
+    self.testSwitch=[M3Switch new]; self.testSwitch.accessibilityLabel=@"Тестовый переключатель";
+    [self.testSwitch addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
     UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[
         title,sub,[self label:@"Плеер" size:18 weight:UIFontWeightSemibold],[self row:@[back,queue]],
         [self row:@[prev,play,next]],[self row:@[like,lyrics,share]],
         [self label:@"Моя волна" size:18 weight:UIFontWeightSemibold],wave,
         [self label:@"Мини-плеер" size:18 weight:UIFontWeightSemibold],[self row:@[mini,unknown]],
-        [self label:@"Кнопка «…» не входит в список и не изменяется" size:13 weight:UIFontWeightRegular]
+        [self label:@"Кнопка «…» не входит в список и не изменяется" size:13 weight:UIFontWeightRegular],
+        [self row:@[[self label:@"Переключатель" size:15 weight:UIFontWeightRegular],self.testSwitch]]
     ]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=20;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],[stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[stack.widthAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor constant:-24]]];
 }
 - (void)viewDidAppear:(BOOL)animated{
     [super viewDidAppear:animated];if(self.ran)return;self.ran=YES;
     [self.view layoutIfNeeded];
+    M3Switch *sw=self.testSwitch;
+    NSCAssert(sw.bounds.size.height>=44 && sw.bounds.size.width>=44,@"switch target too small");
+    NSCAssert([sw pointInside:CGPointMake(26,42) withEvent:nil],@"bottom of target must respond");
+    NSCAssert(sw.isAccessibilityElement && [sw.accessibilityValue isEqual:@"Выключено"],@"accessible initial state missing");
+    NSCAssert([sw accessibilityActivate] && sw.on && self.switchChanges==1 && [sw.accessibilityValue isEqual:@"Включено"],@"accessible activation failed");
+    [sw toggleFromLabel];
+    NSCAssert(!sw.on && self.switchChanges==2,@"label activation failed");
+    sw.enabled=NO;
+    NSCAssert(![sw accessibilityActivate] && !sw.on && self.switchChanges==2,@"disabled switch activated");
+    sw.enabled=YES;
+    [sw sendActionsForControlEvents:UIControlEventTouchUpInside];
+    [sw sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!sw.on && self.switchChanges==4,@"rapid touch actions lost state");
     NSArray *args=NSProcessInfo.processInfo.arguments;BOOL after=[args containsObject:@"--after"];
     NSMutableArray *frames=[NSMutableArray array],*configs=[NSMutableArray array],*actions=[NSMutableArray array];
     for(UIButton *b in self.targets){[frames addObject:[NSValue valueWithCGRect:b.frame]];[configs addObject:b.configuration];[actions addObject:b.allTargets];}
@@ -88,7 +108,7 @@
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets, actions, frames, titles, images, unknown control, restoration" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; switch target, accessibility state/activation, label activation, disabled state and rapid taps" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 @end
 @interface GlassPreviewScene : UIResponder<UIWindowSceneDelegate>

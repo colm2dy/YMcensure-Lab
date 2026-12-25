@@ -9,7 +9,7 @@ sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 out="$PWD/build/YMcensureGlassPreview.app"
 mkdir -p "$out" build/screens
 cp Info.plist "$out/Info.plist"
-xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=15.0 -fobjc-arc -Wall -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics GlassMain.m ../ios-tweak/YMCNativeGlass.m -o "$out/YMcensureGlassPreview"
+xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=15.0 -fobjc-arc -Wall -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics GlassMain.m ../ios-tweak/YMCNativeGlass.m ../ios-tweak/YMCTheme.m -o "$out/YMcensureGlassPreview"
 codesign --force --sign - "$out"
 udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; vs=sorted((k for k in d if ".iOS-" in k),key=lambda k:tuple(map(int,k.split(".iOS-")[1].split("-"))),reverse=True); picks=[x for k in vs for x in d[k] if x.get("isAvailable") and "iPhone" in x["name"]]; assert picks; print(next((x for x in picks if "17 Pro" in x["name"]),picks[0])["udid"])')
 xcrun simctl boot "$udid" || true
