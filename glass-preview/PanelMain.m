@@ -895,7 +895,86 @@ static void CheckSyntheticDialogs(BOOL keepOpen) {
         CheckDialogLayout(YES); // ends on last action, making the overflow screenshot useful
     }
 }
-static void CheckListStatus(NSString *title,NSString *pill,NSString *dotRole) {
+// Rasterize the image actually assigned to the compact capsule in identical
+// monochrome ink. A color change or an invisible/empty image cannot satisfy
+// the six distinct status semantics below.
+static NSData *CompactGlyphSilhouette(UIImage *glyph){
+    UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];
+    format.scale=1;format.opaque=YES;format.preferredRange=UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc]initWithSize:CGSizeMake(24,24) format:format];
+    UIImage *rendered=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx){
+        CGContextSetFillColorWithColor(ctx.CGContext,UIColor.whiteColor.CGColor);
+        CGContextFillRect(ctx.CGContext,CGRectMake(0,0,24,24));
+        [[glyph imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal]
+            drawInRect:CGRectMake(2,2,20,20)];
+    }];
+    return UIImagePNGRepresentation(rendered);
+}
+static void CheckCompactCapsuleStatus(NSString *symbol,NSMutableDictionary<NSString *,NSData *> *signatures){
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSInteger savedDock=[ud integerForKey:kDockKey];BOOL savedExpanded=gPillExpanded;
+    CGRect expandedFrame=gPillHost.frame;
+    NSString *statusValue=[gPillHost.accessibilityValue copy];
+    NSString *expandedLabel=[gPillLabel.text copy];
+    NSArray *gestures=[gPill.gestureRecognizers copy];
+    BOOL axHidden=gPillHost.accessibilityElementsHidden;
+    [ud setInteger:-1 forKey:kDockKey];gPillExpanded=NO;LayoutPill();
+    CGRect root=gRoot.view.bounds;
+    UIEdgeInsets safe=gRoot.view.safeAreaInsets;
+    YMCCapsuleArea area=YMCCapsuleAvailableArea(root.size.width,root.size.height,safe.left,safe.right,safe.top,safe.bottom);
+    NSCAssert(fabs(gPillHost.frame.size.width-MIN(44,area.right-area.left))<.01&&
+              fabs(gPillHost.frame.size.height-MIN(44,area.bottom-area.top))<.01&&
+              fabs(gPillHost.frame.origin.x-area.left)<.01,@"Compact presentation changed hit geometry");
+    NSCAssert(gPillLabel.hidden&&gBadge.hidden&&!gPillStateSymbol.hidden&&
+              gPillStateSymbol.image&&[gPillStateSymbolName isEqualToString:symbol]&&
+              ![gDot.layer animationForKey:@"pulse"],@"Compact state lost its steady non-color glyph");
+    NSCAssert(CGRectContainsRect(gPill.bounds,gDot.frame)&&
+              CGRectContainsRect(gDot.bounds,gPillStateSymbol.frame)&&
+              gPillStateSymbol.frame.size.width>0&&gPillStateSymbol.frame.size.height>0,
+              @"Compact indicator clipped or escaped capsule");
+    NSCAssert(!gPillBrand.isAccessibilityElement&&!gPillBrand.userInteractionEnabled&&
+              !gPillStateSymbol.isAccessibilityElement&&!gPillStateSymbol.userInteractionEnabled&&
+              gPillStateSymbol.superview==gDot&&gPillBrand.superview==gPill.contentView&&
+              gPillHost.isAccessibilityElement&&gPill.accessibilityElementsHidden&&
+              (gPillHost.accessibilityTraits&UIAccessibilityTraitButton)&&
+              [gPillHost.accessibilityLabel isEqualToString:@"Меню YMcensure"]&&
+              [gPillHost.accessibilityValue isEqualToString:statusValue]&&
+              [gPillHost.accessibilityHint isEqualToString:@"Развернуть индикатор"]&&
+              gPillHost.accessibilityElementsHidden==axHidden&&gPillHost.onActivate&&
+              [gPill.gestureRecognizers isEqualToArray:gestures],
+              @"Compact decoration changed the existing action or accessibility ownership");
+    BOOL largest=[gPill.traitCollection.preferredContentSizeCategory isEqualToString:UIContentSizeCategoryAccessibilityExtraExtraExtraLarge];
+    if(largest){
+        NSCAssert(gPillBrand.hidden&&gDot.bounds.size.width>=20,@"Largest text category must use legible single-glyph fallback");
+    }else if(gPillHost.bounds.size.width>=44&&gPillHost.bounds.size.height>=44&&
+             [gPill.traitCollection.preferredContentSizeCategory isEqualToString:UIContentSizeCategoryLarge]){
+        NSCAssert(!gPillBrand.hidden,@"Normal compact capsule lost visible YMC branding");
+    }
+    if(!gPillBrand.hidden){
+        CGSize need=[gPillBrand sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)];
+        NSCAssert([gPillBrand.text isEqualToString:@"YMC"]&&gPillBrand.font.pointSize>=11&&
+                  gPillBrand.bounds.size.width>=need.width&&gPillBrand.bounds.size.height>=need.height&&
+                  CGRectContainsRect(gPill.bounds,gPillBrand.frame)&&!CGRectIntersectsRect(gPillBrand.frame,gDot.frame),
+                  @"Compact wordmark clipped or overlapped status");
+    }
+    NSCAssert(SheetContrastForColors(gDot.backgroundColor,gPillStateSymbol.tintColor,UIColor.clearColor,gDot.traitCollection)>=3.0,
+              @"Status icon contrast insufficient on its opaque colored badge");
+    NSData *sample=CompactGlyphSilhouette(gPillStateSymbol.image);
+    NSCAssert(sample.length&&![sample isEqual:CompactGlyphSilhouette(nil)],@"Empty monochrome status image");
+    for(NSString *seen in signatures){
+        BOOL same=[signatures[seen] isEqual:sample];
+        NSCAssert(same==[seen isEqualToString:symbol],@"Compact status glyphs indistinguishable without color");
+    }
+    signatures[symbol]=sample;
+    [ud setInteger:savedDock forKey:kDockKey];gPillExpanded=savedExpanded;LayoutPill();
+    NSCAssert(CGRectEqualToRect(expandedFrame,gPillHost.frame)&&!gPillLabel.hidden&&
+              gPillBrand.hidden&&gPillStateSymbol.hidden&&gDot.bounds.size.width==10&&
+              gDot.bounds.size.height==10&&[expandedLabel isEqualToString:gPillLabel.text]&&
+              [statusValue isEqualToString:gPillHost.accessibilityValue]&&
+              [gPillHost.accessibilityHint isEqualToString:@"Открыть настройки мода"],
+              @"Expanded capsule did not restore its original presentation");
+}
+static void CheckListStatus(NSString *title,NSString *pill,NSString *dotRole,NSString *compactSymbol,NSMutableDictionary<NSString *,NSData *> *signatures) {
     FlushLayout();
     NSCAssert([gStatusTitle.text isEqualToString:title],@"Wrong list status: %@ (expected %@)",gStatusTitle.text,title);
     NSCAssert([gPillLabel.text hasSuffix:pill] && [gPillHost.accessibilityValue hasPrefix:pill],@"Capsule disagrees with status: %@",gPillLabel.text);
@@ -911,6 +990,7 @@ static void CheckListStatus(NSString *title,NSString *pill,NSString *dotRole) {
         CGFloat ideal=[label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height;
         NSCAssert(label.bounds.size.height>=ideal-1,@"List status text is clipped: %@",title);
     }
+    CheckCompactCapsuleStatus(compactSymbol,signatures);
 }
 static M3Chip *CheckMetadataChip(NSString *text,M3ChipStyle style){
     M3Chip *match=nil;
@@ -960,7 +1040,8 @@ static void CheckListDiagnosticLine(NSString *expected) {
 static void CheckStatusStates(void) {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     NSCAssert(gSafeMode && YMCEnabled(),@"Safe-mode fixture baseline missing");
-    CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error");
+    NSMutableDictionary<NSString *,NSData *> *compactSignatures=[NSMutableDictionary dictionary];
+    CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error",@"shield",compactSignatures);
     NSString *safeCopy=[gStatusSub.text copy];
     NSCAssert(gSwMain.on&&[safeCopy containsString:@"Перехват отключён на этот запуск"]&&
         [safeCopy containsString:@"мог не дойти до контрольной отметки"]&&[safeCopy containsString:@"при быстром закрытии"]&&
@@ -975,41 +1056,42 @@ static void CheckStatusStates(void) {
         [CompatibilityStatusLine(NO,NO) isEqualToString:incomplete],@"Compatibility flags must not claim crash protection or alter pass/error markers");
     gSafeMode=NO;
     [ud setBool:NO forKey:kEnabledKey];
-    CheckListStatus(@"Подмена выключена",@"подмена выключена",@"outline");
+    CheckListStatus(@"Подмена выключена",@"подмена выключена",@"outline",@"power",compactSignatures);
     [ud setBool:YES forKey:kEnabledKey];
-    CheckListStatus(@"Ожидание списка",@"ожидание списка",@"warn");
+    CheckListStatus(@"Ожидание списка",@"ожидание списка",@"warn",@"clock",compactSignatures);
     CheckListDiagnosticLine(@"✗ Результат получения списка за этот запуск ещё не поступил.");
     ApplyListResult(-1,@"DEMO initial error");
-    CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error");
+    CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error",@"exclamationmark.triangle",compactSignatures);
     NSCAssert(!gListDate&&[gStatusSub.text containsString:@"успешного результата за этот запуск ещё не было"],@"Initial failure presented as old success");
     CheckListDiagnosticLine(@"✗ Ошибка получения списка. Успешного результата за этот запуск ещё не было.");
     ApplyListResult(0,nil);
-    CheckListStatus(@"Получен пустой список",@"список пуст",@"warn");
+    CheckListStatus(@"Получен пустой список",@"список пуст",@"warn",@"minus",compactSignatures);
     NSCAssert([gStatusSub.text containsString:@"0 записей"],@"Successful empty result was not distinguished");
     CheckListDiagnosticLine(@"✗ Получен пустой список: 0 записей. Можно повторить обновление.");
     NSDate *emptyDate=gListDate;
     ApplyListResult(-1,@"DEMO error");
-    CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error");
+    CheckListStatus(@"Ошибка получения списка",@"ошибка списка",@"error",@"exclamationmark.triangle",compactSignatures);
     NSCAssert(gListCount==0&&gListDate==emptyDate&&[gStatusSub.text containsString:@"0 записей"],@"Empty previous result was lost after error");
     CheckListDiagnosticLine(@"✗ Ошибка получения списка; предыдущий результат: 0 записей. Доступность не подтверждена.");
     ApplyListResult(37,nil);
-    CheckListStatus(@"Список получен",@"список получен",@"good");
+    CheckListStatus(@"Список получен",@"список получен",@"good",@"checkmark",compactSignatures);
     NSCAssert([gStatusSub.text containsString:@"37 записей"]&&[gStatusSub.text containsString:@"не подтверждает воспроизведение"],@"Ready status overstated callback");
     CheckListDiagnosticLine(@"✓ Список замен получен: 37 записей. Это не подтверждает воспроизведение.");
     NSDate *readyDate=gListDate;
     ApplyListResult(-1,@"DEMO raw error");
-    CheckListStatus(@"Ошибка обновления списка",@"ошибка обновления",@"error");
+    CheckListStatus(@"Ошибка обновления списка",@"ошибка обновления",@"error",@"exclamationmark.triangle",compactSignatures);
     NSCAssert(gListCount==37&&gListDate==readyDate&&[gStatusSub.text containsString:@"37 записей"]&&
         ![gStatusSub.text containsString:@"DEMO raw error"],@"Retained success was lost or raw error exposed");
     CheckListDiagnosticLine(@"✗ Ошибка обновления списка; предыдущий результат: 37 записей. Доступность не подтверждена.");
     ApplyListResult(8,nil);
-    CheckListStatus(@"Список получен",@"список получен",@"good");
+    CheckListStatus(@"Список получен",@"список получен",@"good",@"checkmark",compactSignatures);
     NSCAssert(gListError==nil&&gListCount==8&&[gStatusSub.text containsString:@"8 записей"],@"Successful callback failed to clear error");
     CheckListDiagnosticLine(@"✓ Список замен получен: 8 записей. Это не подтверждает воспроизведение.");
     gSafeMode=YES;
-    CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error");
+    CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error",@"shield",compactSignatures);
     NSCAssert(gSwMain.on&&[gStatusSub.text isEqualToString:safeCopy],@"Status rewrote saved preference or startup explanation in safe mode");
 
+    NSCAssert(compactSignatures.count==6,@"Not all compact status semantics exercised");
     // Preserve the default safe-mode baseline for all other screenshots;
     // dedicated DEMO captures show actual states driven by synthetic results.
     gSafeMode=!(Arg(@"--status-ready")||Arg(@"--status-error")||Arg(@"--status-empty"));
@@ -1719,7 +1801,7 @@ static void CheckImport(void) {
 }
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
-    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, deterministic RGB/gray contrast inputs, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), qualified safe-mode and compatibility/list summaries, explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
+    NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, deterministic RGB/gray contrast inputs, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), qualified safe-mode and compatibility/list summaries, explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, six compact monochrome status glyphs and unchanged hit geometry/AX, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);

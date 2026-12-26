@@ -146,6 +146,9 @@ static YMCRoot *gRoot;
 static YMCPillHost *gPillHost;  // отдельный слой тени; стекло внутри всегда обрезано
 static UIVisualEffectView *gPill;
 static UIView *gDot;
+static UILabel *gPillBrand;
+static UIImageView *gPillStateSymbol;
+static NSString *gPillStateSymbolName;
 static UILabel *gPillLabel;
 static M3Chip *gBadge;
 static UIView *gScrim;
@@ -256,6 +259,64 @@ static UIColor *KindDot(YMCSheetStatus kind) {
     return M3(@"outline");
 }
 
+// Compact status remains meaningful without color or animation. The existing
+// status words and expanded presentation are unchanged.
+static NSString *CompactPillSymbol(YMCSheetStatus kind) {
+    switch(kind){
+        case YMCSheetStatusReady:return @"checkmark";
+        case YMCSheetStatusWaiting:return @"clock";
+        case YMCSheetStatusEmpty:return @"minus";
+        case YMCSheetStatusError:case YMCSheetStatusErrorRetained:return @"exclamationmark.triangle";
+        case YMCSheetStatusSafe:return @"shield";
+        case YMCSheetStatusDisabled:return @"power";
+    }
+    return @"exclamationmark.triangle";
+}
+
+static void UpdateCompactPillSymbol(YMCSheetStatus kind) {
+    NSString *name=CompactPillSymbol(kind);
+    if([gPillStateSymbolName isEqualToString:name])return;
+    UIImageSymbolConfiguration *config=[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold];
+    UIImage *image=[UIImage systemImageNamed:name withConfiguration:config];
+    gPillStateSymbol.image=[image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    gPillStateSymbolName=image?name:nil;
+}
+
+static void LayoutPillIndicator(YMCCapsuleSize size,BOOL collapsed) {
+    CGFloat cx=size.width/2,cy=size.height/2;
+    gPillStateSymbol.hidden=!collapsed;
+    if(!collapsed){
+        gPillBrand.hidden=YES;
+        gDot.frame=CGRectMake(18,cy-5,10,10);
+        gDot.layer.cornerRadius=5;
+        return;
+    }
+    // Never enlarge the floating target or cover a host action. Fit the
+    // wordmark within the original curved bounds, otherwise use one larger
+    // status glyph. The host still exposes the full menu name/status to AX.
+    CGFloat radius=MIN(size.width,size.height)/2;
+    UIFont *font=[[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption2]
+        scaledFontForFont:[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold]
+        compatibleWithTraitCollection:gPill.traitCollection];
+    if(![gPillBrand.font isEqual:font])gPillBrand.font=font;
+    CGSize brand=[gPillBrand sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)];
+    brand.width=ceil(brand.width);brand.height=ceil(brand.height);
+    CGFloat badge=16,gap=2,total=brand.height+gap+badge;
+    BOOL fits=brand.width>0&&brand.height>0&&radius>1&&
+        hypot(MAX(brand.width,badge)/2,total/2)<=radius-1;
+    gPillBrand.hidden=!fits;
+    if(fits){
+        CGFloat top=cy-total/2;
+        gPillBrand.frame=CGRectMake(cx-brand.width/2,top,brand.width,brand.height);
+        gDot.frame=CGRectMake(cx-badge/2,top+brand.height+gap,badge,badge);
+    }else{
+        badge=MIN(22,MAX(0,2*radius-4));
+        gDot.frame=CGRectMake(cx-badge/2,cy-badge/2,badge,badge);
+    }
+    gDot.layer.cornerRadius=badge/2;
+    gPillStateSymbol.frame=CGRectInset(gDot.bounds,badge*.15,badge*.15);
+}
+
 static void SetSheetOpen(BOOL open);
 
 static void SetPillFrame(CGRect frame) {
@@ -271,7 +332,14 @@ static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
     NSString *word; YMCSheetStatus k=StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
-    BOOL pulseAllowed = k==YMCSheetStatusReady && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
+    UpdateCompactPillSymbol(k);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSInteger dock = [ud integerForKey:kDockKey];
+    BOOL collapsed = dock != 0 && !gPillExpanded;
+    // Keep the compact glyph steady; preserve the expanded dot's pulse and
+    // the existing Reduce Motion/VoiceOver policy. A drag retains its layout.
+    BOOL compactLayout=gPillDragging?gPillLabel.hidden:collapsed;
+    BOOL pulseAllowed = !compactLayout && k==YMCSheetStatusReady && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
     if (pulseAllowed && ![gDot.layer animationForKey:@"pulse"]) {
         CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         pulse.fromValue = @1; pulse.toValue = @1.55;
@@ -283,9 +351,6 @@ static void LayoutPill(void) {
     if (gPillDragging) return;
     gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
     BOOL badge = !gSafeMode && YMCEnabled() && (gCurrentTid!=nil || RecentSubstitution());
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSInteger dock = [ud integerForKey:kDockKey];
-    BOOL collapsed = dock != 0 && !gPillExpanded;
     gPillHost.accessibilityValue = badge ? [word stringByAppendingString:@", оригинал"] : word;
     gPillHost.accessibilityHint = collapsed ? @"Развернуть индикатор" : @"Открыть настройки мода";
     CGRect b = gRoot.view.bounds;
@@ -295,7 +360,7 @@ static void LayoutPill(void) {
     CGSize bs = badge ? [gBadge sizeThatFits:CGSizeZero] : CGSizeZero;
     YMCCapsuleSize size = YMCCapsuleMeasure(area, ceil(ls.width), ceil(bs.width), badge, collapsed);
     CGFloat cy = size.height / 2;
-    gDot.frame = CGRectMake(collapsed ? (size.width-10)/2 : 18, cy-5, 10, 10);
+    LayoutPillIndicator(size,collapsed);
     gPillLabel.frame = CGRectMake(36, cy-12, size.labelWidth, 24);
     gBadge.frame = CGRectMake(46+size.labelWidth, cy-12, bs.width, 24);
     gPillLabel.hidden = collapsed;
@@ -1713,6 +1778,7 @@ static void ResetOverlayForRebuild(void) {
     // Keep process-lifetime extras dirty/scheduled state; its one observer
     // continues to service the new hierarchy.
     gWindow=nil;gRoot=nil;gPillHost=nil;gPill=nil;gDot=nil;gPillLabel=nil;gBadge=nil;
+    gPillBrand=nil;gPillStateSymbol=nil;gPillStateSymbolName=nil;
     gScrim=nil;gSheet=nil;gStatusCard=nil;gScroll=nil;gStack=nil;
     gStatusTitle=nil;gStatusSub=nil;gSheetTitle=nil;
     gAnalyticsCountLabel=nil;gAnalyticsScopeLabel=nil;
@@ -1749,7 +1815,7 @@ static void BuildUI(UIWindowScene *scene) {
     // плашка статуса: жидкое стекло, парит поверх приложения (уровень 3)
     gPillHost = [YMCPillHost new];
     gPillHost.isAccessibilityElement = YES;
-    gPillHost.accessibilityLabel = @"YMcensure";
+    gPillHost.accessibilityLabel = @"Меню YMcensure";
     gPillHost.accessibilityTraits = UIAccessibilityTraitButton;
     gPillHost.onActivate = ^{ [act pillTap]; };
     gPillHost.backgroundColor = UIColor.clearColor;
@@ -1758,9 +1824,16 @@ static void BuildUI(UIWindowScene *scene) {
     gPill.accessibilityElementsHidden = YES;
     [gPillHost addSubview:gPill];
     gDot = [UIView new]; gDot.layer.cornerRadius = 5;
+    gPillStateSymbol=[UIImageView new];gPillStateSymbol.contentMode=UIViewContentModeScaleAspectFit;
+    gPillStateSymbol.tintColor=M3(@"surface");gPillStateSymbol.userInteractionEnabled=NO;
+    gPillStateSymbol.isAccessibilityElement=NO;gPillStateSymbol.accessibilityElementsHidden=YES;
+    gPillStateSymbol.hidden=YES;[gDot addSubview:gPillStateSymbol];
+    gPillBrand=[UILabel new];gPillBrand.text=@"YMC";gPillBrand.textAlignment=NSTextAlignmentCenter;
+    gPillBrand.textColor=M3(@"onSurface");gPillBrand.numberOfLines=1;
+    gPillBrand.isAccessibilityElement=NO;gPillBrand.userInteractionEnabled=NO;gPillBrand.hidden=YES;
     gPillLabel = [UILabel new]; gPillLabel.lineBreakMode = NSLineBreakByTruncatingTail; gPillLabel.font = M3Font(@"labelLarge"); gPillLabel.textColor = M3(@"onSurface");
     gBadge = [M3Chip chip:@"✓ оригинал" style:M3ChipBadge]; gBadge.hidden = YES;
-    for (UIView *v in @[gDot, gPillLabel, gBadge]) [gPill.contentView addSubview:v];
+    for (UIView *v in @[gDot, gPillBrand, gPillLabel, gBadge]) [gPill.contentView addSubview:v];
     [gRoot.view addSubview:gPillHost];
     [gPill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(pillTap)]];
     [gPill addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:act action:@selector(pan:)]];
