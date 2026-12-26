@@ -27,6 +27,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      # The packager also runs on macOS: Info-ZIP output is platform-specific.
+      - name: Synthetic IPA packager regression checks
+        run: python3 -B -m unittest discover -s packaging/ios -v
       - run: bash ios-tweak/build.sh
       # Keep the actual packaged dylib available beyond the visual review.
       - uses: actions/upload-artifact@v4
@@ -71,13 +74,18 @@ jobs:
       - name: Native glass compatibility visual A/B
         run: |
           bash glass-preview/run-compatibility.sh
-          # This A/B probe is diagnostic: require complete captures, not a visual verdict.
+          # This A/B probe is diagnostic: require complete, comparable captures,
+          # not a visual verdict or a minimum native/compatibility response ratio.
           python3 - <<'PY'
           import itertools, json, pathlib, sys
           folder = pathlib.Path("glass-preview/build/compatibility-probe")
           report = json.loads((folder / "pixel-report.json").read_text())
           if len(report["measurements"]) != 8 or len(report["comparisons"]) != 4:
               sys.exit("Incomplete compatibility measurements")
+          if any(row.get("validStimulus") is not True for row in report["measurements"]):
+              sys.exit("Compatibility probe stimulus invalid")
+          if any("reason" in row for row in report["comparisons"]):
+              sys.exit("Compatibility probe contains incomparable cases")
           for case in itertools.product(("false", "true"), ("dark", "light"), ("sheet", "capsule"), ("magenta", "green")):
               frame = folder / ("compat-" + "-".join(case) + ".png")
               if not frame.is_file() or not frame.stat().st_size:
