@@ -12,7 +12,7 @@ for stage in off-before on off-after; do
         rm -f "build/screens/backdrop-$stage-attempt-$attempt-prior.png" "build/screens/backdrop-$stage-attempt-$attempt-current.png" "build/screens/backdrop-$stage-attempt-$attempt-samples.json"
     done
 done
-rm -f "build/screens/backdrop-pixel-report.json" "build/screens/backdrop-not-covered.json"
+rm -f "build/screens/backdrop-pixel-report.json" "build/screens/backdrop-not-covered.json" "build/screens/backdrop-reader-self-test.json"
 for xcode in /Applications/Xcode_26*.app; do
   [[ ! -d "$xcode/Contents/Developer" ]] || export DEVELOPER_DIR="$xcode/Contents/Developer"
 done
@@ -61,7 +61,8 @@ capture_supported=$(xcrun simctl list devices available -j | python3 -c 'import 
 if [[ "$capture_supported" == yes ]]; then
     # Compile before arming the time-limited visual probe, not while awaiting
     # a stage marker/ack. Same binary handles settling and final assertions.
-    xcrun swiftc -framework AppKit BackdropProbePixels.swift -o build/backdrop-probe-pixels
+    xcrun swiftc -framework AppKit -framework ImageIO BackdropProbePixels.swift -o build/backdrop-probe-pixels
+    build/backdrop-probe-pixels --self-test | tee build/screens/backdrop-reader-self-test.json
     xcrun simctl terminate "$udid" "$bundle" || true
     xcrun simctl launch "$udid" "$bundle" "--backdrop-capture"
     for stage in off-before on off-after; do

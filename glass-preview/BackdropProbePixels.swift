@@ -2,6 +2,7 @@
 // Only fixed interior sample regions; no user data, opacity estimation or
 // assertion about the closed-source application's rendering.
 import AppKit
+import ImageIO
 import Foundation
 
 struct Marker: Decodable {
@@ -35,9 +36,114 @@ func rect(_ v: [Double]) throws -> CGRect {
     return CGRect(x: CGFloat(v[0]), y: CGFloat(v[1]), width: CGFloat(v[2]), height: CGFloat(v[3]))
 }
 
+// The archived Simulator PNG was explicitly sRGB RGBA8 and its encoded
+// channel values matched the authored palette. NSColor conversion of an
+// NSBitmapImageRep color object shifted those already-sRGB code values.
+// Accept only the observed unambiguous sRGB PNG representation; do not
+// reinterpret an unknown profile, widen color tolerances, or convert twice.
+struct SRGBPNGEncoding {
+    let width: Int
+    let height: Int
+    let intent: Int
+}
+private let pngCRCTable: [UInt32] = (0..<256).map { value in
+    var c = UInt32(value)
+    for _ in 0..<8 { c = (c & 1) != 0 ? (0xedb88320 ^ (c >> 1)) : (c >> 1) }
+    return c
+}
+func explicitSRGBPNG(_ data: Data) throws -> SRGBPNGEncoding {
+    try check(data.count >= 33 && data.count <= 64 * 1024 * 1024, "Invalid PNG size")
+    let bytes = [UInt8](data)
+    try check(Array(bytes.prefix(8)) == [137,80,78,71,13,10,26,10], "Invalid PNG signature")
+    func u32(_ i: Int) -> UInt32 {
+        (UInt32(bytes[i]) << 24) | (UInt32(bytes[i+1]) << 16) | (UInt32(bytes[i+2]) << 8) | UInt32(bytes[i+3])
+    }
+    var offset = 8, width = 0, height = 0
+    var intent: Int? = nil
+    var sawHeader = false, sawIDAT = false, endedIDAT = false, sawEnd = false
+    while offset < bytes.count {
+        try check(bytes.count - offset >= 12, "Truncated PNG chunk")
+        let count = Int(u32(offset))
+        try check(count <= bytes.count - offset - 12, "Truncated PNG data")
+        let typeBytes = bytes[(offset+4)..<(offset+8)]
+        guard let kind = String(bytes: typeBytes, encoding: .ascii) else { throw CheckError.failure("Invalid PNG chunk type") }
+        var crc: UInt32 = 0xffffffff
+        for b in bytes[(offset+4)..<(offset+8+count)] {
+            crc = pngCRCTable[Int((crc ^ UInt32(b)) & 0xff)] ^ (crc >> 8)
+        }
+        try check((crc ^ 0xffffffff) == u32(offset+8+count), "PNG chunk CRC mismatch")
+        let start = offset+8
+        try check(sawHeader || kind == "IHDR", "IHDR must be first")
+        if sawIDAT && kind != "IDAT" { endedIDAT = true }
+        switch kind {
+        case "IHDR":
+            try check(!sawHeader && count == 13, "Invalid or duplicate IHDR")
+            width = Int(u32(start)); height = Int(u32(start+4))
+            try check(width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
+                      Array(bytes[(start+8)..<(start+13)]) == [8,6,0,0,0],
+                      "Only non-interlaced RGBA8 PNG supported")
+            sawHeader = true
+        case "sRGB":
+            try check(!sawIDAT && intent == nil && count == 1, "Invalid or duplicate sRGB chunk")
+            try check(bytes[start] <= 3, "Invalid sRGB rendering intent")
+            intent = Int(bytes[start])
+        case "iCCP", "cICP", "gAMA", "cHRM", "sBIT", "PLTE", "tRNS":
+            throw CheckError.failure("Ambiguous/unsupported PNG color encoding: " + kind)
+        case "IDAT":
+            try check(intent != nil && !endedIDAT, "Missing explicit sRGB or non-consecutive IDAT")
+            sawIDAT = true
+        case "IEND":
+            try check(sawIDAT && count == 0 && offset+12 == bytes.count, "Invalid IEND")
+            sawEnd = true
+        case "eXIf", "tEXt", "zTXt", "iTXt", "pHYs", "tIME":
+            // Known non-color ancillary metadata; orientation checked by ImageIO.
+            break
+        default:
+            throw CheckError.failure("Unsupported PNG chunk: " + kind)
+        }
+        offset += count+12
+    }
+    guard sawHeader && sawIDAT && sawEnd, let srgbIntent = intent else {
+        throw CheckError.failure("Incomplete PNG or missing explicit sRGB chunk")
+    }
+    return SRGBPNGEncoding(width: width, height: height, intent: srgbIntent)
+}
+func rawSRGBBitmap(_ data: Data) throws -> (SRGBPNGEncoding, NSBitmapImageRep) {
+    let encoding = try explicitSRGBPNG(data)
+    // The sample grid is in encoded top-left coordinates. Reject other
+    // orientation metadata rather than rotating or guessing coordinates.
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else {
+        throw CheckError.failure("Unreadable PNG metadata")
+    }
+    if let orientation = properties[kCGImagePropertyOrientation as String] {
+        try check((orientation as? NSNumber)?.intValue == 1, "Unsupported PNG orientation")
+    }
+    guard let bitmap = NSBitmapImageRep(data: data) else { throw CheckError.failure("Unreadable PNG bitmap") }
+    let allowedFormat: NSBitmapImageRep.Format = [.alphaFirst, .alphaNonpremultiplied]
+    try check(bitmap.pixelsWide == encoding.width && bitmap.pixelsHigh == encoding.height &&
+              bitmap.bitsPerSample == 8 && bitmap.bitsPerPixel == 32 && bitmap.samplesPerPixel == 4 &&
+              bitmap.hasAlpha && !bitmap.isPlanar && bitmap.colorSpace.colorSpaceModel == .rgb &&
+              bitmap.bitmapFormat.subtracting(allowedFormat).isEmpty, "Unexpected decoded RGBA8 bitmap layout")
+    return (encoding, bitmap)
+}
+func rawSRGBPixel(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> [Double] {
+    try check(x >= 0 && x < bitmap.pixelsWide && y >= 0 && y < bitmap.pixelsHigh,
+              "Sample outside decoded bitmap")
+    var values = [Int](repeating: -1, count: 4)
+    values.withUnsafeMutableBufferPointer { p in bitmap.getPixel(p.baseAddress!, atX: x, y: y) }
+    try check(values.allSatisfy { $0 >= 0 && $0 <= 255 }, "Invalid raw integer RGBA components")
+    // AppKit's documented raw component order follows its bitmapFormat.
+    // The source is RGBA and only fully opaque samples are admissible, so
+    // neither premultiplication nor color-object conversion is needed.
+    let alphaFirst = bitmap.bitmapFormat.contains(.alphaFirst)
+    try check(values[alphaFirst ? 0 : 3] == 255, "Sample is not fully opaque")
+    return (alphaFirst ? Array(values[1...3]) : Array(values[0...2])).map(Double.init)
+}
 struct Capture {
     let marker: Marker
     let bitmap: NSBitmapImageRep
+    let encoding: SRGBPNGEncoding
 }
 
 func load(_ stage: String, _ folder: URL, pngName: String? = nil) throws -> Capture {
@@ -45,10 +151,8 @@ func load(_ stage: String, _ folder: URL, pngName: String? = nil) throws -> Capt
     let marker = try JSONDecoder().decode(Marker.self, from: Data(contentsOf: prefix.appendingPathExtension("json")))
     try check(marker.stage == stage && marker.probeRunning == (stage == "on"), "Stage metadata mismatch")
     let png = pngName.map { folder.appendingPathComponent($0) } ?? prefix.appendingPathExtension("png")
-    guard let bitmap = NSBitmapImageRep(data: try Data(contentsOf: png)) else {
-        throw CheckError.failure("Missing/unreadable real screenshot " + stage)
-    }
-    return Capture(marker: marker, bitmap: bitmap)
+    let (encoding, bitmap) = try rawSRGBBitmap(Data(contentsOf: png))
+    return Capture(marker: marker, bitmap: bitmap, encoding: encoding)
 }
 
 func sameGeometry(_ a: Marker, _ b: Marker) -> Bool {
@@ -78,15 +182,12 @@ func sampleCoordinates(_ capture: Capture, _ region: CGRect) throws -> [[Int]] {
     }
     return result
 }
-// NSBitmapImageRep uses top-left bitmap coordinates for colorAt(x:y:).
+// AppKit getPixel returns raw components at top-left coordinates. The
+// on-disk sRGB tag and decoded RGBA8 layout were checked in rawSRGBBitmap.
 func samples(_ capture: Capture, _ region: CGRect) throws -> [[Double]] {
     var result: [[Double]] = []
     for p in try sampleCoordinates(capture, region) {
-        guard let c = capture.bitmap.colorAt(x: p[0], y: p[1])?.usingColorSpace(.sRGB),
-              c.alphaComponent >= 0.99 else { throw CheckError.failure("Invalid sample pixel") }
-        let channels = [Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent)]
-        try check(channels.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 1 }, "Invalid sRGB components")
-        result.append(channels.map { $0 * 255 })
+        result.append(try rawSRGBPixel(capture.bitmap, p[0], p[1]))
     }
     return result
 }
@@ -186,8 +287,11 @@ func stageCheck(_ folder: URL, _ stage: String, _ priorName: String, _ currentNa
                               "style": m.style, "contrast": m.contrast, "contentSize": m.contentSize,
                               "priorImage": [prior.bitmap.pixelsWide, prior.bitmap.pixelsHigh],
                               "currentImage": [current.bitmap.pixelsWide, current.bitmap.pixelsHigh],
-                              "priorBitsPerSample": prior.bitmap.bitsPerSample, "currentBitsPerSample": current.bitmap.bitsPerSample] as [String: Any]
-        try check(sameGeometry(prior.marker,current.marker) && prior.bitmap.pixelsWide == current.bitmap.pixelsWide &&
+                              "priorBitsPerSample": prior.bitmap.bitsPerSample, "currentBitsPerSample": current.bitmap.bitsPerSample,
+                              "inputEncoding": "PNG explicit sRGB RGBA8, raw opaque samples",
+                              "priorSRGBIntent": prior.encoding.intent, "currentSRGBIntent": current.encoding.intent,
+                              "priorBitmapFormat": prior.bitmap.bitmapFormat.rawValue, "currentBitmapFormat": current.bitmap.bitmapFormat.rawValue] as [String: Any]
+        try check(sameGeometry(prior.marker,current.marker) && prior.encoding.intent == current.encoding.intent && prior.bitmap.pixelsWide == current.bitmap.pixelsWide &&
                   prior.bitmap.pixelsHigh == current.bitmap.pixelsHigh, "Stage captures differ in fixture or dimensions")
         let (bg, passive) = try verifiedRegions(m)
         let points = [bg] + passive
@@ -249,11 +353,48 @@ func stageCheck(_ folder: URL, _ stage: String, _ priorName: String, _ currentNa
     }
 }
 
+// Independent 3x2 RGBA8 PNG fixtures authored as PNG chunks/zlib bytes,
+// not via AppKit or a rendered image. They pin exact nonneutral RGB values,
+// black, asymmetric rows, explicit sRGB, opaque alpha, and refused encodings.
+// The self-test is a decoder regression only, never a Simulator screenshot.
+func rawPNGSelfTest() throws {
+    let opaque = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAAXNSR0IArs4c6QAAACNJREFUeJxjcJBU+//gmsN/BgaG/wyRVT3/j+9I+y+YfPI/AJg0DPHMtbtCAAAAAElFTkSuQmCC")!
+    let translucent = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAAXNSR0IArs4c6QAAACNJREFUeJxjcJBU+//gmsN/BgaG/wyRVT3/j+9I+y+YfLIBAJe1DHJ66xudAAAAAElFTkSuQmCC")!
+    let untagged = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR4nGNwkFT7/+Caw38GBob/DJFVPf+P70j7L5h88j8AmDQM8cy1u0IAAAAASUVORK5CYII=")!
+    let gamma = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAAXNSR0IArs4c6QAAAARnQU1BAAGGoDHoll8AAAAjSURBVHicY3CQVPv/4JrDfwYGhv8MkVU9/4/vSPsvmHzyPwCYNAzxzLW7QgAAAABJRU5ErkJggg==")!
+    let icc = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAABd2lDQ1BUZXN0IHByb2ZpbGUAAHicdZE9S8NQFIaftoqiLR10kOLQoYpDC6IgjloHlyKlVrDqksZ+CG0NSYoUV8HFQXAQXfwa/Ae6Cq4KgqAIIs6Ofi0i8dym0CJ6w815eO99DydvwJso6WWrbQLKFdtMTcfD85mFcMcLfkIE6CWg6ZYxmUwm+Hd93uFR9Tamev1/78/VvZyzdPB0Co/phmkLyzQk1mxD8ZZwr17UloUPhaOmDCh8pfSsy8+KCy6/KzbTqSnwqp7hQgtnW1gvmmXhIeFIuVTVG/OoL/HnKnOzUkOy+7FIMU2cMFmqrFDCJia1Ipn97Ruu+2ZYFY8ub4MapjgKFMUbFbUqXXNS86Ln5ClRU7n/ztPKj4643f1xaH9ynLcB6NiB723H+TpynO9j8D3CRaXpX5Wcxj9E325qkQMIbsDZZVPL7sL5JvQ9GJqp1SWfbG8+D6+nEMhAzw10LbpZNc45uYf0uvyia9jbh0G5H1z6AfCXaAJofRiTAAAAI0lEQVR4nGNwkFT7/+Caw38GBob/DJFVPf+P70j7L5h88j8AmDQM8cy1u0IAAAAASUVORK5CYII=")!
+    let (encoding, bitmap) = try rawSRGBBitmap(opaque)
+    try check(encoding.width == 3 && encoding.height == 2 && encoding.intent == 0, "Known PNG encoding not preserved")
+    let expected: [[[Double]]] = [[[64,25,38],[224,214,64],[0,0,0]],[[89,122,140],[199,184,102],[17,99,201]]]
+    for y in 0..<2 {
+        for x in 0..<3 {
+            let actual = try rawSRGBPixel(bitmap,x,y)
+            try check(actual == expected[y][x], "Raw tagged-sRGB self-test channel/order mismatch")
+        }
+    }
+    let (_, partial) = try rawSRGBBitmap(translucent)
+    func mustReject(_ label: String, _ operation: () throws -> Void) throws {
+        do { try operation() }
+        catch { return }
+        throw CheckError.failure("Self-test admitted " + label)
+    }
+    try mustReject("nonopaque alpha") { _ = try rawSRGBPixel(partial,2,1) }
+    try mustReject("untagged RGB") { _ = try rawSRGBBitmap(untagged) }
+    try mustReject("competing gamma") { _ = try rawSRGBBitmap(gamma) }
+    try mustReject("ICC-only PNG") { _ = try rawSRGBBitmap(icc) }
+    var corrupted = [UInt8](opaque)
+    corrupted[41] ^= 1 // change sRGB intent without its CRC
+    try mustReject("invalid CRC") { _ = try rawSRGBBitmap(Data(corrupted)) }
+    try emitJSON(["result":"PASS raw tagged-sRGB PNG reader self-test",
+                  "knownOpaqueRGB":expected,"rejected":["nonopaque alpha","untagged","competing gamma","ICC","CRC"],
+                  "scope":"Byte-authored independent decoder fixture, not screenshot or product proof."])
+}
+
 func main() throws {
     try check(CommandLine.arguments.count == 2, "Usage: BackdropProbePixels <screen folder>")
     let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
     let before = try load("off-before", folder), on = try load("on", folder), after = try load("off-after", folder)
-    try check(sameGeometry(before.marker, on.marker) && sameGeometry(before.marker, after.marker),
+    try check(sameGeometry(before.marker, on.marker) && sameGeometry(before.marker, after.marker) && before.encoding.intent == on.encoding.intent && before.encoding.intent == after.encoding.intent,
               "Viewport/fixture/appearance/controls differ across captures")
     try check(before.bitmap.pixelsWide == on.bitmap.pixelsWide && before.bitmap.pixelsWide == after.bitmap.pixelsWide &&
               before.bitmap.pixelsHigh == on.bitmap.pixelsHigh && before.bitmap.pixelsHigh == after.bitmap.pixelsHigh,
@@ -287,6 +428,7 @@ func main() throws {
     let report: [String: Any] = [
         "result": "PASS actual same-window simulator backdrop off/on/off",
         "scope": "Synthetic plain root; 7x7 interior sRGB samples. Not host app, opacity, or whole-screen proof.",
+        "sampleEncoding": "PNG explicit sRGB RGBA8; raw opaque component code values",
         "backgroundOffKnownSourceMaxDelta": sourceError,
         "backgroundOnMedianMaxChannelDelta": median(changes),
         "backgroundOnSamplesAtLeastThreeCodeValues": changed,
@@ -299,6 +441,7 @@ func main() throws {
 
 do {
     let args = CommandLine.arguments
+    if args.count == 2 && args[1] == "--self-test" { try rawPNGSelfTest(); exit(0) }
     if args.count == 6 && args[1] == "--stage-check" {
         exit(try stageCheck(URL(fileURLWithPath: args[2], isDirectory: true), args[3], args[4], args[5]))
     }
