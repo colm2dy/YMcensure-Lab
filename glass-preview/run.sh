@@ -5,7 +5,10 @@ cd "$(dirname "$0")"
 # can expose them as fresh evidence in an always-uploaded summary.
 mkdir -p build/screens
 for stage in off-before on off-after; do
-    rm -f "build/screens/backdrop-$stage.png" "build/screens/backdrop-$stage.json"
+    rm -f "build/screens/backdrop-$stage.png" "build/screens/backdrop-$stage.json" "build/screens/backdrop-$stage-not-settled.json"
+    for attempt in 1 2 3; do
+        rm -f "build/screens/backdrop-$stage-attempt-$attempt-prior.png" "build/screens/backdrop-$stage-attempt-$attempt-current.png" "build/screens/backdrop-$stage-attempt-$attempt-samples.json"
+    done
 done
 rm -f "build/screens/backdrop-pixel-report.json" "build/screens/backdrop-not-covered.json"
 for xcode in /Applications/Xcode_26*.app; do
@@ -50,6 +53,9 @@ done
 rm -f "$container/Documents/backdrop-complete"
 capture_supported=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; udid=sys.argv[1]; print("yes" if any(int(k.split(".iOS-")[1].split("-")[0])>=26 and any(x["udid"]==udid for x in v) for k,v in devices.items() if ".iOS-" in k) else "no")' "$udid")
 if [[ "$capture_supported" == yes ]]; then
+    # Compile before arming the time-limited visual probe, not while awaiting
+    # a stage marker/ack. Same binary handles settling and final assertions.
+    xcrun swiftc -framework AppKit BackdropProbePixels.swift -o build/backdrop-probe-pixels
     xcrun simctl terminate "$udid" "$bundle" || true
     xcrun simctl launch "$udid" "$bundle" "--backdrop-capture"
     for stage in off-before on off-after; do
@@ -61,8 +67,45 @@ if [[ "$capture_supported" == yes ]]; then
             exit 1
         fi
         cp "$marker" "build/screens/backdrop-$stage.json"
-        # Capture actual Simulator window composition, not a UIView render.
-        xcrun simctl io "$udid" screenshot "build/screens/backdrop-$stage.png"
+        # Like the original before/after screenshots, allow the actual
+        # compositor two seconds after readiness. A bounded second-frame
+        # check verifies settling; only different successive frames can
+        # retry. A stable wrong source/palette fails immediately.
+        stage_deadline=$((SECONDS+10))
+        accepted=no
+        for attempt in 1 2 3; do
+            if [[ "$attempt" == 1 ]]; then sleep 2; else sleep .4; fi
+            if (( SECONDS >= stage_deadline )); then break; fi
+            prefix="backdrop-$stage-attempt-$attempt"
+            prior="$prefix-prior.png"
+            current="$prefix-current.png"
+            evidence="build/screens/$prefix-samples.json"
+            # Retain ALL real pairs, including the first failed pair.
+            xcrun simctl io "$udid" screenshot "build/screens/$prior"
+            sleep .35
+            xcrun simctl io "$udid" screenshot "build/screens/$current"
+            status=0
+            build/backdrop-probe-pixels --stage-check build/screens "$stage" "$prior" "$current" > "$evidence" || status=$?
+            cat "$evidence"
+            if [[ "$status" == 0 ]] && (( SECONDS < stage_deadline )); then
+                cp "build/screens/$current" "build/screens/backdrop-$stage.png"
+                accepted=yes
+                break
+            fi
+            if [[ "$status" != 75 ]]; then
+                echo "Backdrop stage $stage has stable incorrect/invalid evidence or missed deadline; not retrying"
+                break
+            fi
+            echo "Backdrop stage $stage attempt $attempt still unsettled"
+            if (( SECONDS >= stage_deadline )); then break; fi
+        done
+        if [[ "$accepted" != yes ]]; then
+            printf '{"result":"FAIL","stage":"%s","reason":"No accepted stable, calibrated actual capture within bounded stage; see retained pairs and sampled colors."}\n' "$stage" > "build/screens/backdrop-$stage-not-settled.json"
+            xcrun simctl terminate "$udid" "$bundle" || true
+            exit 1
+        fi
+        # Do not advance the actual UIKit fixture until the accepted
+        # full-window screenshot has been sampled and retained.
         touch "$container/Documents/backdrop-$stage.ack"
     done
     for i in {1..50}; do [[ -s "$container/Documents/backdrop-complete" ]] && break; sleep .2; done
@@ -72,9 +115,10 @@ if [[ "$capture_supported" == yes ]]; then
         exit 1
     fi
     cat "$container/Documents/backdrop-complete"
-    xcrun swiftc -framework AppKit BackdropProbePixels.swift -o build/backdrop-probe-pixels
-    build/backdrop-probe-pixels build/screens > build/screens/backdrop-pixel-report.json
+    final_status=0
+    build/backdrop-probe-pixels build/screens > build/screens/backdrop-pixel-report.json || final_status=$?
     cat build/screens/backdrop-pixel-report.json
+    if [[ "$final_status" != 0 ]]; then exit "$final_status"; fi
 else
     printf '%s\n' '{"result":"NOT COVERED","reason":"Synthetic backdrop visual probe requires iOS 26 or newer; earlier host regression tests ran."}' > build/screens/backdrop-not-covered.json
     cat build/screens/backdrop-not-covered.json

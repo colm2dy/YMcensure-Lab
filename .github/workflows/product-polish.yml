@@ -25,10 +25,13 @@ jobs:
       - name: Simulator control and host-button regression checks
         run: bash glass-preview/run.sh
       - uses: actions/upload-artifact@v4
+        # A failed optical assertion must retain its actual synthetic frames
+        # for diagnosis. Earlier build failure may legitimately have no PNGs.
+        if: always()
         with:
           name: glass-preview
           path: glass-preview/build/screens/*.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 1
       - name: Actual settings panel simulator fixture
         run: bash glass-preview/run-panel.sh
