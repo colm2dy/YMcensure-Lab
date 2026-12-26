@@ -91,6 +91,36 @@ func deltas(_ a: [[Double]], _ b: [[Double]]) throws -> [Double] {
 
 func median(_ a: [Double]) -> Double { a.sorted()[a.count / 2] }
 
+// The off baseline must actually sample the authored opaque surfaces.
+// At least the required number of points must match each known fill
+// within four sRGB code values; remaining points may be blended edges
+// or the black SF glyph, but never a color outside the authored palette's
+// per-channel range (plus the same tolerance). Every point is still
+// compared to the exact same point in both subsequent captures.
+func calibratedBaseline(_ values: [[Double]], palette: [[Double]], minimumAnchors: [Int], label: String) throws -> [Int] {
+    try check(values.count == 49 && palette.count == minimumAnchors.count &&
+              !palette.isEmpty && palette.allSatisfy { $0.count == 3 }, "Invalid calibrated palette")
+    let codes = palette.map { $0.map { $0 * 255 } }
+    let tolerance = 4.0
+    var counts = Array(repeating: 0, count: codes.count)
+    for pixel in values {
+        try check(pixel.count == 3, "Incomplete calibrated pixel")
+        for i in codes.indices {
+            if zip(pixel, codes[i]).allSatisfy({ abs($0.0 - $0.1) <= tolerance }) { counts[i] += 1 }
+        }
+        for channel in 0..<3 {
+            let componentValues = codes.map { $0[channel] }
+            try check(pixel[channel] >= componentValues.min()! - tolerance &&
+                      pixel[channel] <= componentValues.max()! + tolerance,
+                      "Off baseline sampled a color outside the authored palette: " + label)
+        }
+    }
+    for i in counts.indices {
+        try check(counts[i] >= minimumAnchors[i], "Insufficient authored opaque fill samples: " + label + " palette index " + String(i))
+    }
+    return counts
+}
+
 func main() throws {
     try check(CommandLine.arguments.count == 2, "Usage: BackdropProbePixels <screen folder>")
     let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -105,7 +135,7 @@ func main() throws {
               ["big_player_component_prev_button", "big_player_component_play_pause_button", "big_player_component_next_button"] &&
               marker.buttonRects.count == 3, "Missing expected native fixture controls")
     let viewport = try rect(marker.viewport), root = try rect(marker.rootRect)
-    try check(viewport.contains(root) && root.width >= viewport.width * 0.95 && root.height >= viewport.height * 0.95,
+    try check(viewport.height > viewport.width && viewport.contains(root) && root.width >= viewport.width * 0.95 && root.height >= viewport.height * 0.95,
               "Capture root not near full window")
     let bg = try rect(marker.backgroundRect)
     let passive = try ([marker.artworkRect] + marker.buttonRects).map(rect)
@@ -124,9 +154,22 @@ func main() throws {
     var passiveSummary: [[String: Any]] = []
     for (index, region) in passive.enumerated() {
         let p0 = try samples(before, region), p1 = try samples(on, region), p2 = try samples(after, region)
+        let label = index == 0 ? "synthetic-artwork" : marker.buttonIDs[index-1]
+        // Exact authored named-sRGB base + circle colors, or yellow
+        // controls with black glyphs. Counts are conservative for the
+        // actual portrait 7x7 interior grid. Glyph samples need not land
+        // on opaque black, but are bounded by the yellow/black palette.
+        let anchors: [Int]
+        if index == 0 {
+            anchors = try calibratedBaseline(p0, palette: [[0.35, 0.48, 0.55], [0.78, 0.72, 0.40]], minimumAnchors: [25, 8], label: label)
+            try check(anchors.reduce(0, +) >= 37, "Off artwork has too few opaque authored-fill samples")
+        } else {
+            anchors = try calibratedBaseline(p0, palette: [[0.88, 0.84, 0.25], [0, 0, 0]], minimumAnchors: [20, 0], label: label)
+        }
         let d1 = try deltas(p0, p1).max()!, d2 = try deltas(p0, p2).max()!
         try check(d1 <= 2 && d2 <= 2, "Opaque artwork/control sample changed: " + String(index))
-        passiveSummary.append(["region": index == 0 ? "synthetic-artwork" : marker.buttonIDs[index-1], "onMaxDelta": d1, "offAfterMaxDelta": d2])
+        passiveSummary.append(["region": label, "offBaselineKnownFillAnchors": anchors,
+                               "onMaxDelta": d1, "offAfterMaxDelta": d2])
     }
     let report: [String: Any] = [
         "result": "PASS actual same-window simulator backdrop off/on/off",

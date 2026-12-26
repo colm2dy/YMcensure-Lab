@@ -43,13 +43,14 @@ static NSUInteger AddedGlassCount(UIView *v){
 @end
 // Same named nonlinear sRGB color in the structural probe and real
 // simulator A/B captures. No artwork/media supplied by a service.
-static UIColor *FixtureBackdropColor(void){
+static UIColor *FixtureSRGBColor(CGFloat r,CGFloat g,CGFloat b){
     CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    const CGFloat rgba[]={.25,.10,.15,1};
+    const CGFloat rgba[]={r,g,b,1};
     CGColorRef cg=CGColorCreate(space,rgba);
     UIColor *color=[UIColor colorWithCGColor:cg];CGColorRelease(cg);CGColorSpaceRelease(space);
     return color;
 }
+static UIColor *FixtureBackdropColor(void){return FixtureSRGBColor(.25,.10,.15);}
 static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     return @[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)];
 }
@@ -485,16 +486,17 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     root.backgroundColor=self.backdropCaptureColor;root.layer.backgroundColor=self.backdropCaptureColor.CGColor;
     [self.view addSubview:root];self.backdropCaptureRoot=root;
     CGFloat w=root.bounds.size.width,h=root.bounds.size.height;
+    NSCAssert(h>w&&w>=320&&h>=600,@"Backdrop capture requires a stable portrait iPhone viewport");
     UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(w*.10,h*.11,w*.80,h*.05)];
     label.text=@"Синтетический тест · фон A/B";label.textAlignment=NSTextAlignmentCenter;
     label.textColor=UIColor.whiteColor;label.font=[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     [root addSubview:label];
     // Deliberately opaque simple geometry, NOT album artwork or any media.
     UIView *art=[[UIView alloc]initWithFrame:CGRectMake(w*.18,h*.20,w*.64,h*.30)];
-    art.backgroundColor=[UIColor colorWithRed:.35 green:.48 blue:.55 alpha:1];
+    art.backgroundColor=FixtureSRGBColor(.35,.48,.55);
     art.layer.cornerRadius=16;art.clipsToBounds=YES;art.opaque=YES;
     UIView *shape=[[UIView alloc]initWithFrame:CGRectMake(art.bounds.size.width*.30,art.bounds.size.height*.25,art.bounds.size.width*.40,art.bounds.size.width*.40)];
-    shape.backgroundColor=[UIColor colorWithRed:.78 green:.72 blue:.40 alpha:1];shape.layer.cornerRadius=shape.bounds.size.width/2;
+    shape.backgroundColor=FixtureSRGBColor(.78,.72,.40);shape.layer.cornerRadius=shape.bounds.size.width/2;
     [art addSubview:shape];[root addSubview:art];self.backdropCaptureArtwork=art;
     NSArray *ids=@[@"big_player_component_prev_button",@"big_player_component_play_pause_button",@"big_player_component_next_button"];
     NSArray *symbols=@[@"backward.end.fill",@"play.fill",@"forward.end.fill"];
@@ -503,7 +505,7 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     for(NSUInteger i=0;i<ids.count;i++){
         UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];
         button.frame=CGRectMake(w*(.26+.24*i)-edge/2,midY-edge/2,edge,edge);
-        button.backgroundColor=[UIColor colorWithRed:.88 green:.84 blue:.25 alpha:1];
+        button.backgroundColor=FixtureSRGBColor(.88,.84,.25);
         button.layer.cornerRadius=edge/2;button.clipsToBounds=YES;button.opaque=YES;
         button.tintColor=UIColor.blackColor;
         [button setImage:[[UIImage systemImageNamed:symbols[i]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];

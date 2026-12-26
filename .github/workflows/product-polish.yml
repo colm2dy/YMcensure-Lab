@@ -79,6 +79,7 @@ jobs:
           name: validation-summary
           path: |
             glass-preview/build/panel-screens/*.txt
+            glass-preview/build/screens/backdrop-*.json
             glass-preview/build/validation-summary/runtime-summary.txt
             glass-preview/build/compatibility-probe/*.json
             glass-preview/build/compatibility-probe/*.plist

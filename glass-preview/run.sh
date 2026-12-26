@@ -1,6 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+# Clear prior backdrop artifacts before any build/runtime or test failure
+# can expose them as fresh evidence in an always-uploaded summary.
+mkdir -p build/screens
+for stage in off-before on off-after; do
+    rm -f "build/screens/backdrop-$stage.png" "build/screens/backdrop-$stage.json"
+done
+rm -f "build/screens/backdrop-pixel-report.json" "build/screens/backdrop-not-covered.json"
 for xcode in /Applications/Xcode_26*.app; do
   [[ ! -d "$xcode/Contents/Developer" ]] || export DEVELOPER_DIR="$xcode/Contents/Developer"
 done
@@ -35,14 +42,15 @@ done
 
 # One further SAME-process capture on iOS 26+: a synthetic ordinary host
 # with the existing opt-in backdrop probe's test admission, no real app data.
+# Always discard old synthetic evidence, even when the runtime gate skips
+# this capture on a later invocation in the same workspace.
+for stage in off-before on off-after; do
+    rm -f "$container/Documents/backdrop-$stage.ready.json" "$container/Documents/backdrop-$stage.ack"
+done
+rm -f "$container/Documents/backdrop-complete"
 capture_supported=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; udid=sys.argv[1]; print("yes" if any(int(k.split(".iOS-")[1].split("-")[0])>=26 and any(x["udid"]==udid for x in v) for k,v in devices.items() if ".iOS-" in k) else "no")' "$udid")
 if [[ "$capture_supported" == yes ]]; then
     xcrun simctl terminate "$udid" "$bundle" || true
-    for stage in off-before on off-after; do
-        rm -f "$container/Documents/backdrop-$stage.ready.json" "$container/Documents/backdrop-$stage.ack"
-        rm -f "build/screens/backdrop-$stage.png" "build/screens/backdrop-$stage.json"
-    done
-    rm -f "$container/Documents/backdrop-complete" "build/screens/backdrop-pixel-report.json"
     xcrun simctl launch "$udid" "$bundle" "--backdrop-capture"
     for stage in off-before on off-after; do
         marker="$container/Documents/backdrop-$stage.ready.json"
@@ -68,5 +76,6 @@ if [[ "$capture_supported" == yes ]]; then
     build/backdrop-probe-pixels build/screens > build/screens/backdrop-pixel-report.json
     cat build/screens/backdrop-pixel-report.json
 else
-    echo 'NOT COVERED: backdrop visual probe requires iOS 26 or newer. Existing host regression checks above still ran.'
+    printf '%s\n' '{"result":"NOT COVERED","reason":"Synthetic backdrop visual probe requires iOS 26 or newer; earlier host regression tests ran."}' > build/screens/backdrop-not-covered.json
+    cat build/screens/backdrop-not-covered.json
 fi
