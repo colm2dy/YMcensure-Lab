@@ -1641,6 +1641,8 @@ static void CheckImport(void) {
 @property(nonatomic,strong) UIWindow *window;
 @property(nonatomic,strong) UIWindowScene *scene;
 @property(nonatomic) BOOL started;
+- (void)awaitCompactCaptureStage:(NSUInteger)step deadline:(CFTimeInterval)deadline;
+- (void)finishCompactCaptureStage:(NSUInteger)step stage:(NSString *)stage base:(NSString *)base deadline:(CFTimeInterval)deadline;
 @end
 @implementation PanelFixtureScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
@@ -1799,12 +1801,112 @@ static void CheckImport(void) {
     } else [gScroll setContentOffset:CGPointZero animated:NO];
     [self finishMarker:extrasResult];
 }
+// Simulator-only screenshot handshake. The shell asks for each fixed
+// stage only after taking the preceding real simctl screenshot. The app
+// never renders a substitute PNG and does not progress without a request.
+- (void)awaitCompactCaptureStage:(NSUInteger)step deadline:(CFTimeInterval)deadline {
+    NSArray<NSString *> *stages=@[@"capsule-compact-ready",@"capsule-compact-error",
+                                 @"capsule-compact-error-large",@"capsule-compact-done"];
+    NSCAssert(step<stages.count,@"Invalid compact snapshot step");
+    NSString *stage=stages[step];
+    NSString *base=[[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] stringByAppendingPathComponent:stage];
+    NSString *request=[base stringByAppendingString:@".request"];
+    if(![[NSFileManager defaultManager] fileExistsAtPath:request]){
+        if(CACurrentMediaTime()>=deadline){NSCAssert(NO,@"Timed out waiting for fixture-only compact snapshot request: %@",stage);return;}
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            [self awaitCompactCaptureStage:step deadline:deadline];
+        });
+        return;
+    }
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSCAssert(!gSheetOpen&&gSheet.hidden&&gScrim.hidden&&!gSheetTransitionPending&&!gDlg&&
+              gPillHost.window==gWindow&&!gWindow.hidden&&!gPillHost.hidden&&gWindow.windowScene&&
+              gWindow.windowScene==self.window.windowScene,
+              @"Compact capture requires the actual visible closed overlay");
+    if(step==0){
+        // This is the existing --capsule synthetic baseline, not a live list
+        // result or any user preference. Restore it after the last capture.
+        NSCAssert(![ud integerForKey:kDockKey]&&!gPillExpanded&&gSafeMode&&
+                  gListCount==0&&!gListDate&&!gListError&&YMCEnabled()&&
+                  [gPill.traitCollection.preferredContentSizeCategory isEqualToString:UIContentSizeCategoryLarge],
+                  @"Unexpected initial compact snapshot fixture state");
+        [ud setInteger:-1 forKey:kDockKey];gPillExpanded=NO;
+        gSafeMode=NO;ApplyListResult(37,nil);
+    }else if(step==1){
+        ApplyListResult(-1,@"DEMO failure");
+    }else if(step==2){
+        if(@available(iOS 17.0,*))gRoot.traitOverrides.preferredContentSizeCategory=UIContentSizeCategoryAccessibilityExtraExtraExtraLarge;
+    }else{
+        // Acknowledge only after the shell has captured the large-text state;
+        // restore every fixture value changed by this sequence.
+        if(@available(iOS 17.0,*))gRoot.traitOverrides.preferredContentSizeCategory=UIContentSizeCategoryLarge;
+        [ud setInteger:0 forKey:kDockKey];gPillExpanded=NO;
+        gSafeMode=YES;gListCount=0;gListDate=nil;gListError=nil;
+    }
+    // Yield to UIKit for trait/layout propagation. Do not mark the screenshot
+    // ready until the real capsule reports the requested content-size trait.
+    dispatch_async(dispatch_get_main_queue(),^{
+        [self finishCompactCaptureStage:step stage:stage base:base deadline:CACurrentMediaTime()+3];
+    });
+}
+- (void)finishCompactCaptureStage:(NSUInteger)step stage:(NSString *)stage base:(NSString *)base deadline:(CFTimeInterval)deadline {
+    FlushLayout();
+    BOOL done=step==3,large=step==2;
+    if(![gPill.traitCollection.preferredContentSizeCategory isEqualToString:
+         (large?UIContentSizeCategoryAccessibilityExtraExtraExtraLarge:UIContentSizeCategoryLarge)]){
+        if(CACurrentMediaTime()>=deadline){NSCAssert(NO,@"Compact screenshot content-size trait did not propagate");return;}
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            [self finishCompactCaptureStage:step stage:stage base:base deadline:deadline];
+        });
+        return;
+    }
+    CheckCapsule();
+    NSCAssert(!gSheetOpen&&gSheet.hidden&&gScrim.hidden&&!gSheetTransitionPending&&!gDlg&&
+              !gWindow.hidden&&!gPillHost.hidden&&gPillHost.window==gWindow&&UnderlyingFocusTarget()==gPillHost,
+              @"Compact screenshot lost the closed visible overlay");
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    NSString *summary;
+    if(done){
+        NSCAssert(![ud integerForKey:kDockKey]&&!gPillExpanded&&gSafeMode&&
+                  gListCount==0&&!gListDate&&!gListError&&
+                  !gPillLabel.hidden&&gPillBrand.hidden&&gPillStateSymbol.hidden&&
+                  [gPillHost.accessibilityValue hasPrefix:@"безопасный режим"],
+                  @"Compact screenshot fixture did not restore its baseline");
+        summary=@"PASS compact screenshot fixture restored baseline";
+    }else{
+        NSString *symbol=step==0?@"checkmark":@"exclamationmark.triangle";
+        NSString *status=step==0?@"список получен":@"ошибка обновления";
+        CGRect root=gRoot.view.bounds;
+        UIEdgeInsets safe=gRoot.view.safeAreaInsets;
+        YMCCapsuleArea area=YMCCapsuleAvailableArea(root.size.width,root.size.height,safe.left,safe.right,safe.top,safe.bottom);
+        NSCAssert([ud integerForKey:kDockKey]==-1&&!gPillExpanded&&fabs(gPillHost.frame.origin.x-area.left)<.01&&
+                  fabs(gPillHost.bounds.size.width-44)<.01&&fabs(gPillHost.bounds.size.height-44)<.01&&
+                  gPillLabel.hidden&&gBadge.hidden&&gPillBrand.hidden==large&&
+                  !gPillStateSymbol.hidden&&gPillStateSymbol.image&&
+                  [gPillStateSymbolName isEqualToString:symbol]&&
+                  [gPillHost.accessibilityValue hasPrefix:status]&&
+                  ![gDot.layer animationForKey:@"pulse"]&&UnderlyingFocusTarget()==gPillHost,
+                  @"Compact screenshot would not show the requested actual stage: %@",stage);
+        if(large)NSCAssert(gDot.bounds.size.width>=20,@"Large compact glyph not enlarged");
+        else NSCAssert([gPillBrand.text isEqualToString:@"YMC"],@"Compact brand missing");
+        NSData *sample=CompactGlyphSilhouette(gPillStateSymbol.image);
+        NSCAssert(sample.length&&![sample isEqual:CompactGlyphSilhouette(nil)],@"Compact screenshot glyph has no non-color shape");
+        summary=[NSString stringWithFormat:@"PASS compact screenshot %@ (synthetic); frame=%@ category=%@ symbol=%@ wordmark=%@",
+                 stage,NSStringFromCGRect(gPillHost.frame),gPill.traitCollection.preferredContentSizeCategory,symbol,large?@"hidden":@"YMC"];
+    }
+    NSError *error=nil;
+    NSCAssert([summary writeToFile:[base stringByAppendingString:@".ready"] atomically:YES encoding:NSUTF8StringEncoding error:&error],
+              @"Compact screenshot ready marker write: %@",error);
+    if(!done)[self awaitCompactCaptureStage:step+1 deadline:CACurrentMediaTime()+45];
+}
 - (void)finishMarker:(NSString *)suffix {
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/panel-test-passed"];
     NSString *result=[NSString stringWithFormat:@"PASS actual settings sheet native/legacy/opaque material, deterministic RGB/gray contrast inputs, native continuous slider, saved-vs-system AX override semantics, migrated/exact saved transparency and passive groups, callback status transitions/retention (synthetic), qualified safe-mode and compatibility/list summaries, explicit mod build/host version metadata and accessible chip identity/wrapping, analytics scope/total/retention (synthetic), capsule bounds/shadow, six compact monochrome status glyphs and unchanged hit geometry/AX, modal/escape, scroll reachability, import state/retention, long dialog/reflow/actions, persistent prefilled field captions and AX labels, visible dialog return focus/scroll retention, synthetic input; viewport=%@ category=%@ shadowEdgeError=%.9fpt%@",NSStringFromCGRect(gRoot.view.bounds),gRoot.traitCollection.preferredContentSizeCategory,MaxShadowEdgeError,suffix];
     NSError *error=nil;
     NSCAssert([[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],@"marker directory: %@",error);
     NSCAssert([result writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error],@"marker write: %@",error);
+    if(Arg(@"--capsule")&&Arg(@"--compact-snapshots"))
+        [self awaitCompactCaptureStage:0 deadline:CACurrentMediaTime()+45];
 }
 @end
 @interface PanelFixtureApp : UIResponder<UIApplicationDelegate>@end
