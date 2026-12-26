@@ -78,7 +78,13 @@ if [[ "$capture_supported" == yes ]]; then
         # compositor two seconds after readiness. A bounded second-frame
         # check verifies settling; only different successive frames can
         # retry. A stable wrong source/palette fails immediately.
-        stage_deadline=$((SECONDS+10))
+        # Cold simulator screenshot transport can exceed the old host budget
+        # before the real probe is armed. Only that baseline gets more time;
+        # the armed/restored stages retain their original bounds.
+        stage_budget=10
+        [[ "$stage" != off-before ]] || stage_budget=20
+        stage_started=$SECONDS
+        stage_deadline=$((stage_started+stage_budget))
         accepted=no
         for attempt in 1 2 3; do
             if [[ "$attempt" == 1 ]]; then sleep 2; else sleep .4; fi
@@ -94,6 +100,7 @@ if [[ "$capture_supported" == yes ]]; then
             status=0
             build/backdrop-probe-pixels --stage-check build/screens "$stage" "$prior" "$current" > "$evidence" || status=$?
             cat "$evidence"
+            echo "Backdrop stage $stage attempt $attempt: analyzer status=$status, host elapsed=$((SECONDS-stage_started))s / ${stage_budget}s"
             if [[ "$status" == 0 ]] && (( SECONDS < stage_deadline )); then
                 cp "build/screens/$current" "build/screens/backdrop-$stage.png"
                 accepted=yes
@@ -106,7 +113,7 @@ if [[ "$capture_supported" == yes ]]; then
             echo "Backdrop stage $stage attempt $attempt still unsettled"
             if (( SECONDS >= stage_deadline )); then break; fi
         done
-        if [[ "$accepted" != yes ]]; then
+        if [[ "$accepted" != yes ]] || (( SECONDS >= stage_deadline )); then
             printf '{"result":"FAIL","stage":"%s","reason":"No accepted stable, calibrated actual capture within bounded stage; see retained pairs and sampled colors."}\n' "$stage" > "build/screens/backdrop-$stage-not-settled.json"
             xcrun simctl terminate "$udid" "$bundle" || true
             exit 1

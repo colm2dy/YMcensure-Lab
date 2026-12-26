@@ -617,7 +617,9 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
         NSString *name=metadata[@"stage"];
         NSString *path=[self backdropCapturePath:[name stringByAppendingString:@".ready.json"]];
         NSCAssert(bytes&&[bytes writeToFile:path options:NSDataWritingAtomic error:&error],@"Backdrop capture marker failed: %@",error);
-        [self awaitBackdropAck:stage deadline:CACurrentMediaTime()+12];
+        // Only the pre-arm baseline may allow slower simulator screenshot
+        // transport. The actual probe's armed and restoration windows stay unchanged.
+        [self awaitBackdropAck:stage deadline:CACurrentMediaTime()+(stage==0?24:12)];
     });
 }
 - (void)awaitBackdropAck:(NSUInteger)stage deadline:(CFTimeInterval)deadline {
