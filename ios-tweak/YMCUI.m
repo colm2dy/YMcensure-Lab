@@ -1,4 +1,6 @@
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
+#import "YMCSheetFlick.h"
 #include <float.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -199,7 +201,7 @@ static id gExtrasObserver;
 static NSUInteger gExtrasTestScheduled,gExtrasTestFlushed,gExtrasTestLayouts;
 #endif
 
-static BOOL LogShareTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t generation,uint64_t serial) {
+static BOOL OpenSheetTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t generation,uint64_t serial) {
     return window&&root&&window==gWindow&&root==gRoot&&
         generation==gSheetTransitionGeneration&&serial==gDialogPresentationSerial&&
         gSheetOpen&&!gSheetTransitionPending&&gSheet&&!gSheet.hidden&&gSheet.window==window&&
@@ -217,7 +219,89 @@ static BOOL LogShareTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t gener
 + (instancetype)shared;
 - (void)dialogButton:(UIButton *)b;
 - (void)pillTap;
+- (void)closePanel;
 @end
+
+// One passive, simultaneous observer on this sheet (including its handle), never
+// on the window or host. Capture before UIScrollView changes contentOffset: a
+// single drag that merely reaches the top is deliberately not a close gesture.
+@interface YMCSheetFlick : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
+@property(nonatomic) BOOL captured, armed;
+@property(nonatomic) double peakY;
+@property(nonatomic) uint64_t generation, dialogSerial;
+- (void)clearCapture;
+- (BOOL)captureFromView:(UIView *)view;
+- (void)observeState:(UIGestureRecognizerState)state translation:(CGPoint)travel velocity:(CGPoint)speed;
+@end
+
+@implementation YMCSheetFlick
+- (instancetype)init {
+    if((self=[super initWithTarget:nil action:NULL])){
+        [self addTarget:self action:@selector(observePan:)];
+        self.delegate=self;
+        self.minimumNumberOfTouches=1; self.maximumNumberOfTouches=1;
+        self.allowedTouchTypes=@[@(UITouchTypeDirect)];
+        self.cancelsTouchesInView=NO; self.delaysTouchesBegan=NO; self.delaysTouchesEnded=NO;
+    }
+    return self;
+}
+- (void)clearCapture { _captured=NO; _armed=NO; _peakY=0; }
+- (void)reset { [super reset]; [self clearCapture]; }
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other {
+    return other==gScroll.panGestureRecognizer ? NO : [super canBePreventedByGestureRecognizer:other];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return gesture==self && other==gScroll.panGestureRecognizer;
+}
+- (BOOL)currentWithGeneration:(uint64_t)generation serial:(uint64_t)serial {
+    if(!self.view || self.view!=gSheet.contentView || gScroll.window!=gWindow ||
+       gWindow.rootViewController!=gRoot || gRoot.view.window!=gWindow ||
+       !OpenSheetTargetCurrent(gWindow,gRoot,generation,serial) ||
+       UIAccessibilityIsVoiceOverRunning() || gPanelTransparencySlider.tracking) return NO;
+    if(@available(iOS 15.0,*)){
+        CGRect kb=gRoot.view.keyboardLayoutGuide.layoutFrame, safe=gRoot.view.safeAreaLayoutGuide.layoutFrame;
+        if(!CGRectIsEmpty(kb) && CGRectGetMinY(kb)<CGRectGetMaxY(safe)-1) return NO;
+    }
+    return YES;
+}
+- (BOOL)captureFromView:(UIView *)view {
+    // A second finger can never re-arm the first one's sequence.
+    if(_captured){_armed=NO; return NO;}
+    if(![self currentWithGeneration:gSheetTransitionGeneration serial:gDialogPresentationSerial] ||
+       gScroll.isDecelerating || gScroll.isDragging ||
+       !YMCSheetFlickAtRest(gScroll.contentOffset.y,gScroll.adjustedContentInset.top)) return NO;
+    if(!view || !([view isDescendantOfView:gScroll] || [view isDescendantOfView:gSheetChrome])) return NO;
+    for(UIView *v=view;v && v!=self.view;v=v.superview){
+        if([v isKindOfClass:UIControl.class] || ([v isKindOfClass:UIScrollView.class] && v!=gScroll)) return NO;
+    }
+    _generation=gSheetTransitionGeneration; _dialogSerial=gDialogPresentationSerial;
+    _captured=YES; _armed=YES; _peakY=0;
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    return gesture==self && touch.type==UITouchTypeDirect && [self captureFromView:touch.view];
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    return gesture==self && _armed && [self currentWithGeneration:_generation serial:_dialogSerial];
+}
+- (void)observePan:(UIPanGestureRecognizer *)pan {
+    if(pan!=self)return;
+    [self observeState:pan.state translation:[pan translationInView:gWindow] velocity:[pan velocityInView:gWindow]];
+}
+- (void)observeState:(UIGestureRecognizerState)state translation:(CGPoint)travel velocity:(CGPoint)speed {
+    if(!_armed) return;
+    if(state==UIGestureRecognizerStateCancelled || state==UIGestureRecognizerStateFailed ||
+       ![self currentWithGeneration:_generation serial:_dialogSerial] ||
+       !YMCSheetFlickAdvance(travel.x,travel.y,&_peakY)){_armed=NO; return;}
+    if(state!=UIGestureRecognizerStateEnded) return;
+    _armed=NO; // consume before closePanel, including synchronous Reduce Motion.
+    double edge=gScroll.contentOffset.y+gScroll.adjustedContentInset.top;
+    if(isfinite(edge) && edge<=1.0 && YMCSheetFlickRelease(travel.x,travel.y,speed.x,speed.y))
+        [[YMCActions shared] closePanel];
+}
+@end
+
 
 typedef NS_ENUM(NSInteger,YMCSheetStatus){
     YMCSheetStatusSafe,
@@ -1285,7 +1369,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
 }
 - (void)shareLog {
     if(!NSThread.isMainThread||gLogShareBusy||
-       !LogShareTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial))return;
+       !OpenSheetTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial))return;
     gLogShareBusy=YES;
     __weak YMCWindow *window=gWindow;
     __weak YMCRoot *root=gRoot;
@@ -1299,7 +1383,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
             @catch(NSException *exception) { report=nil; }
             dispatch_async(dispatch_get_main_queue(),^{
                 gLogShareBusy=NO;
-                if(!LogShareTargetCurrent(window,root,generation,serial))return;
+                if(!OpenSheetTargetCurrent(window,root,generation,serial))return;
                 if(!report.length){
                     ShowDialog(@"Отчёт недоступен",@"Не удалось безопасно прочитать журнал (лимит 4 МиБ). Исходный журнал остался на устройстве.",nil,@[@"Закрыть"],nil);
                     return;
@@ -1886,6 +1970,10 @@ static void ResetOverlayForRebuild(void) {
     if(!oldWindow)return;
     ReconcileOrphanedChoosingImport();
     oldRoot.onLayout=nil;oldRoot.onEscape=nil;
+    for(UIGestureRecognizer *gesture in [gSheet.contentView.gestureRecognizers copy]){
+        if(![gesture isKindOfClass:YMCSheetFlick.class]) continue;
+        gesture.enabled=NO; [gSheet.contentView removeGestureRecognizer:gesture];
+    }
     gPillHost.onActivate=nil;
     for(UIGestureRecognizer *gesture in [gPill.gestureRecognizers copy])[gPill removeGestureRecognizer:gesture];
     for(UIGestureRecognizer *gesture in [gScrim.gestureRecognizers copy])[gScrim removeGestureRecognizer:gesture];
@@ -1978,6 +2066,7 @@ static void BuildUI(UIWindowScene *scene) {
     gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = YES;
     gScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [gSheet.contentView addSubview:gScroll];
+    [gSheet.contentView addGestureRecognizer:[YMCSheetFlick new]];
     [gRoot.view addSubview:gSheet];
 
     // A clear pinned strip uses the sheet's existing material. No duplicate

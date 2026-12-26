@@ -660,6 +660,68 @@ static void SettleUnanimatedFixtureSheet(void) {
         NSCAssert(FinishSheetTransition(gSheetTransitionGeneration,gSheetOpen,YES),@"Could not settle current unanimated sheet");
     }
 }
+// Drive the installed sheet observer with explicit gesture samples. This
+// simulator fixture checks UIKit ownership, input filtering and real dismissal;
+// these samples do not claim to be synthesized touches or to test thumb feel.
+static void CheckSheetFlick(void) {
+    SettleUnanimatedFixtureSheet();
+    YMCSheetFlick *pan=nil; NSUInteger count=0;
+    for(UIGestureRecognizer *gr in gSheet.contentView.gestureRecognizers)
+        if([gr isKindOfClass:YMCSheetFlick.class]){pan=(id)gr;count++;}
+    NSCAssert(count==1 && pan.delegate==pan && pan.maximumNumberOfTouches==1 &&
+              !pan.cancelsTouchesInView&&!pan.delaysTouchesBegan&&!pan.delaysTouchesEnded &&
+              ![pan canPreventGestureRecognizer:gScroll.panGestureRecognizer]&&
+              ![pan canBePreventedByGestureRecognizer:gScroll.panGestureRecognizer]&&
+              [pan gestureRecognizer:pan shouldRecognizeSimultaneouslyWithGestureRecognizer:gScroll.panGestureRecognizer],
+              @"Dismiss observer must not take over scrolling");
+    CGPoint original=gScroll.contentOffset, top=CGPointMake(original.x,-gScroll.adjustedContentInset.top);
+    [gScroll setContentOffset:top animated:NO];
+    NSCAssert(![pan captureFromView:gSheetCloseButton] && ![pan captureFromView:gPanelTransparencySlider] &&
+              ![pan captureFromView:gSettingsButtons.firstObject] && ![pan captureFromView:gPillHost],@"Ineligible gesture origin accepted");
+
+    CGPoint travel=CGPointMake(2,70),speed=CGPointMake(20,1000);
+    uint64_t before=gSheetTransitionGeneration;
+    [gScroll setContentOffset:CGPointMake(top.x,top.y+20) animated:NO];
+    NSCAssert(![pan captureFromView:gScroll],@"A swipe starting below the list top armed");
+    [gScroll setContentOffset:top animated:NO];
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gSheetOpen && before==gSheetTransitionGeneration,@"A single drag reaching the top dismissed");
+
+    NSCAssert([pan captureFromView:gSheetChrome],@"The real handle should be an eligible origin at rest");
+    [pan observeState:UIGestureRecognizerStateCancelled translation:travel velocity:speed];
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gSheetOpen,@"Cancelled drag replayed");
+    [pan clearCapture];
+    NSCAssert([pan captureFromView:gScroll] && ![pan captureFromView:gScroll],@"A second finger re-armed the sequence");
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gSheetOpen,@"A multi-touch sample dismissed");
+    [pan clearCapture];
+    NSCAssert([pan captureFromView:gScroll],@"Dialog precondition missing");
+    ShowDialog(@"Проверка",@"Локальная проверка",nil,@[@"Закрыть"],nil);
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gDlg && gSheetOpen,@"Pan dismissed a covered sheet");
+    [pan clearCapture];
+    NSCAssert(![pan captureFromView:gScroll],@"Gesture armed under dialog");
+    DismissDialog(); SettleUnanimatedFixtureSheet();
+    NSCAssert([pan captureFromView:gScroll],@"Positive owned scroll origin missing");
+    [pan observeState:UIGestureRecognizerStateBegan translation:CGPointMake(1,12) velocity:speed];
+    [pan observeState:UIGestureRecognizerStateChanged translation:CGPointMake(2,44) velocity:speed];
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(!gSheetOpen && gSheetTransitionGeneration==before+1,@"Flick must dispatch one existing close");
+    SettleUnanimatedFixtureSheet();
+    NSCAssert([gPillHost accessibilityActivate],@"Unable to reopen after flick");
+    SettleUnanimatedFixtureSheet();
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gSheetOpen && gSheetTransitionGeneration==before+2,@"Stale release closed the reopened sheet");
+    [pan clearCapture];
+    NSCAssert([pan captureFromView:gScroll],@"Could not prime stale generation check");
+    [gSheetCloseButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    SettleUnanimatedFixtureSheet(); [gPillHost accessibilityActivate]; SettleUnanimatedFixtureSheet();
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gSheetOpen,@"A gesture from an older sheet generation closed the reopened sheet");
+    [pan clearCapture]; [gScroll setContentOffset:original animated:NO];
+}
+
 static void CheckDialogFocusWhileScrolled(void) {
     SettleUnanimatedFixtureSheet();
     M3Button *origin=gSettingsButtons.lastObject;
@@ -2017,6 +2079,7 @@ static void CheckImport(void) {
 }
 - (void)checkPanel {
     FlushLayout(); CheckSheetContrastInputs(); CheckPanelTransparency(); CheckStatusStates(); CheckMetadataChips(); CheckAnalyticsBreakdown(); CheckGeometry(Arg(@"--large"),Arg(@"--landscape"));
+    if(Arg(@"--transition")) CheckSheetFlick();
     if(Arg(@"--analytics")){
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
     }else if(Arg(@"--transition")){
