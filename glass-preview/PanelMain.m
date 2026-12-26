@@ -840,6 +840,68 @@ static void CheckOwnSubConfirmations(void) {
     NSLog(@"PASS: own-reference first add, canonical duplicate, cancel/no-op, invalid input, immutable confirmed replacement, stale/retired refusal and clear");
 }
 
+static void CheckBackgroundProbeReportCopy(void) {
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!gDlg&&gSheetOpen&&!YMCNativeGlassDiagnosticsAvailable(),@"Expected ordinary fixture with diagnostics unavailable");
+    // Ordinary production gate still denies the dialog. For the actual
+    // dialog/action fixture only, use a local capture sink, never pasteboard.
+    ShowBackgroundProbeDialog();
+    NSCAssert(!gDlg,@"Ordinary gate exposed A/B dialog");
+    __block NSUInteger copies=0;
+    __block NSString *copied=nil;
+    gBackgroundProbeDialogTestCopy=^(NSString *report){copies++;copied=[report copy];};
+    gBackgroundProbeDialogTestGate=YES;
+    ShowBackgroundProbeDialog();
+    YMCDialogContentHost *pending=CheckDialogLayout(NO);
+    NSCAssert([((UILabel *)pending.stack.arrangedSubviews.firstObject).text isEqual:@"Проба фона A/B"]&&
+              pending.actions.count==3&&[pending.actions.lastObject.currentTitle isEqual:@"Копировать отчёт A/B"]&&copies==0,
+              @"A/B dialog did not expose a distinct explicit copy action");
+    M3Button *retiredCopy=pending.actions.lastObject;
+    void (^cancelledHandler)(NSInteger)=[gDlgHandler copy];
+    [pending.actions.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    cancelledHandler(2);
+    NSCAssert(!gDlg&&copies==0,@"Cancelled A/B report copied or replayed");
+    ShowBackgroundProbeDialog();
+    void (^escapedHandler)(NSInteger)=[gDlgHandler copy];
+    NSCAssert([gRoot accessibilityPerformEscape]&&!gDlg,@"Escape did not dismiss A/B dialog");
+    escapedHandler(2);
+    NSCAssert(copies==0,@"Escape-dismissed A/B report copied");
+    ShowBackgroundProbeDialog();
+    pending=ManualLyricsFixtureDialog(@"Проба фона A/B");
+    gBackgroundProbeDialogTestGate=NO;
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg&&copies==0,@"Revoked diagnostic gate copied report");
+    gBackgroundProbeDialogTestGate=YES;
+    ShowBackgroundProbeDialog();
+    pending=ManualLyricsFixtureDialog(@"Проба фона A/B");
+    [retiredCopy sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(gDlg.subviews.firstObject==pending&&copies==0,@"Retired A/B copy button reached replacement dialog");
+    void (^completedHandler)(NSInteger)=[gDlgHandler copy];
+    NSString *expected=YMCNativeGlassBackgroundProbeReport();
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    completedHandler(2);
+    NSCAssert(!gDlg&&copies==1&&[copied isEqual:expected]&&!gDialogActionDispatching&&
+              [copied hasPrefix:@"Проба фона:"]&&[copied containsString:@"Слой добавлялся:"]&&
+              ![copied containsString:@"Проверка стекла"],@"Copy must emit the exact coarse A/B report once, not the general diagnostic");
+    // This fixture only enables the dialog gate; the real probe gate stays
+    // closed, so its Enable action reaches the normal refusal-result dialog
+    // without arming a timer or installing hooks. That result must copy too.
+    ShowBackgroundProbeDialog();
+    pending=ManualLyricsFixtureDialog(@"Проба фона A/B");
+    NSCAssert([pending.actions[1].currentTitle isEqual:@"Включить"],@"Unexpected running A/B probe in ordinary fixture");
+    [pending.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    pending=ManualLyricsFixtureDialog(@"Проба фона A/B");
+    NSCAssert(pending.actions.count==2&&[pending.actions.lastObject.currentTitle isEqual:@"Копировать отчёт A/B"]&&copies==1&&
+              !YMCNativeGlassBackgroundProbeRunning(),@"Probe refusal result lacks explicit copy or armed a probe");
+    expected=YMCNativeGlassBackgroundProbeReport();
+    [pending.actions.lastObject sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg&&copies==2&&[copied isEqual:expected],@"Refusal result did not copy exact coarse report");
+    gBackgroundProbeDialogTestGate=NO;gBackgroundProbeDialogTestCopy=nil;
+    ShowBackgroundProbeDialog();
+    NSCAssert(!gDlg&&!YMCNativeGlassDiagnosticsAvailable(),@"Synthetic dialog gate survived cleanup");
+    NSLog(@"PASS: diagnostic-only explicit A/B report copy, real action/ordinary gate, cancel/escape/revocation/replay, coarse result copy");
+}
+
 static void CheckSyntheticDialogs(BOOL keepOpen) {
     __block NSInteger received=-1;
     NSArray *buttons=@[@"Отмена",@"Промежуточное действие",@"Сохранить"];
@@ -1764,7 +1826,7 @@ static void CheckImport(void) {
     FlushLayout();
     NSCAssert(!gLyricsImportStatus.hidden && [gLyricsImportStatus.messageLabel.text isEqualToString:gLyricsImportMessage],@"Import feedback lost on reopening");
     CheckDialogFocusWhileScrolled();
-    if(Arg(@"--transition")){CheckManualLyricsConfirmations();CheckOwnSubConfirmations();}
+    if(Arg(@"--transition")){CheckManualLyricsConfirmations();CheckOwnSubConfirmations();CheckBackgroundProbeReportCopy();}
     CheckSyntheticDialogs(Arg(@"--dialog"));
     if(Arg(@"--keyboard")){
         UITextField *input=Field(@"Локальная проверка",@"Поле ввода",@"Пример",UIKeyboardTypeDefault);

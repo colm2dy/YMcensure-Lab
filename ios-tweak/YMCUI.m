@@ -1077,23 +1077,50 @@ static void ConfirmOwnSubsClear(void) {
 
 // This second dialog belongs only to the opt-in diagnostic IPA. Use a
 // one-shot current dialog action, not an old/replayed callback.
-static void ShowBackgroundProbeDialog(void) {
-    if(!YMCNativeGlassDiagnosticsAvailable())return;
+#ifdef YMC_GLASS_TESTING
+// Isolated panel fixture only: allow the real dialog and capture its explicit
+// copy action without reading/writing a pasteboard or enabling host hooks.
+static BOOL gBackgroundProbeDialogTestGate;
+static void (^gBackgroundProbeDialogTestCopy)(NSString *);
+#endif
+static BOOL BackgroundProbeDialogAvailable(void) {
+#ifdef YMC_GLASS_TESTING
+    if(gBackgroundProbeDialogTestCopy)return gBackgroundProbeDialogTestGate;
+#endif
+    return YMCNativeGlassDiagnosticsAvailable();
+}
+static void CopyBackgroundProbeReport(void) {
+    // Re-read the current coarse, fixed report on the explicit copy action:
+    // the 30-second probe may have completed since the dialog was opened.
+    NSString *report=YMCNativeGlassBackgroundProbeReport();
+#ifdef YMC_GLASS_TESTING
+    if(gBackgroundProbeDialogTestCopy){gBackgroundProbeDialogTestCopy(report);return;}
+#endif
+    UIPasteboard.generalPasteboard.string=report;
+}
+static void ShowBackgroundProbeDialogResult(BOOL resultOnly) {
+    if(!BackgroundProbeDialogAvailable())return;
     BOOL running=YMCNativeGlassBackgroundProbeRunning();
-    NSString *body=[NSString stringWithFormat:@"%@\n\nТолько на 30 секунд: после включения заново откройте полноэкранный плеер. Проба меняет лишь нижний цветовой слой из имеющегося цвета фона, если его контейнер подходит. Не меняет кнопки, обложку, тексты или воспроизведение. Если слой закрыт интерфейсом, эффекта не будет. Сравните вид до и после. Проба снимается при закрытии плеера, смене активного окна или по таймеру.",YMCNativeGlassBackgroundProbeReport()];
+    NSString *report=YMCNativeGlassBackgroundProbeReport();
+    NSString *body=resultOnly?report:[NSString stringWithFormat:@"%@\n\nТолько на 30 секунд: после включения заново откройте полноэкранный плеер. Проба меняет лишь нижний цветовой слой из имеющегося цвета фона, если его контейнер подходит. Не меняет кнопки, обложку, тексты или воспроизведение. Если слой закрыт интерфейсом, эффекта не будет. Сравните вид до и после. Проба снимается при закрытии плеера, смене активного окна или по таймеру. «Копировать отчёт A/B» копирует только результат этой пробы, не общую диагностику.",report];
+    NSArray<NSString *> *buttons=resultOnly?@[@"Закрыть",@"Копировать отчёт A/B"]:@[@"Закрыть",running?@"Выключить":@"Включить",@"Копировать отчёт A/B"];
+    NSInteger copyIndex=resultOnly?1:2;
     __weak YMCWindow *window=gWindow;
     uint64_t generation=gSheetTransitionGeneration;
     __block uint64_t serial=0;
     __block BOOL consumed=NO;
-    ShowDialog(@"Проба фона A/B",body,nil,@[@"Закрыть",running?@"Выключить":@"Включить"],^(NSInteger i){
+    ShowDialog(@"Проба фона A/B",body,nil,buttons,^(NSInteger i){
         if(consumed)return;consumed=YES;
-        if(i!=1||!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
+        if(!OwnSubActionCurrent(window,generation,serial)||!BackgroundProbeDialogAvailable())return;
+        if(i==copyIndex){CopyBackgroundProbeReport();return;}
+        if(resultOnly||i!=1)return;
         if(running)YMCNativeGlassBackgroundProbeStop();
         else if(YMCNativeGlassBackgroundProbeBegin(window.windowScene)){SetSheetOpen(NO);return;}
-        ShowDialog(@"Проба фона A/B",YMCNativeGlassBackgroundProbeReport(),nil,@[@"Закрыть"],nil);
+        ShowBackgroundProbeDialogResult(YES);
     });
     serial=gDialogPresentationSerial;
 }
+static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO); }
 
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
