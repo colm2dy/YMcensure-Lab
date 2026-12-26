@@ -268,6 +268,7 @@ static BOOL OpenSheetTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t gene
 - (BOOL)captureFromView:(UIView *)view {
     // A second finger can never re-arm the first one's sequence.
     if(_captured){_armed=NO; return NO;}
+    _captured=YES; _armed=NO; _peakY=0; // latch even a button, a bounce or a mid-list start
     if(![self currentWithGeneration:gSheetTransitionGeneration serial:gDialogPresentationSerial] ||
        gScroll.isDecelerating || gScroll.isDragging ||
        !YMCSheetFlickAtRest(gScroll.contentOffset.y,gScroll.adjustedContentInset.top)) return NO;
@@ -276,11 +277,16 @@ static BOOL OpenSheetTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t gene
         if([v isKindOfClass:UIControl.class] || ([v isKindOfClass:UIScrollView.class] && v!=gScroll)) return NO;
     }
     _generation=gSheetTransitionGeneration; _dialogSerial=gDialogPresentationSerial;
-    _captured=YES; _armed=YES; _peakY=0;
+    _armed=YES;
     return YES;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    return gesture==self && touch.type==UITouchTypeDirect && [self captureFromView:touch.view];
+    if(gesture!=self || touch.type!=UITouchTypeDirect) return NO;
+    // Observe all direct fingers in this sheet, including a rejected origin.
+    // Otherwise an excluded first finger (e.g. on Close) would be invisible
+    // when a second finger arrives. shouldBegin still refuses disarmed pans.
+    [self captureFromView:touch.view];
+    return YES;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
     return gesture==self && _armed && [self currentWithGeneration:_generation serial:_dialogSerial];

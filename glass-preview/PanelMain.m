@@ -676,23 +676,32 @@ static void CheckSheetFlick(void) {
               @"Dismiss observer must not take over scrolling");
     CGPoint original=gScroll.contentOffset, top=CGPointMake(original.x,-gScroll.adjustedContentInset.top);
     [gScroll setContentOffset:top animated:NO];
-    NSCAssert(![pan captureFromView:gSheetCloseButton] && ![pan captureFromView:gPanelTransparencySlider] &&
-              ![pan captureFromView:gSettingsButtons.firstObject] && ![pan captureFromView:gPillHost],@"Ineligible gesture origin accepted");
+    for(UIView *origin in @[gSheetCloseButton,gPanelTransparencySlider,gSettingsButtons.firstObject,gPillHost]){
+        NSCAssert(![pan captureFromView:origin] && ![pan gestureRecognizerShouldBegin:pan],@"Ineligible gesture origin armed");
+        [pan clearCapture]; // separate touch sequence
+    }
 
     CGPoint travel=CGPointMake(2,70),speed=CGPointMake(20,1000);
+    NSCAssert(![pan captureFromView:gSheetCloseButton]&&![pan captureFromView:gSheetChrome]&&
+              ![pan gestureRecognizerShouldBegin:pan],@"A second finger armed a held excluded-button sequence");
+    [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
+    NSCAssert(gSheetOpen,@"Button-first multi-touch sample dismissed");
+    [pan clearCapture];
     uint64_t before=gSheetTransitionGeneration;
     [gScroll setContentOffset:CGPointMake(top.x,top.y+20) animated:NO];
     NSCAssert(![pan captureFromView:gScroll],@"A swipe starting below the list top armed");
     [gScroll setContentOffset:top animated:NO];
     [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
     NSCAssert(gSheetOpen && before==gSheetTransitionGeneration,@"A single drag reaching the top dismissed");
+    [pan clearCapture];
 
     NSCAssert([pan captureFromView:gSheetChrome],@"The real handle should be an eligible origin at rest");
     [pan observeState:UIGestureRecognizerStateCancelled translation:travel velocity:speed];
     [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
     NSCAssert(gSheetOpen,@"Cancelled drag replayed");
     [pan clearCapture];
-    NSCAssert([pan captureFromView:gScroll] && ![pan captureFromView:gScroll],@"A second finger re-armed the sequence");
+    NSCAssert([pan captureFromView:gScroll] && ![pan captureFromView:gSheetCloseButton] &&
+              ![pan gestureRecognizerShouldBegin:pan],@"An excluded second finger did not disarm the sequence");
     [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:speed];
     NSCAssert(gSheetOpen,@"A multi-touch sample dismissed");
     [pan clearCapture];
@@ -702,7 +711,12 @@ static void CheckSheetFlick(void) {
     NSCAssert(gDlg && gSheetOpen,@"Pan dismissed a covered sheet");
     [pan clearCapture];
     NSCAssert(![pan captureFromView:gScroll],@"Gesture armed under dialog");
-    DismissDialog(); SettleUnanimatedFixtureSheet();
+    DismissDialog(); SettleUnanimatedFixtureSheet(); [pan clearCapture];
+    for(NSValue *release in @[[NSValue valueWithCGPoint:CGPointMake(0,799)],[NSValue valueWithCGPoint:CGPointMake(1000,900)]]){
+        NSCAssert([pan captureFromView:gScroll],@"Missing origin for a near-miss release");
+        [pan observeState:UIGestureRecognizerStateEnded translation:travel velocity:release.CGPointValue];
+        NSCAssert(gSheetOpen,@"Slow or sideways release dismissed"); [pan clearCapture];
+    }
     NSCAssert([pan captureFromView:gScroll],@"Positive owned scroll origin missing");
     [pan observeState:UIGestureRecognizerStateBegan translation:CGPointMake(1,12) velocity:speed];
     [pan observeState:UIGestureRecognizerStateChanged translation:CGPointMake(2,44) velocity:speed];
