@@ -5,13 +5,28 @@ on:
 permissions:
   contents: read
 jobs:
-  compile:
-    runs-on: macos-15
-    timeout-minutes: 25
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Synthetic IPA packager regression checks
         run: python3 -B -m unittest discover -s packaging/ios -v
+      - name: Portable UI geometry, motion, import and sheet swipe checks
+        run: |
+          bash ios-tweak/tests/test-glass-motion.sh
+          bash ios-tweak/tests/test-capsule-geometry.sh
+          cc -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test-import-state.c -o "$RUNNER_TEMP/ymc-import-state"
+          "$RUNNER_TEMP/ymc-import-state"
+          cc -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_sheet_flick.c -o "$RUNNER_TEMP/ymc-sheet-flick" -lm
+          "$RUNNER_TEMP/ymc-sheet-flick"
+
+  compile:
+    needs: portable
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
       - run: bash ios-tweak/build.sh
       # Keep the actual packaged dylib available beyond the visual review.
       - uses: actions/upload-artifact@v4
@@ -23,7 +38,18 @@ jobs:
       # Review full visual artifacts promptly; compact facts/logs below
       # remain available for a week. This does not change any test.
       - name: Simulator control and host-button regression checks
-        run: bash glass-preview/run.sh
+        run: |
+          bash glass-preview/run.sh
+          # An older selected simulator can finish run.sh with NOT COVERED.
+          # Require the existing analyzer's real iOS 26+ off/on/off result.
+          python3 - <<'PY'
+          import json, pathlib, sys
+          screens = pathlib.Path("glass-preview/build/screens")
+          report = screens / "backdrop-pixel-report.json"
+          passed = "PASS actual same-window simulator backdrop off/on/off"
+          if (screens / "backdrop-not-covered.json").exists() or not report.is_file() or json.loads(report.read_text()).get("result") != passed:
+              sys.exit("Missing passing iOS 26+ simulator backdrop evidence")
+          PY
       - uses: actions/upload-artifact@v4
         # A failed optical assertion must retain its actual synthetic frames
         # for diagnosis. Earlier build failure may legitimately have no PNGs.
@@ -43,7 +69,20 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Native glass compatibility visual A/B
-        run: bash glass-preview/run-compatibility.sh
+        run: |
+          bash glass-preview/run-compatibility.sh
+          # This A/B probe is diagnostic: require complete captures, not a visual verdict.
+          python3 - <<'PY'
+          import itertools, json, pathlib, sys
+          folder = pathlib.Path("glass-preview/build/compatibility-probe")
+          report = json.loads((folder / "pixel-report.json").read_text())
+          if len(report["measurements"]) != 8 or len(report["comparisons"]) != 4:
+              sys.exit("Incomplete compatibility measurements")
+          for case in itertools.product(("false", "true"), ("dark", "light"), ("sheet", "capsule"), ("magenta", "green")):
+              frame = folder / ("compat-" + "-".join(case) + ".png")
+              if not frame.is_file() or not frame.stat().st_size:
+                  sys.exit(f"Missing compatibility capture: {frame.name}")
+          PY
       - name: Record incomplete glass diagnostic coverage
         if: always()
         run: |
