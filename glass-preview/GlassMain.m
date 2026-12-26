@@ -41,6 +41,18 @@ static NSUInteger AddedGlassCount(UIView *v){
 @implementation GlassAXProbeRoot
 - (NSArray *)accessibilityElements { self.fixtureReads++;if(self.expireOnRead)YMCNativeGlassTestFinishDiagnostics();return self.fixtureElements; }
 @end
+// Same named nonlinear sRGB color in the structural probe and real
+// simulator A/B captures. No artwork/media supplied by a service.
+static UIColor *FixtureBackdropColor(void){
+    CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    const CGFloat rgba[]={.25,.10,.15,1};
+    CGColorRef cg=CGColorCreate(space,rgba);
+    UIColor *color=[UIColor colorWithCGColor:cg];CGColorRelease(cg);CGColorSpaceRelease(space);
+    return color;
+}
+static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
+    return @[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)];
+}
 @interface GlassFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *targets;
 @property(nonatomic,strong) UIButton *unknown;
@@ -48,6 +60,16 @@ static NSUInteger AddedGlassCount(UIView *v){
 @property(nonatomic) NSInteger switchChanges;
 @property(nonatomic,strong) M3Switch *testSwitch;
 @property(nonatomic) BOOL ran;
+@property(nonatomic,strong) UIView *backdropCaptureRoot,*backdropCaptureArtwork;
+@property(nonatomic,strong) UIColor *backdropCaptureColor;
+@property(nonatomic,strong) NSArray<UIButton *> *backdropCaptureButtons;
+@property(nonatomic,strong) NSArray<UIView *> *backdropCaptureChildren;
+@property(nonatomic,strong) NSArray<CALayer *> *backdropCaptureLayers;
+@property(nonatomic,strong) NSArray<NSValue *> *backdropCaptureFrames;
+@property(nonatomic,strong) NSArray<NSSet *> *backdropCaptureTargets;
+@property(nonatomic,strong) NSArray<NSArray<NSString *> *> *backdropCaptureActions;
+- (void)advanceBackdropCapture:(NSUInteger)stage;
+- (void)awaitBackdropAck:(NSUInteger)stage deadline:(CFTimeInterval)deadline;
 @end
 @implementation GlassFixture
 - (void)press:(id)sender { self.taps++; }
@@ -286,11 +308,9 @@ static NSUInteger AddedGlassCount(UIView *v){
 - (void)checkBackgroundProbe {
     if(@available(iOS 26.0,*)){
         UIView *root=[[UIView alloc]initWithFrame:self.view.bounds];
-        // Real named nonlinear sRGB components, not inferred UIColor model.
-        CGColorSpaceRef sRGB=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        // Same named nonlinear sRGB color as the pixel capture fixture.
         CGFloat rgba[]={.25,.10,.15,1};
-        CGColorRef cg=CGColorCreate(sRGB,rgba);
-        UIColor *base=[UIColor colorWithCGColor:cg];CGColorRelease(cg);CGColorSpaceRelease(sRGB);
+        UIColor *base=FixtureBackdropColor();
         root.backgroundColor=base;
         // The synthetic host explicitly owns the same space/components.
         root.layer.backgroundColor=base.CGColor;
@@ -456,6 +476,139 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSCAssert(!YMCNativeGlassBackgroundProbeBegin(scene),@"Ordinary gate remained open");
     }
 }
+// The structural suite above still runs unchanged for before/after. This
+// optional third launch captures one real foreground UIKit window three
+// times, with the SAME synthetic host root and original passive controls.
+- (void)buildBackdropCapture {
+    UIView *root=[[UIView alloc]initWithFrame:self.view.bounds];
+    self.backdropCaptureColor=FixtureBackdropColor();
+    root.backgroundColor=self.backdropCaptureColor;root.layer.backgroundColor=self.backdropCaptureColor.CGColor;
+    [self.view addSubview:root];self.backdropCaptureRoot=root;
+    CGFloat w=root.bounds.size.width,h=root.bounds.size.height;
+    UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(w*.10,h*.11,w*.80,h*.05)];
+    label.text=@"Синтетический тест · фон A/B";label.textAlignment=NSTextAlignmentCenter;
+    label.textColor=UIColor.whiteColor;label.font=[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [root addSubview:label];
+    // Deliberately opaque simple geometry, NOT album artwork or any media.
+    UIView *art=[[UIView alloc]initWithFrame:CGRectMake(w*.18,h*.20,w*.64,h*.30)];
+    art.backgroundColor=[UIColor colorWithRed:.35 green:.48 blue:.55 alpha:1];
+    art.layer.cornerRadius=16;art.clipsToBounds=YES;art.opaque=YES;
+    UIView *shape=[[UIView alloc]initWithFrame:CGRectMake(art.bounds.size.width*.30,art.bounds.size.height*.25,art.bounds.size.width*.40,art.bounds.size.width*.40)];
+    shape.backgroundColor=[UIColor colorWithRed:.78 green:.72 blue:.40 alpha:1];shape.layer.cornerRadius=shape.bounds.size.width/2;
+    [art addSubview:shape];[root addSubview:art];self.backdropCaptureArtwork=art;
+    NSArray *ids=@[@"big_player_component_prev_button",@"big_player_component_play_pause_button",@"big_player_component_next_button"];
+    NSArray *symbols=@[@"backward.end.fill",@"play.fill",@"forward.end.fill"];
+    NSMutableArray *buttons=[NSMutableArray new],*frames=[NSMutableArray new],*targets=[NSMutableArray new],*actions=[NSMutableArray new];
+    CGFloat edge=MIN(60,w*.17), midY=h*.63;
+    for(NSUInteger i=0;i<ids.count;i++){
+        UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];
+        button.frame=CGRectMake(w*(.26+.24*i)-edge/2,midY-edge/2,edge,edge);
+        button.backgroundColor=[UIColor colorWithRed:.88 green:.84 blue:.25 alpha:1];
+        button.layer.cornerRadius=edge/2;button.clipsToBounds=YES;button.opaque=YES;
+        button.tintColor=UIColor.blackColor;
+        [button setImage:[[UIImage systemImageNamed:symbols[i]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+        button.accessibilityIdentifier=ids[i];
+        [button addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:button];[buttons addObject:button];[frames addObject:[NSValue valueWithCGRect:button.frame]];
+        [targets addObject:button.allTargets];NSArray<NSString *> *pressActions=[button actionsForTarget:self forControlEvent:UIControlEventTouchUpInside];
+        NSCAssert(pressActions.count==1&&[pressActions.firstObject isEqual:NSStringFromSelector(@selector(press:))],@"Fixture original action missing");[actions addObject:pressActions];
+    }
+    self.backdropCaptureButtons=buttons;self.backdropCaptureFrames=frames;
+    self.backdropCaptureTargets=targets;self.backdropCaptureActions=actions;
+    [root layoutIfNeeded];
+    self.backdropCaptureChildren=root.subviews.copy;self.backdropCaptureLayers=root.layer.sublayers.copy;
+    NSCAssert(!YMCNativeGlassDiagnosticsAvailable()&&!YMCNativeGlassBackgroundProbeRunning()&&
+              root.layer.sublayers.count==root.subviews.count,@"Synthetic capture must start from ordinary unmodified root");
+    YMCNativeGlassTestSetReduceTransparency(NO);YMCSetNativeGlassEnabled(YES);
+    YMCNativeGlassTestBackgroundProbeEnable(YES);
+    [self advanceBackdropCapture:0];
+}
+- (NSDictionary *)backdropCaptureMetadata:(NSUInteger)stage {
+    UIView *root=self.backdropCaptureRoot;
+    UIWindow *window=root.window;
+    BOOL on=stage==1;
+    NSCAssert(window&&window.isKeyWindow&&window.windowScene.activationState==UISceneActivationStateForegroundActive&&
+              YMCNativeGlassBackgroundProbeRunning()==on&&[root.subviews isEqualToArray:self.backdropCaptureChildren]&&
+              [root.backgroundColor isEqual:self.backdropCaptureColor]&&
+              CGColorEqualToColor(root.layer.backgroundColor,self.backdropCaptureColor.CGColor),
+              @"Backdrop capture lost the same active host root or original background");
+    NSArray<CALayer *> *layers=root.layer.sublayers;
+    if(on){
+        NSCAssert(layers.count==self.backdropCaptureLayers.count+1&&
+                  [layers.firstObject isMemberOfClass:CAGradientLayer.class]&&
+                  CGRectEqualToRect(layers.firstObject.frame,root.bounds)&&
+                  [[layers subarrayWithRange:NSMakeRange(1,self.backdropCaptureLayers.count)] isEqualToArray:self.backdropCaptureLayers],
+                  @"On capture is not the actual owned bottom layer");
+    }else NSCAssert([layers isEqualToArray:self.backdropCaptureLayers],@"Off capture left a layer or changed host layer order");
+    NSMutableArray *buttonRects=[NSMutableArray new],*identifiers=[NSMutableArray new];
+    NSInteger taps=self.taps;
+    for(NSUInteger i=0;i<self.backdropCaptureButtons.count;i++){
+        UIButton *button=self.backdropCaptureButtons[i];
+        CGPoint p=[button convertPoint:CGPointMake(CGRectGetMidX(button.bounds),CGRectGetMidY(button.bounds)) toView:root];
+        NSCAssert(CGRectEqualToRect(button.frame,self.backdropCaptureFrames[i].CGRectValue)&&
+                  [button.allTargets isEqual:self.backdropCaptureTargets[i]]&&
+                  [[button actionsForTarget:self forControlEvent:UIControlEventTouchUpInside] isEqualToArray:self.backdropCaptureActions[i]]&&
+                  [root hitTest:p withEvent:nil]==button&&button.enabled&&button.userInteractionEnabled,
+                  @"Actual original control hit target/actions/geometry changed");
+        [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [buttonRects addObject:FixtureRectMetadata([button convertRect:CGRectInset(button.bounds,10,10) toView:window])];
+        [identifiers addObject:button.accessibilityIdentifier];
+    }
+    NSCAssert(self.taps==taps+self.backdropCaptureButtons.count,@"Original fixture control actions not delivered");self.taps=taps;
+    CGFloat w=root.bounds.size.width,h=root.bounds.size.height;
+    CGRect background=[root convertRect:CGRectMake(w*.78,h*.78,w*.14,h*.10) toView:window];
+    CGRect artwork=[self.backdropCaptureArtwork convertRect:CGRectInset(self.backdropCaptureArtwork.bounds,20,20) toView:window];
+    NSDictionary *metadata=@{@"stage":@[@"off-before",@"on",@"off-after"][stage],@"probeRunning":@(on),
+        @"viewport":FixtureRectMetadata(window.bounds),@"rootRect":FixtureRectMetadata([root convertRect:root.bounds toView:window]),
+        @"backgroundRect":FixtureRectMetadata(background),@"artworkRect":FixtureRectMetadata(artwork),@"buttonRects":buttonRects,
+        @"buttonIDs":identifiers,@"style":@(root.traitCollection.userInterfaceStyle),@"contrast":@(root.traitCollection.accessibilityContrast),
+        @"displayScale":@(window.traitCollection.displayScale),@"contentSize":root.traitCollection.preferredContentSizeCategory};
+    return metadata;
+}
+- (NSString *)backdropCapturePath:(NSString *)suffix {
+    return [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] stringByAppendingPathComponent:[@"backdrop-" stringByAppendingString:suffix]];
+}
+- (void)advanceBackdropCapture:(NSUInteger)stage {
+    if(stage==1){
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(self.backdropCaptureRoot.window.windowScene),@"Backdrop capture could not arm actual probe");
+        YMCNativeGlassTestBackgroundProbeReconcile(self.backdropCaptureRoot);
+    }else if(stage==2)YMCNativeGlassBackgroundProbeStop();
+    // Disable Actions are intrinsic to the real probe. A bounded main-loop
+    // settle precedes the ready marker; the shell captures the window.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [self.backdropCaptureRoot layoutIfNeeded];
+        NSDictionary *metadata=[self backdropCaptureMetadata:stage];
+        NSError *error=nil;
+        NSData *bytes=[NSJSONSerialization dataWithJSONObject:metadata options:NSJSONWritingPrettyPrinted error:&error];
+        NSString *name=metadata[@"stage"];
+        NSString *path=[self backdropCapturePath:[name stringByAppendingString:@".ready.json"]];
+        NSCAssert(bytes&&[bytes writeToFile:path options:NSDataWritingAtomic error:&error],@"Backdrop capture marker failed: %@",error);
+        [self awaitBackdropAck:stage deadline:CACurrentMediaTime()+12];
+    });
+}
+- (void)awaitBackdropAck:(NSUInteger)stage deadline:(CFTimeInterval)deadline {
+    NSString *name=@[@"off-before",@"on",@"off-after"][stage];
+    if([[NSFileManager defaultManager] fileExistsAtPath:[self backdropCapturePath:[name stringByAppendingString:@".ack"]]]){
+        // Recheck the same state and hit/actions after actual full-window capture.
+        [self backdropCaptureMetadata:stage];
+        if(stage<2){[self advanceBackdropCapture:stage+1];return;}
+        YMCNativeGlassTestBackgroundProbeEnable(NO);
+        NSError *error=nil;
+        NSCAssert([@"PASS same-window backdrop off/on/off with original native fixture controls" writeToFile:[self backdropCapturePath:@"complete"] atomically:YES encoding:NSUTF8StringEncoding error:&error],@"Backdrop completion marker failed: %@",error);
+        return;
+    }
+    NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop capture handshake expired");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self awaitBackdropAck:stage deadline:deadline];});
+}
+- (void)startBackdropCaptureWhenForeground:(CFTimeInterval)deadline {
+    if(@available(iOS 26.0,*)){
+        if(self.view.window.isKeyWindow&&self.view.window.windowScene.activationState==UISceneActivationStateForegroundActive){
+            [self.view layoutIfNeeded];[self buildBackdropCapture];return;
+        }
+        NSCAssert(CACurrentMediaTime()<deadline,@"No foreground scene for backdrop capture");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self startBackdropCaptureWhenForeground:deadline];});
+    }else NSCAssert(NO,@"Backdrop capture requires iOS 26");
+}
 - (void)completePreviewWithMode:(BOOL)after attempts:(NSUInteger)attempts {
     if(@available(iOS 26.0,*)){
         if((!self.view.window.isKeyWindow||self.view.window.windowScene.activationState!=UISceneActivationStateForegroundActive)&&attempts<20){
@@ -470,6 +623,7 @@ static NSUInteger AddedGlassCount(UIView *v){
 }
 - (void)viewDidAppear:(BOOL)animated{
     [super viewDidAppear:animated];if(self.ran)return;self.ran=YES;
+    if([NSProcessInfo.processInfo.arguments containsObject:@"--backdrop-capture"]){[self startBackdropCaptureWhenForeground:CACurrentMediaTime()+3];return;}
     [self.view layoutIfNeeded];
     M3Switch *sw=self.testSwitch;
     NSCAssert(sw.bounds.size.height>=44 && sw.bounds.size.width>=44,@"switch target too small");

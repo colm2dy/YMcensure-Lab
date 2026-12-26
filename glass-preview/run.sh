@@ -32,3 +32,41 @@ for name in before after; do
     sleep 2
     xcrun simctl io "$udid" screenshot "build/screens/$name.png"
 done
+
+# One further SAME-process capture on iOS 26+: a synthetic ordinary host
+# with the existing opt-in backdrop probe's test admission, no real app data.
+capture_supported=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; udid=sys.argv[1]; print("yes" if any(int(k.split(".iOS-")[1].split("-")[0])>=26 and any(x["udid"]==udid for x in v) for k,v in devices.items() if ".iOS-" in k) else "no")' "$udid")
+if [[ "$capture_supported" == yes ]]; then
+    xcrun simctl terminate "$udid" "$bundle" || true
+    for stage in off-before on off-after; do
+        rm -f "$container/Documents/backdrop-$stage.ready.json" "$container/Documents/backdrop-$stage.ack"
+        rm -f "build/screens/backdrop-$stage.png" "build/screens/backdrop-$stage.json"
+    done
+    rm -f "$container/Documents/backdrop-complete" "build/screens/backdrop-pixel-report.json"
+    xcrun simctl launch "$udid" "$bundle" "--backdrop-capture"
+    for stage in off-before on off-after; do
+        marker="$container/Documents/backdrop-$stage.ready.json"
+        for i in {1..50}; do [[ -s "$marker" ]] && break; sleep .2; done
+        if [[ ! -s "$marker" ]]; then
+            xcrun simctl spawn "$udid" log show --last 2m --style compact --predicate 'process == "YMcensureGlassPreview"' | tail -100 || true
+            echo "Backdrop capture did not reach stage $stage"
+            exit 1
+        fi
+        cp "$marker" "build/screens/backdrop-$stage.json"
+        # Capture actual Simulator window composition, not a UIView render.
+        xcrun simctl io "$udid" screenshot "build/screens/backdrop-$stage.png"
+        touch "$container/Documents/backdrop-$stage.ack"
+    done
+    for i in {1..50}; do [[ -s "$container/Documents/backdrop-complete" ]] && break; sleep .2; done
+    if [[ ! -s "$container/Documents/backdrop-complete" ]]; then
+        xcrun simctl spawn "$udid" log show --last 2m --style compact --predicate 'process == "YMcensureGlassPreview"' | tail -100 || true
+        echo "Backdrop capture post-capture assertions did not complete"
+        exit 1
+    fi
+    cat "$container/Documents/backdrop-complete"
+    xcrun swiftc -framework AppKit BackdropProbePixels.swift -o build/backdrop-probe-pixels
+    build/backdrop-probe-pixels build/screens > build/screens/backdrop-pixel-report.json
+    cat build/screens/backdrop-pixel-report.json
+else
+    echo 'NOT COVERED: backdrop visual probe requires iOS 26 or newer. Existing host regression checks above still ran.'
+fi
