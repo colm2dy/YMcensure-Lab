@@ -286,9 +286,18 @@ static NSUInteger AddedGlassCount(UIView *v){
 - (void)checkBackgroundProbe {
     if(@available(iOS 26.0,*)){
         UIView *root=[[UIView alloc]initWithFrame:self.view.bounds];
-        UIColor *base=[UIColor colorWithRed:.25 green:.10 blue:.15 alpha:1];
+        // Real named nonlinear sRGB components, not inferred UIColor model.
+        CGColorSpaceRef sRGB=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGFloat rgba[]={.25,.10,.15,1};
+        CGColorRef cg=CGColorCreate(sRGB,rgba);
+        UIColor *base=[UIColor colorWithCGColor:cg];CGColorRelease(cg);CGColorSpaceRelease(sRGB);
         root.backgroundColor=base;
-        [self.view addSubview:root];
+        // The synthetic host explicitly owns the same space/components.
+        root.layer.backgroundColor=base.CGColor;
+        UIViewController *owner=[UIViewController new];owner.view=root;
+        [self addChildViewController:owner];[self.view addSubview:root];[owner didMoveToParentViewController:self];
+        UIWindow *window=root.window;
+        UIWindowScene *scene=window.windowScene;
         UIButton *host=[UIButton buttonWithType:UIButtonTypeSystem];
         host.frame=CGRectMake(10,10,60,60);
         [host setTitle:@"DEMO" forState:UIControlStateNormal];
@@ -299,10 +308,33 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSArray *children=root.subviews.copy,*layers=root.layer.sublayers.copy;
         CGRect hostFrame=host.frame;NSSet *targets=host.allTargets;
         NSCAssert(root.window.isKeyWindow&&root.window.windowScene.activationState==UISceneActivationStateForegroundActive,@"Probe needs a real foreground fixture");
-        NSCAssert(!YMCNativeGlassDiagnosticsAvailable()&&!YMCNativeGlassBackgroundProbeBegin(),@"Ordinary plist permitted backdrop probe");
+        NSCAssert(!YMCNativeGlassDiagnosticsAvailable()&&!YMCNativeGlassBackgroundProbeBegin(scene),@"Ordinary plist permitted backdrop probe");
         NSCAssert([root.layer.sublayers isEqualToArray:layers],@"Disabled probe wrote a layer");
         YMCNativeGlassTestBackgroundProbeEnable(YES);
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Synthetic diagnostic arm failed");
+        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(nil),@"Nil arming scene permitted");
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Synthetic diagnostic arm failed");
+        // Shared scene callback stops even before any player appearance.
+        YMCNativeGlassTestBackgroundProbeWindowResigned(window);
+        NSCAssert(YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==layers.count,@"Pre-appearance key handoff wrongly ended session");
+        YMCNativeGlassTestBackgroundProbeSceneDeactivated(scene);
+        NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==layers.count,@"Armed scene deactivation not respected");
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Rearm failed after scene departure");
+        YMCNativeGlassTestBackgroundProbeAppear(owner);
+        NSCAssert(root.layer.sublayers.count==layers.count+1,@"Synthetic owner appearance not admitted");
+        YMCNativeGlassTestBackgroundProbeDisappear([UIViewController new]);
+        NSCAssert(YMCNativeGlassBackgroundProbeRunning(),@"Unrelated owner stopped active session");
+        YMCNativeGlassTestBackgroundProbeDisappear(owner);
+        NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==layers.count,@"Owner departure left bottom layer");
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Rearm failed after owner departure");
+        YMCNativeGlassTestBackgroundProbeAppear(owner);
+        NSCAssert(root.layer.sublayers.count==layers.count+1,@"Synthetic owner appearance not admitted");
+        YMCNativeGlassTestBackgroundProbeWindowResigned([UIWindow new]);
+        NSCAssert(YMCNativeGlassBackgroundProbeRunning(),@"Unrelated window stopped active session");
+        [root removeFromSuperview]; // owner.view.window is now nil
+        YMCNativeGlassTestBackgroundProbeWindowResigned(window);
+        NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==layers.count,@"Captured-window departure after detachment left bottom layer");
+        [self.view addSubview:root];
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Synthetic diagnostic rearm failed");
         uint64_t oldGeneration=YMCNativeGlassTestBackgroundProbeGeneration();
         YMCNativeGlassTestBackgroundProbeReconcile(root);
         CAGradientLayer *gradient=(CAGradientLayer *)root.layer.sublayers.firstObject;
@@ -339,7 +371,7 @@ static NSUInteger AddedGlassCount(UIView *v){
         [other removeFromSuperview];
         YMCNativeGlassBackgroundProbeStop();
         NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&gradient.superlayer==nil&&root.layer.sublayers.count==1&&root.layer.sublayers.firstObject==host.layer,@"Stop did not remove only owned layer");
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Rearm failed");
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Rearm failed");
         uint64_t newGeneration=YMCNativeGlassTestBackgroundProbeGeneration();
         YMCNativeGlassTestBackgroundProbeReconcile(root);
         YMCNativeGlassTestBackgroundProbeExpire(oldGeneration);
@@ -348,10 +380,10 @@ static NSUInteger AddedGlassCount(UIView *v){
         NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==1,@"Expiry left layer");
         // Invalid root/background/visibility and accessibility priorities.
         CALayer *hostCustom=[CALayer layer];[root.layer insertSublayer:hostCustom atIndex:0];
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         NSCAssert(root.layer.sublayers.count==2&&root.layer.sublayers.firstObject==hostCustom,@"Custom host layer modified");
         [hostCustom removeFromSuperlayer];
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         CAGradientLayer *reordered=(CAGradientLayer *)root.layer.sublayers.firstObject;
         [root.layer insertSublayer:hostCustom atIndex:0]; // synthetic host adds below our layer
         YMCNativeGlassTestBackgroundProbeReconcile(root);
@@ -360,40 +392,68 @@ static NSUInteger AddedGlassCount(UIView *v){
         [hostCustom removeFromSuperlayer];
         GlassAXProbeRoot *customRoot=[[GlassAXProbeRoot alloc]initWithFrame:root.bounds];customRoot.backgroundColor=base;
         [self.view addSubview:customRoot];
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(customRoot);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(customRoot);
         NSCAssert(customRoot.layer.sublayers.count==0,@"Custom UIView root modified");
         [customRoot removeFromSuperview];
         root.backgroundColor=UIColor.clearColor;
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         NSCAssert(root.layer.sublayers.count==1&&[root.backgroundColor isEqual:UIColor.clearColor],@"Transparent root forced opaque");
-        root.backgroundColor=base;root.hidden=YES;
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        // Both the resolved public color and raw CALayer color must have the
+        // exact named nonlinear sRGB space/values. Reject explicit P3 and linear.
+        for(NSString *spaceName in @[(__bridge NSString *)kCGColorSpaceDisplayP3,(__bridge NSString *)kCGColorSpaceLinearSRGB]){
+            CGColorSpaceRef space=CGColorSpaceCreateWithName((__bridge CFStringRef)spaceName);
+            CGColorRef unsupported=CGColorCreate(space,rgba);
+            root.backgroundColor=[UIColor colorWithCGColor:unsupported];root.layer.backgroundColor=unsupported;
+            NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+            NSCAssert(root.layer.sublayers.count==1&&CGColorEqualToColor(root.layer.backgroundColor,unsupported),@"Unsupported color converted or altered");
+            CGColorRelease(unsupported);CGColorSpaceRelease(space);
+        }
+        root.backgroundColor=base;root.layer.backgroundColor=base.CGColor;
+        root.layer.opacity=.5;
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(root.layer.sublayers.count==1&&root.layer.opacity==.5,@"Direct layer opacity ignored or changed");
+        YMCNativeGlassBackgroundProbeStop();root.layer.opacity=1;
+        root.layer.mask=[CALayer layer];
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(root.layer.sublayers.count==1&&root.layer.mask!=nil,@"Layer mask ignored or changed");
+        YMCNativeGlassBackgroundProbeStop();root.layer.mask=nil;
+        root.superview.layer.sublayerTransform=CATransform3DMakeScale(.95,.95,1);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(root.layer.sublayers.count==1&&!CATransform3DIsIdentity(root.superview.layer.sublayerTransform),@"Ancestor transform ignored or changed");
+        YMCNativeGlassBackgroundProbeStop();root.superview.layer.sublayerTransform=CATransform3DIdentity;
+        UIView *clip=[[UIView alloc]initWithFrame:CGRectMake(original.origin.x,original.origin.y,original.size.width*.95,original.size.height)];
+        clip.clipsToBounds=YES;[self.view addSubview:clip];[clip addSubview:root];root.frame=original;
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(root.layer.sublayers.count==1&&clip.clipsToBounds,@"Clipped ancestor ignored or altered");
+        YMCNativeGlassBackgroundProbeStop();[self.view addSubview:root];[clip removeFromSuperview];root.frame=original;
+        root.hidden=YES;
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         NSCAssert(root.layer.sublayers.count==1,@"Hidden root modified");
         YMCNativeGlassBackgroundProbeStop();root.hidden=NO;
         root.frame=CGRectOffset(original,2*original.size.width,0);
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         NSCAssert(root.layer.sublayers.count==1,@"Offscreen root modified");
         YMCNativeGlassBackgroundProbeStop();root.frame=original;
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         root.hidden=YES;YMCNativeGlassTestBackgroundProbeReconcile(root);
         NSCAssert(root.layer.sublayers.count==1&&!YMCNativeGlassBackgroundProbeRunning(),@"Visibility departure left layer");root.hidden=NO;
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         YMCNativeGlassTestSetReduceTransparency(YES);
-        NSCAssert(root.layer.sublayers.count==1&&!YMCNativeGlassBackgroundProbeBegin(),@"Reduce Transparency left layer or permitted arm");
+        NSCAssert(root.layer.sublayers.count==1&&!YMCNativeGlassBackgroundProbeBegin(scene),@"Reduce Transparency left layer or permitted arm");
         YMCNativeGlassTestSetReduceTransparency(NO);
         YMCNativeGlassTestBackgroundProbeReduceMotion(YES);
-        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(),@"Reduce Motion permitted arm");
+        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(scene),@"Reduce Motion permitted arm");
         YMCNativeGlassTestBackgroundProbeReduceMotion(NO);
         YMCNativeGlassTestBackgroundProbeContrast(YES);
-        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(),@"Increase Contrast permitted arm");
+        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(scene),@"Increase Contrast permitted arm");
         YMCNativeGlassTestBackgroundProbeContrast(NO);
-        NSCAssert(YMCNativeGlassBackgroundProbeBegin(),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
+        NSCAssert(YMCNativeGlassBackgroundProbeBegin(scene),@"Arm failed");YMCNativeGlassTestBackgroundProbeReconcile(root);
         YMCSetNativeGlassEnabled(NO);
-        NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==1&&!YMCNativeGlassBackgroundProbeBegin(),@"Glass off left or permitted layer");
+        NSCAssert(!YMCNativeGlassBackgroundProbeRunning()&&root.layer.sublayers.count==1&&!YMCNativeGlassBackgroundProbeBegin(scene),@"Glass off left or permitted layer");
         YMCSetNativeGlassEnabled(YES);
-        [root removeFromSuperview];
+        [owner willMoveToParentViewController:nil];[root removeFromSuperview];[owner removeFromParentViewController];
         YMCNativeGlassTestBackgroundProbeEnable(NO);
-        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(),@"Ordinary gate remained open");
+        NSCAssert(!YMCNativeGlassBackgroundProbeBegin(scene),@"Ordinary gate remained open");
     }
 }
 - (void)completePreviewWithMode:(BOOL)after attempts:(NSUInteger)attempts {
@@ -406,7 +466,7 @@ static NSUInteger AddedGlassCount(UIView *v){
     if(after){YMCSetNativeGlassEnabled(YES);YMCNativeGlassStyleTree(self.view);}else YMCSetNativeGlassEnabled(NO);
     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/glass-test-passed"];
     [[NSFileManager defaultManager] createDirectoryAtPath:marker.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, exact scoped content class/viewport/AX evidence without reading text, fixed root/UIView-id coverage and capped AX retry, no insertion or unknown labels; diagnostic-only background probe bottom-layer ownership, covered/uncovered hit-test, same-luminance endpoints, resize, expire/rearm, root/visibility/accessibility and ordinary gates; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"PASS: original targets/actions/frames/titles/images, unknown control, restoration; verified player setting scope, repeat/shuffle/lyrics, disabled/selected, no timeline/custom image/nested lens, stale config material ownership; bounded exact row/AX diagnostics, 100 visits/99 getters, depth-14 array never enumerated, exact scoped content class/viewport/AX evidence without reading text, fixed root/UIView-id coverage and capped AX retry, no insertion or unknown labels; diagnostic-only background probe bottom-layer ownership, covered/uncovered hit-test, same-luminance named-sRGB endpoints, resize, expire/rearm, owner/window/armed-scene lifecycle, root/layer/ancestor/color/visibility/accessibility and ordinary gates; switch target, accessibility state/activation, label activation, disabled state and rapid taps; contrast roles, opaque matte fallback, native policy restore without changing preference; Dynamic Type font, multiline actions, pair and switch reflow, status chip; import status and busy button" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 - (void)viewDidAppear:(BOOL)animated{
     [super viewDidAppear:animated];if(self.ran)return;self.ran=YES;

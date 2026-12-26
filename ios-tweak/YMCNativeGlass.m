@@ -238,6 +238,8 @@ static uint64_t BackgroundProbeGeneration;
 static CFTimeInterval BackgroundProbeDeadline;
 static __weak UIViewController *BackgroundProbeOwner;
 static __weak UIView *BackgroundProbeRoot;
+static __weak UIWindowScene *BackgroundProbeArmingScene;
+static __weak UIWindow *BackgroundProbeAttachedWindow;
 static CAGradientLayer *BackgroundProbeLayer;
 static NSString *BackgroundProbeResult;
 #ifdef YMC_GLASS_TESTING
@@ -262,10 +264,10 @@ static void BackgroundProbeRemove(void){
     [CATransaction begin];[CATransaction setDisableActions:YES];
     [BackgroundProbeLayer removeFromSuperlayer];BackgroundProbeLayer=nil;
     [CATransaction commit];
-    BackgroundProbeRoot=nil;
+    BackgroundProbeRoot=nil;BackgroundProbeAttachedWindow=nil;
 }
 static void BackgroundProbeEnd(NSString *reason){
-    BackgroundProbeRemove();BackgroundProbeOwner=nil;
+    BackgroundProbeRemove();BackgroundProbeOwner=nil;BackgroundProbeArmingScene=nil;
     BackgroundProbeActive=NO;++BackgroundProbeGeneration;
     BackgroundProbeResult=reason;
 }
@@ -279,7 +281,7 @@ void YMCNativeGlassBackgroundProbeStop(void){
 static void BackgroundProbeExpireGeneration(uint64_t generation){
     if(BackgroundProbeActive&&generation==BackgroundProbeGeneration)BackgroundProbeEnd(@"Проба завершилась автоматически.");
 }
-BOOL YMCNativeGlassBackgroundProbeBegin(void){
+BOOL YMCNativeGlassBackgroundProbeBegin(UIWindowScene *scene){
     if(!NSThread.isMainThread)return NO;
     if(!BackgroundProbeAvailable()){
         if(YMCNativeGlassDiagnosticsAvailable())BackgroundProbeResult=@"Поддерживаемый контроллер плеера недоступен.";
@@ -290,7 +292,13 @@ BOOL YMCNativeGlassBackgroundProbeBegin(void){
         else BackgroundProbeResult=@"Стекло выключено либо включены уменьшение прозрачности, движения или усиленный контраст.";
         return NO;
     }
-    BackgroundProbeRemove();BackgroundProbeOwner=nil;
+    if(!scene||scene.activationState!=UISceneActivationStateForegroundActive||
+       ![UIApplication.sharedApplication.connectedScenes containsObject:scene]){
+        if(BackgroundProbeActive)BackgroundProbeEnd(@"Активная сцена недоступна.");
+        else BackgroundProbeResult=@"Активная сцена недоступна.";
+        return NO;
+    }
+    BackgroundProbeRemove();BackgroundProbeOwner=nil;BackgroundProbeArmingScene=scene;
     BackgroundProbeActive=YES;BackgroundProbeEverAttached=NO;
     BackgroundProbeResult=@"Ожидается новый показ штатного плеера.";
     BackgroundProbeDeadline=CACurrentMediaTime()+30;
@@ -306,20 +314,33 @@ NSString *YMCNativeGlassBackgroundProbeReport(void){
         BackgroundProbeResult?:@"Не запускалась.",
         BackgroundProbeEverAttached?@"да":@"нет"];
 }
+static BOOL BackgroundProbeFiniteRect(CGRect r){
+    return !CGRectIsEmpty(r)&&isfinite(r.size.width)&&isfinite(r.size.height)&&isfinite(r.origin.x)&&isfinite(r.origin.y);
+}
 static BOOL BackgroundProbeViewport(UIView *root){
     UIWindow *window=root.window;
-    if(!window||!window.isKeyWindow||window.windowLevel!=UIWindowLevelNormal||
-       window.windowScene.activationState!=UISceneActivationStateForegroundActive||!window.windowScene||
-       !CGAffineTransformIsIdentity(root.transform))return NO;
+    UIWindowScene *scene=BackgroundProbeArmingScene;
+    if(!scene||!window||window.windowScene!=scene||!window.isKeyWindow||window.windowLevel!=UIWindowLevelNormal||
+       scene.activationState!=UISceneActivationStateForegroundActive)return NO;
     UIView *a=root;NSUInteger depth=0;
     for(;a&&depth<=14;a=a.superview,depth++){
-        if(a.hidden||!isfinite(a.alpha)||a.alpha<.999)return NO;
+        CALayer *l=a.layer;
+        // Exact full opacity and identity transform at every ancestor.
+        // Opacity composes across ancestors; near-full converted bounds
+        // alone cannot establish visibility with a mask or transform.
+        if(a.hidden||a.alpha!=1||l.hidden||l.opacity!=1||l.mask||
+           !CGAffineTransformIsIdentity(a.transform)||!CATransform3DIsIdentity(l.transform)||
+           !CATransform3DIsIdentity(l.sublayerTransform))return NO;
+        if(a.clipsToBounds||l.masksToBounds){
+            CGRect projected=[root convertRect:root.bounds toView:a];
+            if(l.cornerRadius!=0||!BackgroundProbeFiniteRect(a.bounds)||!BackgroundProbeFiniteRect(projected)||
+               !CGRectContainsRect(a.bounds,projected))return NO;
+        }
         if(a==window)break;
     }
     if(a!=window)return NO;
     CGRect viewport=window.bounds,frame=[root convertRect:root.bounds toView:window];
-    if(CGRectIsEmpty(viewport)||CGRectIsEmpty(frame)||!isfinite(viewport.size.width)||!isfinite(viewport.size.height)||
-       !isfinite(frame.size.width)||!isfinite(frame.size.height)||!isfinite(frame.origin.x)||!isfinite(frame.origin.y))return NO;
+    if(!BackgroundProbeFiniteRect(viewport)||!BackgroundProbeFiniteRect(frame))return NO;
     CGRect overlap=CGRectIntersection(viewport,frame);
     return !CGRectIsNull(overlap)&&overlap.size.width>=.85*viewport.size.width&&overlap.size.height>=.85*viewport.size.height;
 }
@@ -328,7 +349,9 @@ static BOOL BackgroundProbeViewport(UIView *root){
 // closed. Never alter its backgroundColor or layer contents.
 static BOOL BackgroundProbePlainRoot(UIView *root){
     if(![root isMemberOfClass:UIView.class]||![root.layer isMemberOfClass:CALayer.class]||
-       root.layer.contents||root.layer.mask||root.layer.delegate!=(id)root)return NO;
+       root.layer.contents||root.layer.mask||root.layer.delegate!=(id)root||root.layer.cornerRadius!=0||
+       !CGRectEqualToRect(root.bounds,root.layer.bounds)||!CGRectEqualToRect(root.frame,root.layer.frame)||
+       !CGPointEqualToPoint(root.layer.anchorPoint,CGPointMake(.5,.5))||root.layer.anchorPointZ!=0)return NO;
     NSArray<UIView *> *children=root.subviews;
     NSArray<CALayer *> *layers=root.layer.sublayers?:@[];
     BOOL containsOurs=BackgroundProbeLayer&&BackgroundProbeLayer.superlayer==root.layer;
@@ -341,23 +364,41 @@ static BOOL BackgroundProbePlainRoot(UIView *root){
     return YES;
 }
 static double BackgroundProbeLinear(double x){return x<=.04045?x/12.92:pow((x+.055)/1.055,2.4);}
-static BOOL BackgroundProbeComponents(UIColor *color, CGFloat out[4]){
-    CGColorRef cg=color.CGColor;
+// 1 = named nonlinear sRGB, 2 = named nonlinear extended sRGB.
+// A finite RGB-model UIColor alone is not evidence of its primaries or
+// transfer curve. No conversion/guessing from P3, linear, gray or ICC.
+static NSUInteger BackgroundProbeComponents(CGColorRef cg, CGFloat out[4]){
     CGColorSpaceRef space=cg?CGColorGetColorSpace(cg):NULL;
-    if(!space||CGColorSpaceGetModel(space)!=kCGColorSpaceModelRGB)return NO;
-    CGFloat r=0,g=0,b=0,a=0;
-    if(![color getRed:&r green:&g blue:&b alpha:&a])return NO;
-    CGFloat components[]={r,g,b,a};
-    for(NSUInteger i=0;i<4;i++){if(!isfinite(components[i])||components[i]<0||components[i]>1)return NO;out[i]=components[i];}
-    return a==1;
+    if(!space||CGColorSpaceGetModel(space)!=kCGColorSpaceModelRGB||CGColorGetNumberOfComponents(cg)!=4)return 0;
+    CFStringRef name=CGColorSpaceCopyName(space);
+    NSUInteger kind=0;
+    if(name){
+        if(CFEqual(name,kCGColorSpaceSRGB))kind=1;
+        else if(CFEqual(name,kCGColorSpaceExtendedSRGB))kind=2;
+        CFRelease(name);
+    }
+    if(!kind)return 0;
+    CGColorSpaceRef canonical=CGColorSpaceCreateWithName(kind==1?kCGColorSpaceSRGB:kCGColorSpaceExtendedSRGB);
+    BOOL same=canonical&&CFEqual(space,canonical);
+    if(canonical)CGColorSpaceRelease(canonical);
+    if(!same)return 0;
+    const CGFloat *components=CGColorGetComponents(cg);
+    if(!components||components[3]!=1)return 0;
+    for(NSUInteger i=0;i<4;i++){
+        if(!isfinite(components[i])||components[i]<0||components[i]>1)return 0;
+        out[i]=components[i];
+    }
+    return kind;
 }
 static NSArray *BackgroundProbeColors(UIView *root){
     CGFloat rgba[4]={0},layerRGBA[4]={0};
     UIColor *resolved=[root.backgroundColor resolvedColorWithTraitCollection:root.traitCollection];
-    if(!BackgroundProbeComponents(resolved,rgba)||!root.layer.backgroundColor||
-       !BackgroundProbeComponents([UIColor colorWithCGColor:root.layer.backgroundColor],layerRGBA))return nil;
-    // Refuse ambiguous directly supplied layer backgrounds.
-    for(NSUInteger i=0;i<4;i++)if(fabs(rgba[i]-layerRGBA[i])>.001)return nil;
+    NSUInteger source=BackgroundProbeComponents(resolved.CGColor,rgba);
+    NSUInteger layer=BackgroundProbeComponents(root.layer.backgroundColor,layerRGBA);
+    if(!source||source!=layer)return nil;
+    // Refuse ambiguous directly supplied layer backgrounds, without SDR
+    // conversion or tolerant mismatches.
+    for(NSUInteger i=0;i<4;i++)if(rgba[i]!=layerRGBA[i])return nil;
     double r=BackgroundProbeLinear(rgba[0]),g=BackgroundProbeLinear(rgba[1]),b=BackgroundProbeLinear(rgba[2]);
     double y=.2126*r+.7152*g+.0722*b;
     if(MAX(MAX(r,g),b)-MIN(MIN(r,g),b)<.005)return nil; // no chroma to derive
@@ -378,12 +419,14 @@ static void BackgroundProbeReconcile(UIView *root){
     if(!BackgroundProbeActive)return;
     if(!YMCNativeGlassBackgroundProbeRunning()){BackgroundProbeEnd(@"Проба завершилась автоматически.");return;}
     if(!BackgroundProbeAllowed()){BackgroundProbeEnd(@"Системные параметры запретили пробу.");return;}
+    UIWindowScene *armed=BackgroundProbeArmingScene;
+    if(!armed||armed.activationState!=UISceneActivationStateForegroundActive){BackgroundProbeEnd(@"Сцена плеера перестала быть активной.");return;}
     if(!root||!BackgroundProbeViewport(root)){
         if(BackgroundProbeLayer)BackgroundProbeEnd(@"Плеер покинул допустимую область.");
         else BackgroundProbeResult=@"Плеер вне допустимой области окна.";
         return;
     }
-    if(BackgroundProbeRoot&&root!=BackgroundProbeRoot){
+    if(BackgroundProbeLayer&&(root!=BackgroundProbeRoot||root.window!=BackgroundProbeAttachedWindow)){
         BackgroundProbeEnd(@"Контейнер плеера изменился.");return;
     }
     if(BackgroundProbeLayer&&BackgroundProbeLayer.superlayer!=root.layer){
@@ -400,7 +443,7 @@ static void BackgroundProbeReconcile(UIView *root){
         BackgroundProbeLayer.startPoint=CGPointMake(0,0);
         BackgroundProbeLayer.endPoint=CGPointMake(1,1);
         BackgroundProbeLayer.zPosition=0;
-        BackgroundProbeRoot=root;
+        BackgroundProbeRoot=root;BackgroundProbeAttachedWindow=root.window;
         [root.layer insertSublayer:BackgroundProbeLayer atIndex:0];
         BackgroundProbeEverAttached=YES;
     }
@@ -413,7 +456,8 @@ static BOOL IsBackgroundProbeControllerName(NSString *name){
     return [name isEqualToString:@"MusicPlayerLandingMaple.PlayerViewController"];
 }
 static void BackgroundProbeAppeared(UIViewController *owner){
-    if(!YMCNativeGlassBackgroundProbeRunning()||!owner.isViewLoaded)return;
+    if(!YMCNativeGlassBackgroundProbeRunning()||!owner.isViewLoaded||!BackgroundProbeArmingScene||
+       owner.view.window.windowScene!=BackgroundProbeArmingScene)return;
     if(BackgroundProbeOwner&&BackgroundProbeOwner!=owner){BackgroundProbeEnd(@"Контейнер плеера изменился.");return;}
     BackgroundProbeOwner=owner;
     BackgroundProbeReconcile(owner.view);
@@ -422,7 +466,17 @@ static void BackgroundProbeDidLayout(UIViewController *owner){
     if(BackgroundProbeOwner==owner&&owner.isViewLoaded)BackgroundProbeReconcile(owner.view);
 }
 static void BackgroundProbeWillDisappear(UIViewController *owner){
-    if(BackgroundProbeOwner==owner)BackgroundProbeEnd(@"Штатный плеер закрыт.");
+    if(owner&&BackgroundProbeOwner==owner)BackgroundProbeEnd(@"Штатный плеер закрыт.");
+}
+static void BackgroundProbeWindowResigned(UIWindow *window){
+    // Compare the captured attached key-window, not the owner's current
+    // (possibly already nil) view.window. Overlay handoff while awaiting a
+    // same-scene appearance is allowed because no key-window is attached.
+    if(BackgroundProbeActive&&window&&window==BackgroundProbeAttachedWindow)BackgroundProbeEnd(@"Окно плеера перестало быть активным.");
+}
+static void BackgroundProbeSceneDeactivated(UIScene *scene){
+    // The verified arming scene is known before any player appearance.
+    if(BackgroundProbeActive&&scene&&scene==BackgroundProbeArmingScene)BackgroundProbeEnd(@"Сцена плеера перестала быть активной.");
 }
 BOOL YMCNativeGlassDiagnosticsBegin(void){
     if(!NSThread.isMainThread)return NO;
@@ -863,6 +917,10 @@ void YMCNativeGlassTestBackgroundProbeEnable(BOOL enable){
     BackgroundProbeTestGate=enable;BackgroundProbeTestReduced=enable?0:-1;BackgroundProbeTestContrast=enable?0:-1;
 }
 void YMCNativeGlassTestBackgroundProbeReconcile(UIView *root){if(BackgroundProbeTestGate)BackgroundProbeReconcile(root);}
+void YMCNativeGlassTestBackgroundProbeAppear(UIViewController *owner){if(BackgroundProbeTestGate)BackgroundProbeAppeared(owner);}
+void YMCNativeGlassTestBackgroundProbeDisappear(UIViewController *owner){if(BackgroundProbeTestGate)BackgroundProbeWillDisappear(owner);}
+void YMCNativeGlassTestBackgroundProbeWindowResigned(UIWindow *window){if(BackgroundProbeTestGate)BackgroundProbeWindowResigned(window);}
+void YMCNativeGlassTestBackgroundProbeSceneDeactivated(UIScene *scene){if(BackgroundProbeTestGate)BackgroundProbeSceneDeactivated(scene);}
 void YMCNativeGlassTestBackgroundProbeReduceMotion(BOOL reduced){
     BackgroundProbeTestReduced=reduced?1:0;
     if(reduced&&BackgroundProbeActive)BackgroundProbeEnd(@"Системные параметры запретили пробу.");
@@ -949,12 +1007,10 @@ void YMCNativeGlassInstall(void (^logger)(NSString *)){
                     if(BackgroundProbeActive&&!BackgroundProbeAllowed())BackgroundProbeEnd(@"Системные параметры запретили пробу.");
                 }];
             [nc addObserverForName:UIWindowDidResignKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
-                UIWindow *window=BackgroundProbeOwner.viewIfLoaded.window;
-                if(BackgroundProbeActive&&window&&event.object==window)BackgroundProbeEnd(@"Окно плеера перестало быть активным.");
+                BackgroundProbeWindowResigned(event.object);
             }];
             [nc addObserverForName:UISceneWillDeactivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
-                UIWindowScene *scene=BackgroundProbeOwner.viewIfLoaded.window.windowScene;
-                if(BackgroundProbeActive&&scene&&event.object==scene)BackgroundProbeEnd(@"Сцена плеера перестала быть активной.");
+                BackgroundProbeSceneDeactivated(event.object);
             }];
         }
         HookController(@"MusicWaveScreenMaple.WaveScreenViewController");

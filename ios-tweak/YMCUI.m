@@ -1024,7 +1024,7 @@ static void ShowBackgroundProbeDialog(void) {
         if(consumed)return;consumed=YES;
         if(i!=1||!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
         if(running)YMCNativeGlassBackgroundProbeStop();
-        else if(YMCNativeGlassBackgroundProbeBegin()){SetSheetOpen(NO);return;}
+        else if(YMCNativeGlassBackgroundProbeBegin(window.windowScene)){SetSheetOpen(NO);return;}
         ShowDialog(@"Проба фона A/B",YMCNativeGlassBackgroundProbeReport(),nil,@[@"Закрыть"],nil);
     });
     serial=gDialogPresentationSerial;
