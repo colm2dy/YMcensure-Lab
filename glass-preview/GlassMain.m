@@ -624,6 +624,7 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
 }
 - (void)awaitBackdropAck:(NSUInteger)stage deadline:(CFTimeInterval)deadline {
     NSString *name=@[@"off-before",@"on",@"off-after"][stage];
+    NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop capture handshake expired");
     if([[NSFileManager defaultManager] fileExistsAtPath:[self backdropCapturePath:[name stringByAppendingString:@".ack"]]]){
         // Recheck the same state and hit/actions after actual full-window capture.
         [self backdropCaptureMetadata:stage];
@@ -633,7 +634,6 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
         NSCAssert([@"PASS same-window backdrop off/on/off with original native fixture controls" writeToFile:[self backdropCapturePath:@"complete"] atomically:YES encoding:NSUTF8StringEncoding error:&error],@"Backdrop completion marker failed: %@",error);
         return;
     }
-    NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop capture handshake expired");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self awaitBackdropAck:stage deadline:deadline];});
 }
 - (void)startBackdropCaptureWhenForeground:(CFTimeInterval)deadline {

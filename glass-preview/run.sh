@@ -121,6 +121,13 @@ if [[ "$capture_supported" == yes ]]; then
         # Do not advance the actual UIKit fixture until the accepted
         # full-window screenshot has been sampled and retained.
         touch "$container/Documents/backdrop-$stage.ack"
+        # Publishing the acknowledgment can itself be delayed on a busy runner.
+        if (( SECONDS >= stage_deadline )); then
+            rm -f "$container/Documents/backdrop-$stage.ack"
+            printf '{"result":"FAIL","stage":"%s","reason":"Acknowledgment publication exceeded bounded stage."}\n' "$stage" > "build/screens/backdrop-$stage-not-settled.json"
+            xcrun simctl terminate "$udid" "$bundle" || true
+            exit 1
+        fi
     done
     for i in {1..50}; do [[ -s "$container/Documents/backdrop-complete" ]] && break; sleep .2; done
     if [[ ! -s "$container/Documents/backdrop-complete" ]]; then
