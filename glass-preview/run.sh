@@ -4,6 +4,8 @@ cd "$(dirname "$0")"
 # Clear prior backdrop artifacts before any build/runtime or test failure
 # can expose them as fresh evidence in an always-uploaded summary.
 mkdir -p build/screens
+# Original baseline captures must also never be stale on a failed run.
+rm -f build/screens/before.png build/screens/after.png
 for stage in off-before on off-after; do
     rm -f "build/screens/backdrop-$stage.png" "build/screens/backdrop-$stage.json" "build/screens/backdrop-$stage-not-settled.json"
     for attempt in 1 2 3; do
@@ -41,6 +43,10 @@ for name in before after; do
     cat "$container/Documents/glass-test-passed"
     sleep 2
     xcrun simctl io "$udid" screenshot "build/screens/$name.png"
+    if [[ ! -s "build/screens/$name.png" ]]; then
+        echo "Original host $name screenshot is missing or empty"
+        exit 1
+    fi
 done
 
 # One further SAME-process capture on iOS 26+: a synthetic ordinary host
