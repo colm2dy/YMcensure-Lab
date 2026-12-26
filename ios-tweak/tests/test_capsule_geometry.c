@@ -31,5 +31,30 @@ int main(void) {
         z=YMCCapsuleMeasure(q,250,84,true,true);
         fits(q,z,YMCCapsulePlace(q,z.width,z.height,0,0,1));
     }
+    // Large text: keep the original closed target, but size an expanded
+    // reading lens around the actual measured line(s) and optional chip.
+    YMCCapsuleSize line=YMCCapsuleReadingSize(a,121.2,45.1,74,true);
+    assert(line.height==54 && line.labelWidth==122 && line.showBadge);
+    assert(line.width==36+122+10+74+27);
+    fits(a,line,YMCCapsulePlace(a,line.width,line.height,1e6,1e6,1));
+    YMCCapsuleSize two=YMCCapsuleReadingSize(a,220,89,85,true);
+    assert(two.height==97 && two.width==49+220+49 && !two.showBadge);
+    assert(YMCCapsuleReadingWidth(a,97)==385-98);
+    assert(YMCCapsuleReadingSize(a,999,44,0,false).width==0);
+    assert(YMCCapsuleReadingSize(a,20,999,0,false).width==0);
+    assert(YMCCapsuleReadingSize(a,NAN,30,0,false).width==0);
+    assert(YMCCapsuleReadingSize(a,30,INFINITY,0,false).width==0);
+    for(int w=0;w<900;w+=11)for(int h=0;h<850;h+=37){
+        YMCCapsuleArea q=YMCCapsuleAvailableArea(w,h,47,47,44,34);
+        YMCCapsuleSize m=YMCCapsuleReadingSize(q,129.25,69.5,84,true);
+        if(m.width){
+            assert(m.labelWidth==130 && m.height>=78);
+            assert(YMCCapsuleReadingLeading(m.height)+m.labelWidth<=m.width);
+            fits(q,m,YMCCapsulePlace(q,m.width,m.height,1e9,-1e9,0));
+        }else{
+            m=YMCCapsuleMeasure(q,0,0,false,true);
+            assert(m.width<=44 && m.height<=44 && !m.showBadge);
+        }
+    }
     puts("Capsule geometry: safe area, dock, narrow display, and invalid saved position OK");
 }

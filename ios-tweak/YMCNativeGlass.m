@@ -736,7 +736,8 @@ static void Restore(UIView *v){
         }
     }
     if(s.backgroundEffectView&&EffectMatches(s.backgroundEffectView.effect,s.appliedEffect))s.backgroundEffectView.effect=s.oldEffect;
-    [s.added removeFromSuperview];
+    // Never detach an overlay the host has already moved into a different owner.
+    if(s.added.superview==v)[s.added removeFromSuperview];
     if(s.clearedBackground&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=s.oldBackground;
     objc_setAssociatedObject(v,&kStyleState,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -771,6 +772,11 @@ static void YMCStyleNativeControl(UIView *v){
         YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
         if(state){
             if(state.added){
+                // UIKit may rebuild a button's background hierarchy. A strong
+                // reference is not proof our clipped material still backs v.
+                // Relinquish this pass instead of resizing a detached (or
+                // reparented) view and leaving the button's native fill clear.
+                if(state.added.superview!=v){NoteOutcome(identifier,YMCGlassOutcomeHostChanged);Restore(v);return;}
                 if(ExistingGlass(v,state.added,0)){NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);Restore(v);return;}
                 if(state.configuredButton){
                     UIButton *button=(UIButton *)v;

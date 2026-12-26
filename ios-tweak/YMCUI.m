@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#include <float.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
@@ -132,7 +133,12 @@ static BOOL RecentSubstitution(void) { return gLastSubDate && -[gLastSubDate tim
 }
 - (void)adjustAccessibilityBy:(float)step {
     if(!self.enabled)return;
-    float next=MIN(self.maximumValue,MAX(self.minimumValue,self.value+step*(self.maximumValue-self.minimumValue)));
+    float span=self.maximumValue-self.minimumValue;
+    float next=MIN(self.maximumValue,MAX(self.minimumValue,self.value+step*span));
+    // Repeated Float32 AX steps can land one rounding error short of an
+    // endpoint. Snap only at the approached bound, never on a finger drag.
+    if(step<0 && next-self.minimumValue<=FLT_EPSILON*span)next=self.minimumValue;
+    else if(step>0 && self.maximumValue-next<=FLT_EPSILON*span)next=self.maximumValue;
     if(next==self.value)return;
     [self setValue:next animated:NO];
     [self sendActionsForControlEvents:UIControlEventValueChanged];
@@ -153,9 +159,14 @@ static UILabel *gPillLabel;
 static M3Chip *gBadge;
 static UIView *gScrim;
 static UIVisualEffectView *gSheet, *gStatusCard;
+// Existing close action lives above (never over) the scrolling content.
+static UIView *gSheetChrome;
+static UIButton *gSheetCloseButton;
+static NSLayoutConstraint *gSheetStackTop;
 static UIScrollView *gScroll;
 static UIStackView *gStack;
 static UILabel *gStatusTitle, *gStatusSub, *gSheetTitle;
+static UILabel *gRefreshNotice;
 static UILabel *gAnalyticsCountLabel, *gAnalyticsScopeLabel, *gPanelTransparencyHint, *gPanelTransparencyTitle, *gPanelTransparencyValue;
 static UIStackView *gPanelTransparencyHeader;
 static YMCPanelTransparencySlider *gPanelTransparencySlider;
@@ -249,6 +260,10 @@ static NSString *ListDiagnosticStatusLine(NSInteger count,BOOL hadResult,BOOL ha
     return [NSString stringWithFormat:@"✓ Список замен получен: %ld записей. Это не подтверждает воспроизведение.",(long)count];
 }
 
+static NSString *SubstitutionDiagnosticLine(NSInteger count) {
+    return [NSString stringWithFormat:@"Отмечено подмен за этот запуск: %ld. Счётчик не подтверждает воспроизведение.",(long)count];
+}
+
 static UIColor *KindDot(YMCSheetStatus kind) {
     switch(kind){
         case YMCSheetStatusReady:return M3(@"good");
@@ -328,6 +343,17 @@ static void SetPillFrame(CGRect frame) {
     gPillHost.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:gPillHost.bounds cornerRadius:radius].CGPath;
 }
 
+static void UpdatePillPulse(YMCSheetStatus k,BOOL compact) {
+    BOOL pulseAllowed = !compact && k==YMCSheetStatusReady && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
+    if (pulseAllowed && ![gDot.layer animationForKey:@"pulse"]) {
+        CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        pulse.fromValue = @1; pulse.toValue = @1.55;
+        pulse.duration = 1.1; pulse.autoreverses = YES; pulse.repeatCount = HUGE_VALF;
+        pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [gDot.layer addAnimation:pulse forKey:@"pulse"];
+    } else if (!pulseAllowed) [gDot.layer removeAnimationForKey:@"pulse"];
+}
+
 static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
     NSString *word; YMCSheetStatus k=StatusKind(&word);
@@ -336,35 +362,65 @@ static void LayoutPill(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger dock = [ud integerForKey:kDockKey];
     BOOL collapsed = dock != 0 && !gPillExpanded;
-    // Keep the compact glyph steady; preserve the expanded dot's pulse and
-    // the existing Reduce Motion/VoiceOver policy. A drag retains its layout.
-    BOOL compactLayout=gPillDragging?gPillLabel.hidden:collapsed;
-    BOOL pulseAllowed = !compactLayout && k==YMCSheetStatusReady && !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsVoiceOverRunning();
-    if (pulseAllowed && ![gDot.layer animationForKey:@"pulse"]) {
-        CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        pulse.fromValue = @1; pulse.toValue = @1.55;
-        pulse.duration = 1.1; pulse.autoreverses = YES; pulse.repeatCount = HUGE_VALF;
-        pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [gDot.layer addAnimation:pulse forKey:@"pulse"];
-    } else if (!pulseAllowed) [gDot.layer removeAnimationForKey:@"pulse"];
-    // Status can change while a pan is in progress. Do not snap back to the saved frame.
-    if (gPillDragging) return;
-    gPillLabel.text = [NSString stringWithFormat:@"YMcensure · %@", word];
+    // Keep the frame and the presentation that the user actually grabbed.
+    if(gPillDragging){UpdatePillPulse(k,gPillLabel.hidden);return;}
+    NSString *full=[NSString stringWithFormat:@"YMcensure · %@",word];
     BOOL badge = !gSafeMode && YMCEnabled() && (gCurrentTid!=nil || RecentSubstitution());
     gPillHost.accessibilityValue = badge ? [word stringByAppendingString:@", оригинал"] : word;
     gPillHost.accessibilityHint = collapsed ? @"Развернуть индикатор" : @"Открыть настройки мода";
     CGRect b = gRoot.view.bounds;
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
     YMCCapsuleArea area = YMCCapsuleAvailableArea(b.size.width, b.size.height, si.left, si.right, si.top, si.bottom);
-    CGSize ls = [gPillLabel sizeThatFits:CGSizeMake(300, 24)];
     CGSize bs = badge ? [gBadge sizeThatFits:CGSizeZero] : CGSizeZero;
-    YMCCapsuleSize size = YMCCapsuleMeasure(area, ceil(ls.width), ceil(bs.width), badge, collapsed);
-    CGFloat cy = size.height / 2;
-    LayoutPillIndicator(size,collapsed);
-    gPillLabel.frame = CGRectMake(36, cy-12, size.labelWidth, 24);
-    gBadge.frame = CGRectMake(46+size.labelWidth, cy-12, bs.width, 24);
-    gPillLabel.hidden = collapsed;
-    gBadge.hidden = collapsed || !size.showBadge;
+    UIFont *base=M3Font(@"labelLarge"), *scaled=M3SettingsFont(@"labelLarge",gPill.traitCollection);
+    BOOL larger=scaled.pointSize>base.pointSize+.01, compact=collapsed, wrap=NO;
+    UIFont *font=larger?scaled:base;
+    if(![gPillLabel.font isEqual:font])gPillLabel.font=font;
+    NSString *shown=full;
+    CGFloat labelX=36,labelH=24;
+    YMCCapsuleSize size={0};
+    if(larger&&!collapsed){
+        // Measure offscreen. Repeated redraws must not toggle the live label
+        // through unsuccessful candidates, which would dirty its layout again.
+        UILabel *measure=[UILabel new];measure.font=font;
+        for(NSString *candidate in @[full,word]){
+            measure.text=candidate;
+            CGSize need=[measure sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)];
+            size=YMCCapsuleReadingSize(area,need.width,need.height,bs.width,badge);
+            if(size.width>0){shown=candidate;labelH=ceil(need.height);break;}
+        }
+        if(!size.width){
+            CGFloat maxTextH=ceil(2*font.lineHeight)+1;
+            CGFloat width=floor(YMCCapsuleReadingWidth(area,MAX(44,maxTextH+8)));
+            if(width>0){
+                measure.text=word;measure.numberOfLines=0;measure.lineBreakMode=NSLineBreakByWordWrapping;
+                CGSize need=[measure sizeThatFits:CGSizeMake(width,CGFLOAT_MAX)];
+                if(ceil(need.width)<=width&&ceil(need.height)<=maxTextH){
+                    // Retain the width used to measure wrapping; shrinking to
+                    // the measured ink width could lay out a different line.
+                    size=YMCCapsuleReadingSize(area,width,need.height,bs.width,badge);
+                    if(size.width>0){shown=word;labelH=ceil(need.height);wrap=YES;}
+                }
+            }
+        }
+        if(size.width>0)labelX=YMCCapsuleReadingLeading(size.height);
+        else compact=YES;
+    }
+    if(![gPillLabel.text isEqualToString:shown])gPillLabel.text=shown;
+    if(gPillLabel.numberOfLines!=(wrap?0:1))gPillLabel.numberOfLines=wrap?0:1;
+    NSLineBreakMode mode=wrap?NSLineBreakByWordWrapping:NSLineBreakByTruncatingTail;
+    if(gPillLabel.lineBreakMode!=mode)gPillLabel.lineBreakMode=mode;
+    if(compact||!larger){
+        CGSize ls=compact?CGSizeZero:[gPillLabel sizeThatFits:CGSizeMake(300,24)];
+        size=YMCCapsuleMeasure(area,ceil(ls.width),ceil(bs.width),badge,compact);
+    }
+    CGFloat cy=size.height/2;
+    UpdatePillPulse(k,compact);
+    LayoutPillIndicator(size,compact);
+    gPillLabel.frame=CGRectMake(labelX,cy-labelH/2,size.labelWidth,labelH);
+    gBadge.frame=CGRectMake(labelX+10+size.labelWidth,cy-12,bs.width,24);
+    gPillLabel.hidden=compact;
+    gBadge.hidden=compact||!size.showBadge;
     CGPoint pos = CGPointMake(12, si.top + 6);
     NSArray *saved = [ud arrayForKey:kPosKey];
     if (saved.count == 2 && [saved[0] respondsToSelector:@selector(doubleValue)] && [saved[1] respondsToSelector:@selector(doubleValue)]) {
@@ -529,13 +585,22 @@ static void LayoutSheet(void) {
     // column on wider screens without changing the order of the controls.
     CGFloat scrollWidth = MIN(600, MAX(1, w - si.left - si.right));
     CGFloat scrollX = si.left + MAX(0, w - si.left - si.right - scrollWidth)/2;
-    gScroll.frame = CGRectMake(scrollX,0,scrollWidth,gScroll.bounds.size.height);
+    CGFloat maxHeight = MAX(1, MIN(H * 0.88, H - si.top - 8));
+    const CGFloat chromeHeight=52;
+    // Very short resizable windows must not lose their scrolling viewport.
+    // In that case this same strip scrolls at the top, like the old header.
+    BOOL pinned=maxHeight>=chromeHeight+si.bottom+44;
+    UIView *chromeParent=pinned?gSheet.contentView:gScroll;
+    if(gSheetChrome.superview!=chromeParent)[chromeParent addSubview:gSheetChrome];
+    CGFloat stackTop=pinned?12:chromeHeight+12;
+    if(gSheetStackTop.constant!=stackTop)gSheetStackTop.constant=stackTop;
+    gScroll.frame = CGRectMake(scrollX,gScroll.frame.origin.y,scrollWidth,gScroll.bounds.size.height);
     UITraitCollection *traits=gRoot.traitCollection;
     CGFloat contentWidth=MAX(1,scrollWidth-48), groupWidth=MAX(1,contentWidth-36);
     LayoutPanelTransparency(contentWidth,traits);
     BOOL accessibility=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
     for(M3Button *button in gSettingsButtons) [button fitSettingsWidth:groupWidth traits:traits];
-    [gSettingsAuthor fitSettingsWidth:MAX(1,contentWidth-56) traits:traits];
+    [gSettingsAuthor fitSettingsWidth:contentWidth traits:traits];
     [gSettingsChannel fitSettingsWidth:contentWidth traits:traits];
     for(UIStackView *pair in gSettingsPairs) M3FitSettingsPair(pair,groupWidth,traits);
     for(UIStackView *row in gSettingsSwitchRows) M3FitSettingsSwitchRow(row,accessibility);
@@ -555,11 +620,14 @@ static void LayoutSheet(void) {
     CGSize fit = [gStack systemLayoutSizeFittingSize:CGSizeMake(MAX(1,scrollWidth-48), 0)
                        withHorizontalFittingPriority:UILayoutPriorityRequired
                              verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat maxHeight = MAX(1, MIN(H * 0.88, H - si.top - 8));
-    CGFloat h = MIN(fit.height + 12 + 24 + si.bottom, maxHeight);
+    // Pin only the existing 44pt close button and decorative grabber.
+    // The title and author still scroll at large Dynamic Type sizes.
+    CGFloat h = MIN(chromeHeight + fit.height + 12 + 24 + si.bottom, maxHeight);
     gSheet.bounds = CGRectMake(0, 0, w, h);
     gSheet.center = CGPointMake(w / 2, gSheetOpen ? H - h / 2 : H + h / 2);
-    gScroll.frame = CGRectMake(scrollX, 0, scrollWidth, h);
+    CGFloat pinnedHeight=pinned?chromeHeight:0;
+    gSheetChrome.frame = CGRectMake(pinned?scrollX:0,0,scrollWidth,chromeHeight);
+    gScroll.frame = CGRectMake(scrollX,pinnedHeight,scrollWidth,MAX(0,h-pinnedHeight));
     gScroll.contentInset = UIEdgeInsetsMake(0, 0, si.bottom, 0);
 }
 
@@ -606,17 +674,32 @@ static void Redraw(void) {
 // Never ask VoiceOver to focus an offscreen settings element: doing so
 // can scroll the underlying panel away from the user's current location.
 static BOOL VisibleSheetFocus(UIView *view) {
-    if(!view||!gWindow||view.window!=gWindow||!gScroll||![view isDescendantOfView:gScroll]||
+    if(!view||!gWindow||view.window!=gWindow||!gSheet||!gScroll||
         !view.isAccessibilityElement||([view isKindOfClass:UIControl.class]&&!((UIControl *)view).enabled))return NO;
+    BOOL inScroll=[view isDescendantOfView:gScroll];
+    // Outside the scroll view, only this sheet's one known pinned close
+    // action qualifies. Its inline fallback follows the normal scroll path.
+    BOOL pinnedClose=view==gSheetCloseButton&&view.superview==gSheetChrome&&
+        gSheetChrome.superview==gSheet.contentView;
+    if(!inScroll&&!pinnedClose)return NO;
     for(UIView *v=view;v;v=v.superview){
         // accessibilityElementsHidden hides descendants, not an accessible
         // element itself (a custom control may intentionally hide its parts).
         if(v.hidden||v.alpha<.05||(v!=view&&v.accessibilityElementsHidden))return NO;
         if(v==gSheet)break;
     }
-    CGRect frame=[view convertRect:view.bounds toView:gScroll];
-    CGRect viewport=UIEdgeInsetsInsetRect(gScroll.bounds,gScroll.adjustedContentInset);
-    return !CGRectIsEmpty(frame)&&CGRectContainsRect(CGRectInset(viewport,-.5,-.5),frame);
+    if(inScroll){
+        CGRect frame=[view convertRect:view.bounds toView:gScroll];
+        CGRect viewport=UIEdgeInsetsInsetRect(gScroll.bounds,gScroll.adjustedContentInset);
+        return !CGRectIsEmpty(frame)&&CGRectContainsRect(CGRectInset(viewport,-.5,-.5),frame);
+    }
+    CGRect frame=[view convertRect:view.bounds toView:gWindow];
+    CGRect strip=[gSheetChrome convertRect:gSheetChrome.bounds toView:gWindow];
+    CGRect sheet=[gSheet convertRect:gSheet.bounds toView:gWindow];
+    CGRect safe=[gRoot.view convertRect:gRoot.view.safeAreaLayoutGuide.layoutFrame toView:gWindow];
+    CGRect viewport=CGRectIntersection(CGRectIntersection(strip,sheet),CGRectIntersection(safe,gWindow.bounds));
+    return !CGRectIsEmpty(frame)&&!CGRectIsEmpty(viewport)&&
+        CGRectContainsRect(CGRectInset(viewport,-.5,-.5),frame);
 }
 static void RememberDialogReturnFocus(UIView *source) {
     gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
@@ -641,7 +724,9 @@ static UIView *UnderlyingFocusTarget(void) {
         UIView *origin=gDialogReturnFocus;
         if(gDialogReturnWindow==gWindow&&gDialogReturnGeneration==gSheetTransitionGeneration&&VisibleSheetFocus(origin))return origin;
         if(VisibleSheetFocus(gSheetTitle))return gSheetTitle;
-        return FirstVisibleSheetFocus(gStack,YES)?:FirstVisibleSheetFocus(gStack,NO);
+        UIView *visible=FirstVisibleSheetFocus(gStack,YES)?:FirstVisibleSheetFocus(gStack,NO);
+        if(visible)return visible;
+        return VisibleSheetFocus(gSheetCloseButton)?gSheetCloseButton:nil;
     }
     if(!gSheetOpen&&gSheet.hidden&&!gPillHost.accessibilityElementsHidden)return gPillHost;
     return nil;
@@ -658,6 +743,7 @@ static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
     if(!open){
         gScrim.hidden=YES;gSheet.hidden=YES;
         gSheet.accessibilityViewIsModal=NO;
+        gRefreshNotice.hidden=YES;gRefreshNotice.text=nil;
         gPillHost.accessibilityElementsHidden=gDlg!=nil;
         // Only the completion for the latest close may resume the delay.
         SchedulePillCollapse();
@@ -1179,10 +1265,23 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
 }
 - (void)refresh {
-    if (gRefresh) gRefresh();
+    // This void handler has no request identity or completion contract.
+    // Present only a receipt of this local action, not a fabricated load state.
+    UILabel *notice=gRefreshNotice;
+    uint64_t generation=gSheetTransitionGeneration;
+    void (^handler)(void)=gRefresh;
+    if(handler)handler();
     YMCLogExt(@"ручное обновление списка");
     UIImpactFeedbackGenerator *g = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [g impactOccurred];
+    if(!notice||notice!=gRefreshNotice||generation!=gSheetTransitionGeneration||
+       !gSheetOpen||gSheet.hidden||notice.window!=gWindow)return;
+    notice.text=handler?@"Команда обновления передана. Последний результат — в карточке состояния."
+                       :@"Обновление недоступно в этом запуске.";
+    notice.hidden=NO;
+    [UIView performWithoutAnimation:^{LayoutSheet();}];
+    if(UnderlyingFocusTarget()&&UIAccessibilityIsVoiceOverRunning())
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,notice.text);
 }
 - (void)shareLog {
     if(!NSThread.isMainThread||gLogShareBusy||
@@ -1262,7 +1361,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
         NSInteger api = [dg[@"apiSeen"] integerValue], fi = [dg[@"fileInfoSeen"] integerValue];
         [L addObject:api > 0 ? [NSString stringWithFormat:@"✓ Запросы к API идут через мод: %ld", (long)api]
                              : @"! Пока не было запросов к API. Откройте любую страницу в приложении"];
-        if (subs > 0) [L addObject:[NSString stringWithFormat:@"✓ Подмена звука сработала %ld раз за запуск", (long)subs]];
+        if (subs > 0) [L addObject:SubstitutionDiagnosticLine(subs)];
         else if (fi > 0) [L addObject:[NSString stringWithFormat:@"! Запросов звука: %ld, подмен пока нет. Включите трек из списка", (long)fi]];
         else [L addObject:@"! Запросов звука ещё не было. Включите любой трек"];
         [L addObject:ph ? @"✓ Перехват плеера включён" : @"✗ Перехват плеера не включился"];
@@ -1806,8 +1905,8 @@ static void ResetOverlayForRebuild(void) {
     // continues to service the new hierarchy.
     gWindow=nil;gRoot=nil;gPillHost=nil;gPill=nil;gDot=nil;gPillLabel=nil;gBadge=nil;
     gPillBrand=nil;gPillStateSymbol=nil;gPillStateSymbolName=nil;
-    gScrim=nil;gSheet=nil;gStatusCard=nil;gScroll=nil;gStack=nil;
-    gStatusTitle=nil;gStatusSub=nil;gSheetTitle=nil;
+    gScrim=nil;gSheet=nil;gStatusCard=nil;gSheetChrome=nil;gSheetCloseButton=nil;gSheetStackTop=nil;gScroll=nil;gStack=nil;
+    gStatusTitle=nil;gStatusSub=nil;gSheetTitle=nil;gRefreshNotice=nil;
     gAnalyticsCountLabel=nil;gAnalyticsScopeLabel=nil;
     gPanelTransparencyHint=nil;gPanelTransparencyTitle=nil;gPanelTransparencyValue=nil;
     gPanelTransparencyHeader=nil;gPanelTransparencySlider=nil;
@@ -1881,13 +1980,17 @@ static void BuildUI(UIWindowScene *scene) {
     [gSheet.contentView addSubview:gScroll];
     [gRoot.view addSubview:gSheet];
 
-    // ручка листа
-    UIView *handle = [UIView new]; handle.backgroundColor = M3(@"outlineVariant"); handle.layer.cornerRadius = 2;
-    UIView *handleBox = [UIView new]; handle.translatesAutoresizingMaskIntoConstraints = NO; [handleBox addSubview:handle];
+    // A clear pinned strip uses the sheet's existing material. No duplicate
+    // close action, scroll overlay, or extra layer of glass.
+    gSheetChrome=[UIView new]; gSheetChrome.backgroundColor=UIColor.clearColor;
+    [gSheet.contentView addSubview:gSheetChrome];
+    UIView *handle=[UIView new]; handle.backgroundColor=M3(@"outlineVariant"); handle.layer.cornerRadius=2;
+    handle.translatesAutoresizingMaskIntoConstraints=NO; handle.isAccessibilityElement=NO;
+    handle.userInteractionEnabled=NO; [gSheetChrome addSubview:handle];
     [NSLayoutConstraint activateConstraints:@[
         [handle.widthAnchor constraintEqualToConstant:32], [handle.heightAnchor constraintEqualToConstant:4],
-        [handle.centerXAnchor constraintEqualToAnchor:handleBox.centerXAnchor], [handle.centerYAnchor constraintEqualToAnchor:handleBox.centerYAnchor],
-        [handleBox.heightAnchor constraintEqualToConstant:20],
+        [handle.centerXAnchor constraintEqualToAnchor:gSheetChrome.centerXAnchor],
+        [handle.centerYAnchor constraintEqualToAnchor:gSheetChrome.centerYAnchor],
     ]];
 
     // шапка: название, автор, закрыть
@@ -1901,16 +2004,20 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[gSheetTitle, author]];
     titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 0;
     UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
+    gSheetCloseButton=close;
     [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
     close.tintColor = M3(@"onSurfaceVariant");
     close.backgroundColor = M3(@"surfaceContainerHighest"); close.layer.cornerRadius = 22;
     close.accessibilityLabel = @"Закрыть настройки";
     close.isAccessibilityElement=YES;
     [close addTarget:act action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
-    [close.widthAnchor constraintEqualToConstant:44].active = YES;
-    [close.heightAnchor constraintEqualToConstant:44].active = YES;
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titles, close]];
-    header.axis = UILayoutConstraintAxisHorizontal; header.alignment = UIStackViewAlignmentCenter; header.spacing = 12;
+    close.translatesAutoresizingMaskIntoConstraints=NO;
+    [gSheetChrome addSubview:close];
+    [NSLayoutConstraint activateConstraints:@[
+        [close.widthAnchor constraintEqualToConstant:44], [close.heightAnchor constraintEqualToConstant:44],
+        [close.trailingAnchor constraintEqualToAnchor:gSheetChrome.trailingAnchor constant:-24],
+        [close.centerYAnchor constraintEqualToAnchor:gSheetChrome.centerYAnchor],
+    ]];
 
     // Native UIKit slider: no custom thick track or knob, no preset steps.
     gPanelTransparencyTitle=M3SettingsLabel(@"labelLarge",@"onSurface",@"Прозрачность панели");
@@ -1989,6 +2096,10 @@ static void BuildUI(UIWindowScene *scene) {
     [test addTarget:act action:@selector(selfTest:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *refresh = [M3Button button:@"Обновить" style:M3ButtonTonal symbol:@"arrow.clockwise"];
     [refresh addTarget:act action:@selector(refresh) forControlEvents:UIControlEventTouchUpInside];
+    gRefreshNotice=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",nil);
+    gRefreshNotice.isAccessibilityElement=YES;
+    gRefreshNotice.accessibilityTraits=UIAccessibilityTraitStaticText;
+    gRefreshNotice.hidden=YES;
     M3Button *likes = [M3Button button:@"Лайки в файл" style:M3ButtonOutlined symbol:nil];
     [likes addTarget:act action:@selector(exportLikes:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *report = [M3Button button:@"О цензуре" style:M3ButtonOutlined symbol:@"flag"];
@@ -2044,13 +2155,12 @@ static void BuildUI(UIWindowScene *scene) {
         for(UIView *button in pair.arrangedSubviews)button.isAccessibilityElement=YES;
     gSettingsAuthor.isAccessibilityElement=YES;gSettingsChannel.isAccessibilityElement=YES;
     UIView *playerCard = GlassGroup(playerRows);
-    UIView *dataCard = GlassGroup(@[hist, rowPair1, rowPair2, rowPair3, logb]);
+    UIView *dataCard = GlassGroup(@[hist, rowPair1, gRefreshNotice, rowPair2, rowPair3, logb]);
 
-    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[handleBox, header, transparencyControls, gStatusCard,
+    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[titles, transparencyControls, gStatusCard,
         section, protectionCard, playerSection, playerCard, dataSection, dataCard, chan]];
     gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 10;
-    [gStack setCustomSpacing:12 afterView:handleBox];
-    [gStack setCustomSpacing:16 afterView:header];
+    [gStack setCustomSpacing:16 afterView:titles];
     [gStack setCustomSpacing:16 afterView:transparencyControls];
     [gStack setCustomSpacing:20 afterView:gStatusCard];
     [gStack setCustomSpacing:6 afterView:section];
@@ -2061,10 +2171,11 @@ static void BuildUI(UIWindowScene *scene) {
     [gStack setCustomSpacing:16 afterView:dataCard];
     gStack.translatesAutoresizingMaskIntoConstraints = NO;
     [gScroll addSubview:gStack];
+    gSheetStackTop=[gStack.topAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.topAnchor constant:12];
     [NSLayoutConstraint activateConstraints:@[
         [gStack.leadingAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.leadingAnchor constant:24],
         [gStack.trailingAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.trailingAnchor constant:-24],
-        [gStack.topAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.topAnchor constant:12],
+        gSheetStackTop,
         [gStack.bottomAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.bottomAnchor constant:-24],
         [gStack.widthAnchor constraintEqualToAnchor:gScroll.frameLayoutGuide.widthAnchor constant:-48],
     ]];

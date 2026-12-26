@@ -120,6 +120,38 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     ]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=20;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],[stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[stack.widthAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor constant:-24]]];
 }
+// Simulate a host rebuilding an explicitly allowlisted mini-player button:
+// first detach our decoration; then adopt it in a different container.
+- (void)checkMiniMaterialOwnership {
+    if(@available(iOS 26.0,*)){
+        UIButton *button=[self button:@"pause.fill" identifier:@"mini_player_play_button" width:54 height:48 yellow:NO];
+        button.frame=CGRectMake(0,0,54,48);[self.view addSubview:button];[button layoutIfNeeded];
+        UIColor *originalFill=button.configuration.baseBackgroundColor;
+        UIImage *icon=button.configuration.image;CGRect frame=button.frame;NSSet *targets=button.allTargets;
+        for(NSUInteger pass=0;pass<2;pass++){
+            YMCNativeGlassStyleTree(button);
+            NSCAssert(AddedGlassCount(button)==1,@"Mini-player material must be installed before hierarchy change");
+            UIVisualEffectView *material=nil;
+            for(UIView *v in button.subviews)if([v isKindOfClass:UIVisualEffectView.class]&&
+                [((UIVisualEffectView *)v).effect isKindOfClass:UIGlassEffect.class]){material=(UIVisualEffectView *)v;break;}
+            NSCAssert(material!=nil,@"Fixture did not find the installed mini-player material");
+            UIView *newOwner=pass?[[UIView alloc]initWithFrame:CGRectMake(0,0,75,60)]:nil;
+            [material removeFromSuperview];
+            if(newOwner){[newOwner addSubview:material];material.frame=CGRectMake(3,5,21,17);}
+            CGRect foreignFrame=material.frame;
+            YMCNativeGlassStyleTree(button);
+            NSCAssert(AddedGlassCount(button)==0&&[button.configuration.baseBackgroundColor isEqual:originalFill],
+                      @"Retired material must not leave the original mini-player button clear");
+            NSCAssert(material.superview==newOwner&&CGRectEqualToRect(material.frame,foreignFrame),
+                      @"Retired material was resized or removed outside the original button");
+            NSCAssert(CGRectEqualToRect(button.frame,frame)&&[button.configuration.image isEqual:icon]&&[button.allTargets isEqual:targets],
+                      @"Hierarchy recovery altered the original mini-player control");
+        }
+        NSInteger before=self.taps;[button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        NSCAssert(self.taps==before+1,@"Recovered mini-player control did not dispatch its original action");self.taps=before;
+        [button removeFromSuperview];
+    }
+}
 - (void)checkScopedPlayerMaterials {
     if(@available(iOS 26.0,*)){
         UIView *scope=[[UIView alloc]initWithFrame:CGRectMake(0,0,320,250)];
@@ -755,6 +787,7 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     for(UIButton *b in self.targets)NSCAssert(AddedGlassCount(b)==0,@"reduced transparency left a native overlay");
     YMCNativeGlassTestSetReduceTransparency(NO);
     if(@available(iOS 26.0,*))for(UIButton *b in self.targets)NSCAssert(AddedGlassCount(b)==1,@"native glass not restored after accessibility change");
+    [self checkMiniMaterialOwnership];
     [self checkScopedPlayerMaterials];
     [self checkBoundedPlayerDiagnostics];
     [self completePreviewWithMode:after attempts:0];

@@ -308,6 +308,26 @@ static void CheckPanelTransparency(void) {
     [gPanelTransparencySlider accessibilityDecrement];
     CGFloat decremented=gPanelTransparencySlider.value;
     NSCAssert(decremented<incremented&&[ud doubleForKey:kPanelTransparencyKey]==(double)decremented,@"VoiceOver decrement did not change/persist the native slider");
+    // Six 5% decrements from Float32 0.30 used to persist ~7.45e-9,
+    // requiring another ValueChanged at the already announced 0% endpoint.
+    MoveTransparency(.30f);
+    __block NSUInteger axEvents=0;
+    UIAction *observeAX=[UIAction actionWithHandler:^(UIAction *action){ axEvents++; }];
+    [gPanelTransparencySlider addAction:observeAX forControlEvents:UIControlEventValueChanged];
+    for(int i=0;i<6;i++)[gPanelTransparencySlider accessibilityDecrement];
+    NSCAssert(gPanelTransparencySlider.value==0.f&&[ud doubleForKey:kPanelTransparencyKey]==0.0&&axEvents==6,@"VoiceOver did not reach exact minimum on its sixth step");
+    [gPanelTransparencySlider accessibilityDecrement];
+    NSCAssert(axEvents==6,@"VoiceOver emitted ValueChanged at its minimum");
+    // Keep an ordinary finger-set fractional value; only the AX step snaps.
+    float nearUpper=nextafterf(.95f,0.f);
+    MoveTransparency(nearUpper);
+    NSCAssert(gPanelTransparencySlider.value==nearUpper,@"Finger value snapped to a preset");
+    axEvents=0;
+    [gPanelTransparencySlider accessibilityIncrement];
+    NSCAssert(gPanelTransparencySlider.value==1.f&&[ud doubleForKey:kPanelTransparencyKey]==1.0&&axEvents==1,@"VoiceOver failed to reach exact maximum");
+    [gPanelTransparencySlider accessibilityIncrement];
+    NSCAssert(axEvents==1,@"VoiceOver emitted ValueChanged at its maximum");
+    [gPanelTransparencySlider removeAction:observeAX forControlEvents:UIControlEventValueChanged];
     BOOL light=Arg(@"--light");
     UIVisualEffectView *normalGroup=nil;
     for(UIView *item in gStack.arrangedSubviews)if([item isKindOfClass:UIVisualEffectView.class]&&item!=gStatusCard){normalGroup=(UIVisualEffectView *)item;break;}
@@ -375,7 +395,85 @@ static void CheckPanelTransparency(void) {
     MoveTransparency(requested);CheckSheetGlass();
     NSLog(@"DEMO transparency=%.9f sheetTint=%.3f groupFill=%.3f scrim=%.3f",PanelTransparencyChoice(),ColorAlpha(M3GlassTestContentTint(gSheet)),ColorAlpha(normalGroup.contentView.backgroundColor),ColorAlpha(gScrim.backgroundColor));
 }
+// Count only explicit close controls in our own test sheet. The backdrop
+// and VoiceOver Escape remain valid alternatives, not duplicate buttons.
+static void CollectSheetCloseControls(UIView *view, NSMutableArray<UIButton *> *found) {
+    if([view isKindOfClass:UIButton.class]){
+        UIButton *b=(UIButton *)view;
+        if([[b actionsForTarget:[YMCActions shared] forControlEvent:UIControlEventTouchUpInside] containsObject:NSStringFromSelector(@selector(closePanel))])
+            [found addObject:b];
+    }
+    for(UIView *child in view.subviews)CollectSheetCloseControls(child,found);
+}
+static CGRect CheckPinnedClose(UIButton *button) {
+    // All supported phone fixtures have room for a pinned exit and body;
+    // a tiny resizable viewport instead keeps the same control inline.
+    NSCAssert(button==gSheetCloseButton&&gSheetChrome.superview==gSheet.contentView&&button.superview==gSheetChrome,@"Close is not pinned");
+    NSCAssert(button.isAccessibilityElement&&[button.accessibilityLabel isEqual:@"Закрыть настройки"]&&
+              button.enabled&&button.bounds.size.width>=44&&button.bounds.size.height>=44,@"Close AX/target changed");
+    CGRect f=[button convertRect:button.bounds toView:gWindow];
+    CGRect safe=[gRoot.view convertRect:gRoot.view.safeAreaLayoutGuide.layoutFrame toView:gWindow];
+    CGRect viewport=[gScroll convertRect:gScroll.bounds toView:gWindow];
+    NSCAssert(CGRectContainsRect(CGRectInset(safe,-.5,-.5),f)&&CGRectGetMaxY(f)<=CGRectGetMinY(viewport)+.5,
+              @"Close outside safe area or masking scroll controls");
+    // The preview disables root hit-testing for the rest of the fixture.
+    // Enable it only for this synchronous query, without delivering a touch.
+    BOOL interaction=gRoot.view.userInteractionEnabled;
+    gRoot.view.userInteractionEnabled=YES;
+    UIView *hit=[gWindow hitTest:CGPointMake(CGRectGetMidX(f),CGRectGetMidY(f)) withEvent:nil];
+    gRoot.view.userInteractionEnabled=interaction;
+    NSCAssert(hit==button||[hit isDescendantOfView:button],@"Close not reachable at visible center");
+    return f;
+}
+static void SettleUnanimatedFixtureSheet(void);
+static void CheckCloseFallbackAtBottom(UIButton *button) {
+    // At the bottom, keep the initiating/visible scrolled action preferred.
+    NSCAssert(VisibleSheetFocus(gSettingsChannel)&&VisibleSheetFocus(button),@"Both exits must be reachable");
+    UIView *ordinary=UnderlyingFocusTarget();
+    NSCAssert(ordinary&&ordinary!=button&&VisibleSheetFocus(ordinary),@"Pinned exit displaced a visible settings target");
+    CGPoint bottom=gScroll.contentOffset;
+
+    // Force no accessible gStack target, without changing its layout or
+    // synthesizing a different close action. Only our actual close remains.
+    BOOL hidden=gStack.accessibilityElementsHidden;
+    gStack.accessibilityElementsHidden=YES;
+    NSCAssert(!FirstVisibleSheetFocus(gStack,YES)&&!FirstVisibleSheetFocus(gStack,NO)&&
+              UnderlyingFocusTarget()==button,@"No visible settings target must fall back to the pinned exit");
+    button.enabled=NO;
+    NSCAssert(!VisibleSheetFocus(button)&&!UnderlyingFocusTarget(),@"Disabled close accepted as focus");
+    button.enabled=YES;
+    gSheetChrome.hidden=YES;
+    NSCAssert(!VisibleSheetFocus(button)&&!UnderlyingFocusTarget(),@"Hidden chrome accepted as focus");
+    gSheetChrome.hidden=NO;
+
+    // Exercise the visibility path used by a short window's inline strip.
+    // Reparent only in the isolated fixture; production LayoutSheet restores
+    // the real pinned arrangement below. This is not a resizable-window test.
+    CGRect originalStrip=gSheetChrome.frame;
+    [gScroll addSubview:gSheetChrome];
+    gSheetChrome.frame=CGRectMake(0,0,gScroll.bounds.size.width,originalStrip.size.height);
+    [gScroll setContentOffset:CGPointZero animated:NO];
+    [gSheetChrome layoutIfNeeded];
+    NSCAssert(VisibleSheetFocus(button)&&UnderlyingFocusTarget()==button,@"Inline visible close not eligible");
+    [gScroll setContentOffset:bottom animated:NO];
+    NSCAssert(!VisibleSheetFocus(button)&&!UnderlyingFocusTarget(),@"Offscreen inline close accepted as focus");
+    [gSheet.contentView addSubview:gSheetChrome];
+    gSheetChrome.frame=originalStrip;
+    [gSheetChrome layoutIfNeeded];
+    NSCAssert(UnderlyingFocusTarget()==button,@"Restored pinned exit lost focus eligibility");
+    gStack.accessibilityElementsHidden=hidden;
+    LayoutSheet();
+    CheckPinnedClose(button);
+    NSCAssert(gScroll.contentOffset.y>0,@"Fallback test lost the scroll position");
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!gSheetOpen&&gSheet.hidden,@"Pinned close did not dismiss the real sheet");
+    NSCAssert([gPillHost accessibilityActivate],@"Could not reopen the sheet after using the pinned close");
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(gSheetOpen&&!gSheet.hidden&&VisibleSheetFocus(button),@"Pinned exit lost on reopening");
+}
 static void CheckGeometry(BOOL large, BOOL landscape) {
+    SettleUnanimatedFixtureSheet();
     CGRect root=gRoot.view.bounds, sheet=gSheet.frame;
     UIEdgeInsets safe=gRoot.view.safeAreaInsets;
     NSCAssert(landscape ? root.size.width>root.size.height : root.size.height>root.size.width,@"Actual geometry does not match scenario");
@@ -422,12 +520,19 @@ static void CheckGeometry(BOOL large, BOOL landscape) {
     CheckAction(gSwMarks,UIControlEventValueChanged,@selector(marksChanged:));
     CheckAction(gSwBlock,UIControlEventValueChanged,@selector(blockChanged:));
     if(@available(iOS 26.0,*))CheckAction(gSwGlass,UIControlEventValueChanged,@selector(nativeGlassChanged:));
+    NSMutableArray<UIButton *> *exits=[NSMutableArray new];
+    CollectSheetCloseControls(gSheet.contentView,exits);
+    NSCAssert(exits.count==1,@"Sheet must expose exactly one close button");
+    CGRect closeBefore=CheckPinnedClose(exits.firstObject);
     CGPoint bottom=CGPointMake(0,MAX(0,gScroll.contentSize.height-gScroll.bounds.size.height+gScroll.adjustedContentInset.bottom));
     [gScroll setContentOffset:bottom animated:NO];
     CGRect channel=[gSettingsChannel convertRect:gSettingsChannel.bounds toView:gScroll];
     CGRect visible=gScroll.bounds;
     visible.size.height-=gScroll.adjustedContentInset.bottom;
     NSCAssert(CGRectContainsRect(CGRectInset(visible,-1,-1),channel),@"Last action is not reachable");
+    NSCAssert(gScroll.contentOffset.y>0&&CGRectEqualToRect(closeBefore,CheckPinnedClose(exits.firstObject)),
+              @"Scrolling moved the only exit");
+    CheckCloseFallbackAtBottom(exits.firstObject);
     [gScroll setContentOffset:CGPointZero animated:NO];
     CheckCapsule();
     // Change the actual size and position, then restore it. A genuinely
@@ -972,10 +1077,60 @@ static NSData *CompactGlyphSilhouette(UIImage *glyph){
     }];
     return UIImagePNGRepresentation(rendered);
 }
+// Check the production expanded lens, not an approximated text fixture.
+static void CheckExpandedCapsuleReading(void) {
+    UIFont *base=M3Font(@"labelLarge");
+    UIFont *scaled=M3SettingsFont(@"labelLarge",gPill.traitCollection);
+    BOOL larger=scaled.pointSize>base.pointSize+.01;
+    NSCAssert(fabs(gPillLabel.font.pointSize-(larger?scaled:base).pointSize)<.01,@"Expanded label ignored the current text category");
+    CGRect root=gRoot.view.bounds;
+    UIEdgeInsets safe=gRoot.view.safeAreaInsets;
+    YMCCapsuleArea area=YMCCapsuleAvailableArea(root.size.width,root.size.height,safe.left,safe.right,safe.top,safe.bottom);
+    NSString *word=nil;StatusKind(&word);
+    NSString *full=[NSString stringWithFormat:@"YMcensure · %@",word];
+    if(!larger){
+        CGSize need=[gPillLabel sizeThatFits:CGSizeMake(300,24)];
+        BOOL hasBadge=!gSafeMode&&YMCEnabled()&&(gCurrentTid!=nil||RecentSubstitution());
+        CGSize badge=hasBadge?[gBadge sizeThatFits:CGSizeZero]:CGSizeZero;
+        YMCCapsuleSize before=YMCCapsuleMeasure(area,ceil(need.width),ceil(badge.width),hasBadge,false);
+        NSCAssert(!gPillLabel.hidden&&[gPillLabel.text isEqualToString:full]&&gPillLabel.numberOfLines==1&&
+                  gPillLabel.bounds.size.height==24&&gPillHost.bounds.size.width==before.width&&
+                  gPillHost.bounds.size.height==before.height&&gBadge.hidden==!before.showBadge,
+                  @"Default-size expanded appearance changed");
+        return;
+    }
+    if(gPillLabel.hidden){
+        UILabel *measure=[UILabel new];measure.font=scaled;measure.text=word;
+        CGSize one=[measure sizeThatFits:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX)];
+        NSCAssert(!YMCCapsuleReadingSize(area,one.width,one.height,0,false).width,
+                  @"Fell back even though the scaled one-line status fits");
+        CGFloat limit=ceil(2*scaled.lineHeight)+1;
+        CGFloat width=floor(YMCCapsuleReadingWidth(area,MAX(44,limit+8)));
+        if(width>0){
+            measure.numberOfLines=0;measure.lineBreakMode=NSLineBreakByWordWrapping;
+            CGSize two=[measure sizeThatFits:CGSizeMake(width,CGFLOAT_MAX)];
+            NSCAssert(ceil(two.width)>width||ceil(two.height)>limit||!YMCCapsuleReadingSize(area,width,two.height,0,false).width,
+                      @"Fell back despite room for a two-line status");
+        }
+        NSCAssert(gBadge.hidden&&!gPillStateSymbol.hidden&&gPillStateSymbol.image&&gPillHost.onActivate&&
+                  gPillHost.bounds.size.width<=44&&gPillHost.bounds.size.height<=44&&
+                  [gPillHost.accessibilityValue hasPrefix:word],@"Invalid expanded fit fallback");
+        return;
+    }
+    NSCAssert([gPillLabel.text isEqualToString:full]||[gPillLabel.text isEqualToString:word],
+              @"Expanded text lost its status");
+    BOOL wrap=gPillLabel.numberOfLines==0;
+    CGSize need=[gPillLabel sizeThatFits:CGSizeMake(wrap?gPillLabel.bounds.size.width:CGFLOAT_MAX,CGFLOAT_MAX)];
+    NSCAssert(ceil(need.width)<=gPillLabel.bounds.size.width+.01&&ceil(need.height)<=gPillLabel.bounds.size.height+.01&&
+              CGRectContainsRect(gPill.bounds,gPillLabel.frame)&&!CGRectIntersectsRect(gDot.frame,gPillLabel.frame)&&
+              (gBadge.hidden||(!CGRectIntersectsRect(gBadge.frame,gPillLabel.frame)&&CGRectContainsRect(gPill.bounds,gBadge.frame))),
+              @"Live expanded text or optional badge clipped at %@",gPill.traitCollection.preferredContentSizeCategory);
+}
 static void CheckCompactCapsuleStatus(NSString *symbol,NSMutableDictionary<NSString *,NSData *> *signatures){
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     NSInteger savedDock=[ud integerForKey:kDockKey];BOOL savedExpanded=gPillExpanded;
     CGRect expandedFrame=gPillHost.frame;
+    BOOL initialGlyphFallback=gPillLabel.hidden;
     NSString *statusValue=[gPillHost.accessibilityValue copy];
     NSString *expandedLabel=[gPillLabel.text copy];
     NSArray *gestures=[gPill.gestureRecognizers copy];
@@ -1029,9 +1184,11 @@ static void CheckCompactCapsuleStatus(NSString *symbol,NSMutableDictionary<NSStr
     }
     signatures[symbol]=sample;
     [ud setInteger:savedDock forKey:kDockKey];gPillExpanded=savedExpanded;LayoutPill();
-    NSCAssert(CGRectEqualToRect(expandedFrame,gPillHost.frame)&&!gPillLabel.hidden&&
-              gPillBrand.hidden&&gPillStateSymbol.hidden&&gDot.bounds.size.width==10&&
-              gDot.bounds.size.height==10&&[expandedLabel isEqualToString:gPillLabel.text]&&
+    CheckExpandedCapsuleReading();
+    NSCAssert(CGRectEqualToRect(expandedFrame,gPillHost.frame)&&gPillLabel.hidden==initialGlyphFallback&&
+              (initialGlyphFallback?!gPillStateSymbol.hidden:
+               (gPillBrand.hidden&&gPillStateSymbol.hidden&&gDot.bounds.size.width==10&&gDot.bounds.size.height==10))&&
+              [expandedLabel isEqualToString:gPillLabel.text]&&
               [statusValue isEqualToString:gPillHost.accessibilityValue]&&
               [gPillHost.accessibilityHint isEqualToString:@"Открыть настройки мода"],
               @"Expanded capsule did not restore its original presentation");
@@ -1099,6 +1256,53 @@ static void CheckListDiagnosticLine(NSString *expected) {
     NSString *actual=ListDiagnosticStatusLine(gListCount,gListDate!=nil,gListError!=nil);
     NSCAssert([actual isEqualToString:expected],@"List diagnostic summary disagrees with local result: %@",actual);
 }
+static void CheckRefreshReceipt(void) {
+    // Use the real target/action, but no real refresh backend or service.
+    SettleUnanimatedFixtureSheet();
+    NSCAssert(!gRefresh&&gRefreshNotice.hidden&&gSheetOpen&&!gDlg,@"Refresh receipt fixture baseline");
+    M3Button *button=(M3Button *)gSettingsPairs.firstObject.arrangedSubviews.lastObject;
+    CheckAction(button,UIControlEventTouchUpInside,@selector(refresh));
+    CGPoint initialOffset=gScroll.contentOffset;
+    [gScroll scrollRectToVisible:[button convertRect:button.bounds toView:gScroll] animated:NO];
+    CGFloat pressOffset=gScroll.contentOffset.y;
+    NSDate *lastDate=gListDate;
+    NSInteger lastCount=gListCount;
+    NSString *title=[gStatusTitle.text copy], *subtitle=[gStatusSub.text copy];
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    FlushLayout();
+    NSCAssert(!gDlg&&!gRoot.presentedViewController&&gSheetOpen&&!gRefreshNotice.hidden&&
+              [gRefreshNotice.text isEqualToString:@"Обновление недоступно в этом запуске."],
+              @"An absent handler must not appear to send or complete a refresh");
+    __block NSUInteger handed=0;
+    YMCSetRefreshHandler(^{handed++;});
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    YMCSetRefreshHandler(nil);
+    FlushLayout();
+    NSCAssert(handed==1&&!gRefreshNotice.hidden&&
+              [gRefreshNotice.text isEqualToString:@"Команда обновления передана. Последний результат — в карточке состояния."],
+              @"A real tap should yield one local, non-modal command receipt");
+    NSCAssert(gListDate==lastDate&&gListCount==lastCount&&!gListError&&
+              [gStatusTitle.text isEqualToString:title]&&[gStatusSub.text isEqualToString:subtitle],
+              @"A command receipt must not invent a result or erase the retained snapshot");
+    NSCAssert(!gDlg&&!gRoot.presentedViewController&&fabs(gScroll.contentOffset.y-pressOffset)<1.0,
+              @"Refresh action replaced dialog/focus or moved the settings scroll position");
+    NSCAssert(gRefreshNotice.window==gWindow&&gRefreshNotice.isAccessibilityElement&&
+              (gRefreshNotice.accessibilityTraits&UIAccessibilityTraitStaticText)&&
+              gRefreshNotice.numberOfLines==0&&gRefreshNotice.adjustsFontForContentSizeCategory&&
+              gRefreshNotice.bounds.size.height>=[gRefreshNotice sizeThatFits:CGSizeMake(gRefreshNotice.bounds.size.width,CGFLOAT_MAX)].height-1,
+              @"Inline receipt clipped or inaccessible at this content size");
+    // Only the existing local callback changes the retained status.
+    ApplyListResult(-1,@"DEMO failure after a local command");
+    NSCAssert(gListDate==lastDate&&gListCount==lastCount&&gListError&&
+              [gStatusTitle.text isEqualToString:@"Ошибка обновления списка"],
+              @"A failed callback must still replace the old success presentation");
+    ApplyListResult(lastCount,nil);
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    SetSheetOpen(YES);SettleUnanimatedFixtureSheet();FlushLayout();
+    NSCAssert(gRefreshNotice.hidden&&!gRefreshNotice.text.length,
+              @"A closed/reopened settings sheet retained an old command receipt");
+    [gScroll setContentOffset:initialOffset animated:NO];
+}
 static void CheckStatusStates(void) {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     NSCAssert(gSafeMode && YMCEnabled(),@"Safe-mode fixture baseline missing");
@@ -1149,6 +1353,9 @@ static void CheckStatusStates(void) {
     CheckListStatus(@"Список получен",@"список получен",@"good",@"checkmark",compactSignatures);
     NSCAssert(gListError==nil&&gListCount==8&&[gStatusSub.text containsString:@"8 записей"],@"Successful callback failed to clear error");
     CheckListDiagnosticLine(@"✓ Список замен получен: 8 записей. Это не подтверждает воспроизведение.");
+    NSCAssert([SubstitutionDiagnosticLine(23) isEqualToString:@"Отмечено подмен за этот запуск: 23. Счётчик не подтверждает воспроизведение."],
+              @"Substitution counter cannot claim playback success");
+    CheckRefreshReceipt();
     gSafeMode=YES;
     CheckListStatus(@"Безопасный режим",@"безопасный режим",@"error",@"shield",compactSignatures);
     NSCAssert(gSwMain.on&&[gStatusSub.text isEqualToString:safeCopy],@"Status rewrote saved preference or startup explanation in safe mode");

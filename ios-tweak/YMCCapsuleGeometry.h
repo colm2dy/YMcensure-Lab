@@ -26,6 +26,21 @@ static inline YMCCapsuleSize YMCCapsuleMeasure(YMCCapsuleArea a,double label,dou
     double lw=fmin(fmax(0,label),fmax(0,available-reserved));
     return (YMCCapsuleSize){fmin(available,fmax(44,lw+reserved)),h,lw,show};
 }
+// Expanded large-text presentation only. Keep the text rectangle between the
+// rounded ends, even when two lines make the lens taller than 44 points.
+static inline double YMCCapsuleReadingLeading(double h) { return fmax(36,ceil(h/2)); }
+static inline double YMCCapsuleReadingWidth(YMCCapsuleArea a,double h) {
+    return fmax(0,a.right-a.left-YMCCapsuleReadingLeading(h)-fmax(28,ceil(h/2)));
+}
+static inline YMCCapsuleSize YMCCapsuleReadingSize(YMCCapsuleArea a,double textW,double textH,double badge,bool wantsBadge) {
+    double h=fmax(44,ceil(textH)+8), w=ceil(textW), available=a.right-a.left;
+    if(!isfinite(textW)||!isfinite(textH)||w<=0||textH<=0||h>a.bottom-a.top||w>YMCCapsuleReadingWidth(a,h))
+        return (YMCCapsuleSize){0,0,0,false}; // caller tries shorter text, then the existing compact glyph
+    double left=YMCCapsuleReadingLeading(h), end=ceil(h/2);
+    bool show=wantsBadge && isfinite(badge) && badge>0 && left+w+10+ceil(badge)+end<=available;
+    double width=left+w+(show?10+ceil(badge)+end:fmax(28,end));
+    return (YMCCapsuleSize){width,h,w,show};
+}
 static inline YMCCapsulePoint YMCCapsulePlace(YMCCapsuleArea a,double w,double h,double x,double y,int dock) {
     double right=fmax(a.left,a.right-w), bottom=fmax(a.top,a.bottom-h);
     return (YMCCapsulePoint){dock<0?a.left:dock>0?right:YMCGClamp(x,a.left,right),YMCGClamp(y,a.top,bottom)};
