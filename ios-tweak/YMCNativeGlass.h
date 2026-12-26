@@ -10,10 +10,21 @@ BOOL YMCNativeGlassDiagnosticsAvailable(void);
 BOOL YMCNativeGlassDiagnosticsBegin(void);
 BOOL YMCNativeGlassDiagnosticsRunning(void);
 NSString *YMCNativeGlassDiagnosticsReport(void);
+// Bounded diagnostic-only bottom-layer visual feasibility experiment.
+BOOL YMCNativeGlassBackgroundProbeBegin(void);
+BOOL YMCNativeGlassBackgroundProbeRunning(void);
+void YMCNativeGlassBackgroundProbeStop(void);
+NSString *YMCNativeGlassBackgroundProbeReport(void);
 
 #ifdef YMC_GLASS_TESTING
 void YMCNativeGlassTestSetReduceTransparency(BOOL reduced);
 void YMCNativeGlassTestMarkPlayerScope(UIView *root);
 void YMCNativeGlassTestFinishDiagnostics(void);
 NSUInteger YMCNativeGlassTestCountExplicitAX(id root);
+void YMCNativeGlassTestBackgroundProbeEnable(BOOL enable);
+void YMCNativeGlassTestBackgroundProbeReconcile(UIView *root);
+void YMCNativeGlassTestBackgroundProbeReduceMotion(BOOL reduced);
+uint64_t YMCNativeGlassTestBackgroundProbeGeneration(void);
+void YMCNativeGlassTestBackgroundProbeExpire(uint64_t generation);
+void YMCNativeGlassTestBackgroundProbeContrast(BOOL contrast);
 #endif

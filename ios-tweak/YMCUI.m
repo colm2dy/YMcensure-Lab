@@ -1010,6 +1010,26 @@ static void ConfirmOwnSubsClear(void) {
     serial=gDialogPresentationSerial;
 }
 
+// This second dialog belongs only to the opt-in diagnostic IPA. Use a
+// one-shot current dialog action, not an old/replayed callback.
+static void ShowBackgroundProbeDialog(void) {
+    if(!YMCNativeGlassDiagnosticsAvailable())return;
+    BOOL running=YMCNativeGlassBackgroundProbeRunning();
+    NSString *body=[NSString stringWithFormat:@"%@\n\nТолько на 30 секунд: после включения заново откройте полноэкранный плеер. Проба меняет лишь нижний цветовой слой из имеющегося цвета фона, если его контейнер подходит. Не меняет кнопки, обложку, тексты или воспроизведение. Если слой закрыт интерфейсом, эффекта не будет. Сравните вид до и после. Проба снимается при закрытии плеера, смене активного окна или по таймеру.",YMCNativeGlassBackgroundProbeReport()];
+    __weak YMCWindow *window=gWindow;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    __block BOOL consumed=NO;
+    ShowDialog(@"Проба фона A/B",body,nil,@[@"Закрыть",running?@"Выключить":@"Включить"],^(NSInteger i){
+        if(consumed)return;consumed=YES;
+        if(i!=1||!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
+        if(running)YMCNativeGlassBackgroundProbeStop();
+        else if(YMCNativeGlassBackgroundProbeBegin()){SetSheetOpen(NO);return;}
+        ShowDialog(@"Проба фона A/B",YMCNativeGlassBackgroundProbeReport(),nil,@[@"Закрыть"],nil);
+    });
+    serial=gDialogPresentationSerial;
+}
+
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
 - (void)togglePanel { SetSheetOpen(!gSheetOpen); }
@@ -1040,14 +1060,27 @@ static void ConfirmOwnSubsClear(void) {
     RememberDialogReturnFocus(sender);
     if(!YMCNativeGlassDiagnosticsAvailable())return;
     NSString *report=YMCNativeGlassDiagnosticsReport();
+    __weak YMCWindow *window=gWindow;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    __block BOOL consumed=NO;
     if(report.length){
-        ShowDialog(@"Диагностика плеера",report,nil,@[@"Закрыть",@"Копировать",@"Повторить"],^(NSInteger i){
+        ShowDialog(@"Диагностика плеера",report,nil,@[@"Закрыть",@"Копировать",@"Повторить",@"Фон A/B"],^(NSInteger i){
+            if(consumed)return;consumed=YES;
+            if(!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
             if(i==1){UIPasteboard.generalPasteboard.string=report;return;}
             if(i==2&&YMCNativeGlassDiagnosticsBegin())SetSheetOpen(NO);
+            if(i==3)ShowBackgroundProbeDialog();
         });
     }else ShowDialog(@"Диагностика плеера",
-        @"После запуска в течение 15 секунд откройте полноэкранный плеер, затем вернитесь сюда. Собираются только локальные счётчики известных элементов интерфейса и возможность встроить кнопку; без названий треков, аккаунта или отправки данных.",
-        nil,@[@"Отмена",@"Начать"],^(NSInteger i){if(i==1&&YMCNativeGlassDiagnosticsBegin())SetSheetOpen(NO);});
+        @"После запуска в течение 15 секунд откройте полноэкранный плеер, затем вернитесь сюда. Собираются только локальные счётчики известных элементов интерфейса и возможность встроить кнопку; без названий треков, аккаунта или отправки данных. «Фон A/B» — отдельная временная визуальная проба.",
+        nil,@[@"Отмена",@"Начать",@"Фон A/B"],^(NSInteger i){
+            if(consumed)return;consumed=YES;
+            if(!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
+            if(i==1&&YMCNativeGlassDiagnosticsBegin())SetSheetOpen(NO);
+            if(i==2)ShowBackgroundProbeDialog();
+        });
+    serial=gDialogPresentationSerial;
 }
 - (void)openHistory { YMCShowHistory(gRoot); }
 - (void)openChannel {
