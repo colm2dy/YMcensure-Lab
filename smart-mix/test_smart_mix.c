@@ -48,6 +48,24 @@ int main(void){
     assert(!YMCMixPlanForGrids(16,16,ga,(YMCBeatGrid){.8,0,.9}).beatAligned);
     assert(!YMCMixPlanForGrids(1,1,ga,gb).beatAligned);
     assert(!YMCMixPlanForGrids(NAN,16,ga,gb).beatAligned);
+    // Beat #187 is exactly frame 2886786 at 44.1 kHz. Going one sample
+    // short must select the prior beat; an exact endpoint must not lose it.
+    const YMCBeatGrid edge={.35,.01,1};
+    const double edgeFrame=2886786, hz=44100;
+    for(int offset=-1;offset<=1;offset++){
+        const double end=(edgeFrame+offset)/hz;
+        const YMCMixPlan q=YMCMixPlanForGrids(end,10,edge,edge);
+        const double expected=offset<0?65.11:65.46;
+        assert(q.beatAligned&&fabs(q.outgoingStart+q.seconds-expected)<1e-9);
+    }
+    // Even a mathematically exact endpoint may round up when its overlap
+    // is subtracted and then re-added. Preserve the strict playback bound.
+    const YMCBeatGrid exact={.35,0,1};
+    const double exactEnd=47600.0/8000.0;
+    const YMCMixPlan exactPlan=YMCMixPlanForGrids(exactEnd,5,exact,exact);
+    assert(exactPlan.beatAligned&&exactPlan.outgoingStart>=0);
+    assert(exactPlan.outgoingStart+exactPlan.seconds<=exactEnd);
+    assert(llround((exactPlan.outgoingStart+exactPlan.seconds)*8000)==47600);
     for(int i=0;i<=1000;i++){YMCMixGains g=YMCMixGainsAt(i/1000.0);assert(g.outgoing>=0&&g.incoming>=0&&g.outgoing+g.incoming<=1.00000001);}
     assert(YMCMixGainsAt(0).outgoing==1&&fabs(YMCMixGainsAt(1).incoming-1)<1e-9);
     printf("PASS: synthetic 120/115.4 BPM onset grids, phase, transition bounds, sparse/drifting grid rejection, tolerated missing pulses, safe fallback and bounded gain\n");

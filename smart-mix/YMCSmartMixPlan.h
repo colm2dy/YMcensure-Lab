@@ -1,5 +1,6 @@
 #ifndef YMC_SMART_MIX_PLAN_H
 #define YMC_SMART_MIX_PLAN_H
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -84,9 +85,17 @@ static inline YMCMixPlan YMCMixPlanForGrids(double aDuration,double bDuration,YM
        !isfinite(a.confidence)||!isfinite(b.confidence))return fallback;
     double rate=b.period/a.period;
     if(rate<.92||rate>1.08)return fallback;
-    double endBeat=a.phase+floor((aDuration-a.phase)/a.period)*a.period;
+    const double position=(aDuration-a.phase)/a.period;
+    double endBeat=a.phase+floor(position)*a.period;
+    // A real sample-frame boundary can round to 186.99999999999997 beats.
+    // Snap only to a numerically identical endpoint, not to an audible window.
+    const double nearestEnd=a.phase+round(position)*a.period;
+    const double roundoff=fmin(1e-9,4*DBL_EPSILON*aDuration);
+    if(isfinite(nearestEnd)&&fabs(nearestEnd-aDuration)<=roundoff)endBeat=aDuration;
     double length=4*a.period,start=endBeat-length,in=b.phase;
     if(start<0||in+length*rate>bDuration||endBeat>aDuration+1e-8||in>.8)return fallback;
+    // Subtracting and re-adding the overlap may round up by one ULP.
+    if(start+length>aDuration)start=nextafter(start,0.0);
     return (YMCMixPlan){start,in,length,rate,true};
 }
 
