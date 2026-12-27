@@ -1,0 +1,60 @@
+name: One-shot native player V8 fixture
+'on':
+  push:
+    branches:
+      - bro/player-native-v8-nativecheck-20261228
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: >-
+      github.repository == 'colm2dy/YMcensure-Lab' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/bro/player-native-v8-nativecheck-20261228' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == 'a23dea22d253ea180ebe11fe4a27d0752c54a707' &&
+      github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - name: Fetch only frozen original V8 reference and synthetic fixture
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /player-native-reference-v8/Sources/
+            /player-native-reference-v8/Fixture/
+            /player-native-reference-v8/run-fixture.sh
+      - name: Compile and test own V8 UIKit fixture (normal and accessibility)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for xcode in /Applications/Xcode_26*.app; do
+            [[ ! -d "$xcode/Contents/Developer" ]] || export DEVELOPER_DIR="$xcode/Contents/Developer"
+          done
+          xcodebuild -version
+          sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          [[ "${sdk_version%%.*}" =~ ^[0-9]+$ ]] && (( ${sdk_version%%.*} >= 26 )) || { echo "No iOS 26+ SDK (native not covered)" >&2; exit 2; }
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; vs=sorted((k for k in d if ".iOS-" in k and int(k.split(".iOS-")[1].split("-")[0])>=26),key=lambda k:tuple(map(int,k.split(".iOS-")[1].split("-"))),reverse=True); picks=[x for k in vs for x in d[k] if x.get("isAvailable") and "iPhone" in x["name"]]; assert picks, "An installed iOS 26+ iPhone simulator is required"; print(next((x for x in picks if "17 Pro" in x["name"]),picks[0])["udid"])')
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl status_bar "$udid" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          YMC_CAPTURE_SCREENSHOTS=1 bash player-native-reference-v8/run-fixture.sh "$udid" "$RUNNER_TEMP/player-v8-proof"
+          for size in normal ax; do
+            grep -q '^PASS native anchored lyrics, circular favorite/utility glass, bare transport' "$RUNNER_TEMP/player-v8-proof/acceptance-$size.txt"
+          done
+      - name: Save synthetic fixture evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: player-v8-proof
+          path: |
+            ${{ runner.temp }}/player-v8-proof/acceptance-normal.txt
+            ${{ runner.temp }}/player-v8-proof/acceptance-ax.txt
+            ${{ runner.temp }}/player-v8-proof/acceptance.txt
+            ${{ runner.temp }}/player-v8-proof/*.png
+          retention-days: 1
+          if-no-files-found: warn
