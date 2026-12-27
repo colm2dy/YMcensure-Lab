@@ -10,17 +10,7 @@ if [[ -z "${DEVELOPER_DIR:-}" ]]; then
 fi
 xcodebuild -version
 xcrun --sdk iphoneos --show-sdk-version
-bash tests/test-glass-motion.sh
-bash tests/test-capsule-geometry.sh
-bash tests/test-lyrics-format.sh
-bash tests/test-sanitized-log.sh
-bash tests/test-local-media.sh
-bash tests/test-lab-rules.sh
-bash tests/test-lab-state.sh
-test_import=$(mktemp /tmp/ymc-import-state.XXXXXX)
-trap 'rm -f "$test_import"' EXIT
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/test-import-state.c -o "$test_import"
-"$test_import"
+# Tests are separate: scripts/check-local.sh, scripts/check-native.sh on macOS.
 BUILD_SHA=$(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%MZ)
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
