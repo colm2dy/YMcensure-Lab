@@ -63,6 +63,8 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
 @property(nonatomic) BOOL ran;
 @property(nonatomic,strong) UIView *backdropCaptureRoot,*backdropCaptureArtwork;
 @property(nonatomic,strong) UIColor *backdropCaptureColor;
+@property(nonatomic,copy) NSString *backdropCaptureRunToken;
+@property(nonatomic,weak) UIWindow *backdropCaptureWindow;
 @property(nonatomic,strong) NSArray<UIButton *> *backdropCaptureButtons;
 @property(nonatomic,strong) NSArray<UIView *> *backdropCaptureChildren;
 @property(nonatomic,strong) NSArray<CALayer *> *backdropCaptureLayers;
@@ -70,6 +72,9 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
 @property(nonatomic,strong) NSArray<NSSet *> *backdropCaptureTargets;
 @property(nonatomic,strong) NSArray<NSArray<NSString *> *> *backdropCaptureActions;
 - (void)advanceBackdropCapture:(NSUInteger)stage;
+- (void)awaitBackdropStart:(CFTimeInterval)deadline;
+- (NSDictionary *)backdropCaptureMetadata:(NSUInteger)stage;
+- (NSString *)backdropCapturePath:(NSString *)suffix;
 - (void)awaitBackdropAck:(NSUInteger)stage deadline:(CFTimeInterval)deadline;
 @end
 @implementation GlassFixture
@@ -513,10 +518,17 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
 // optional third launch captures one real foreground UIKit window three
 // times, with the SAME synthetic host root and original passive controls.
 - (void)buildBackdropCapture {
+    NSArray<NSString *> *args=NSProcessInfo.processInfo.arguments;
+    NSUInteger tokenIndex=[args indexOfObject:@"--backdrop-run-token"];
+    NSCAssert(tokenIndex!=NSNotFound&&tokenIndex+1<args.count,@"Missing synthetic backdrop run token");
+    NSString *token=args[tokenIndex+1];
+    NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
+    NSCAssert(token.length==32&&[token rangeOfCharacterFromSet:invalid].location==NSNotFound,@"Invalid synthetic backdrop run token");
+    self.backdropCaptureRunToken=token;
     UIView *root=[[UIView alloc]initWithFrame:self.view.bounds];
     self.backdropCaptureColor=FixtureBackdropColor();
     root.backgroundColor=self.backdropCaptureColor;root.layer.backgroundColor=self.backdropCaptureColor.CGColor;
-    [self.view addSubview:root];self.backdropCaptureRoot=root;
+    [self.view addSubview:root];self.backdropCaptureRoot=root;self.backdropCaptureWindow=root.window;
     CGFloat w=root.bounds.size.width,h=root.bounds.size.height;
     NSCAssert(h>w&&w>=320&&h>=600,@"Backdrop capture requires a stable portrait iPhone viewport");
     UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(w*.10,h*.11,w*.80,h*.05)];
@@ -554,14 +566,37 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     NSCAssert(!YMCNativeGlassDiagnosticsAvailable()&&!YMCNativeGlassBackgroundProbeRunning()&&
               root.layer.sublayers.count==root.subviews.count,@"Synthetic capture must start from ordinary unmodified root");
     YMCNativeGlassTestSetReduceTransparency(NO);YMCSetNativeGlassEnabled(YES);
-    YMCNativeGlassTestBackgroundProbeEnable(YES);
-    [self advanceBackdropCapture:0];
+    // Keep this exact synthetic root idle during screenshot-transport
+    // warm-up/measurement. No stage or probe admission until a fresh request.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [self.backdropCaptureRoot layoutIfNeeded];
+        [self backdropCaptureMetadata:0];
+        NSError *error=nil;
+        NSCAssert([self.backdropCaptureRunToken writeToFile:[self backdropCapturePath:@"preflight.ready"] atomically:YES encoding:NSUTF8StringEncoding error:&error],
+                   @"Backdrop preflight marker failed: %@",error);
+        [self awaitBackdropStart:CACurrentMediaTime()+75];
+    });
+}
+- (void)awaitBackdropStart:(CFTimeInterval)deadline {
+    NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop idle preflight handshake expired");
+    NSString *path=[self backdropCapturePath:@"start.request"];
+    if([[NSFileManager defaultManager] fileExistsAtPath:path]){
+        NSString *request=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        NSCAssert([request isEqualToString:self.backdropCaptureRunToken]&&CACurrentMediaTime()<deadline,
+                   @"Stale, invalid or late preflight start request");
+        [self backdropCaptureMetadata:0];
+        NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop idle preflight validation exceeded deadline");
+        YMCNativeGlassTestBackgroundProbeEnable(YES);
+        [self advanceBackdropCapture:0];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self awaitBackdropStart:deadline];});
 }
 - (NSDictionary *)backdropCaptureMetadata:(NSUInteger)stage {
     UIView *root=self.backdropCaptureRoot;
     UIWindow *window=root.window;
     BOOL on=stage==1;
-    NSCAssert(window&&window.isKeyWindow&&window.windowScene.activationState==UISceneActivationStateForegroundActive&&
+    NSCAssert(window&&window==self.backdropCaptureWindow&&window.isKeyWindow&&window.windowScene.activationState==UISceneActivationStateForegroundActive&&
               YMCNativeGlassBackgroundProbeRunning()==on&&[root.subviews isEqualToArray:self.backdropCaptureChildren]&&
               [root.backgroundColor isEqual:self.backdropCaptureColor]&&
               CGColorEqualToColor(root.layer.backgroundColor,self.backdropCaptureColor.CGColor),
@@ -592,7 +627,7 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     CGFloat w=root.bounds.size.width,h=root.bounds.size.height;
     CGRect background=[root convertRect:CGRectMake(w*.78,h*.78,w*.14,h*.10) toView:window];
     CGRect artwork=[self.backdropCaptureArtwork convertRect:CGRectInset(self.backdropCaptureArtwork.bounds,20,20) toView:window];
-    NSDictionary *metadata=@{@"stage":@[@"off-before",@"on",@"off-after"][stage],@"probeRunning":@(on),
+    NSDictionary *metadata=@{@"stage":@[@"off-before",@"on",@"off-after"][stage],@"runToken":self.backdropCaptureRunToken,@"probeRunning":@(on),
         @"viewport":FixtureRectMetadata(window.bounds),@"rootRect":FixtureRectMetadata([root convertRect:root.bounds toView:window]),
         @"backgroundRect":FixtureRectMetadata(background),@"artworkRect":FixtureRectMetadata(artwork),@"buttonRects":buttonRects,
         @"buttonIDs":identifiers,@"style":@(root.traitCollection.userInterfaceStyle),@"contrast":@(root.traitCollection.accessibilityContrast),
@@ -625,13 +660,19 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
 - (void)awaitBackdropAck:(NSUInteger)stage deadline:(CFTimeInterval)deadline {
     NSString *name=@[@"off-before",@"on",@"off-after"][stage];
     NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop capture handshake expired");
-    if([[NSFileManager defaultManager] fileExistsAtPath:[self backdropCapturePath:[name stringByAppendingString:@".ack"]]]){
+    NSString *ack=[self backdropCapturePath:[name stringByAppendingString:@".ack"]];
+    if([[NSFileManager defaultManager] fileExistsAtPath:ack]){
+        NSString *request=[NSString stringWithContentsOfFile:ack encoding:NSUTF8StringEncoding error:nil];
+        NSCAssert([request isEqualToString:self.backdropCaptureRunToken]&&CACurrentMediaTime()<deadline,
+                   @"Stale, invalid or late backdrop stage acknowledgment");
         // Recheck the same state and hit/actions after actual full-window capture.
         [self backdropCaptureMetadata:stage];
+        NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop stage validation exceeded deadline");
         if(stage<2){[self advanceBackdropCapture:stage+1];return;}
         YMCNativeGlassTestBackgroundProbeEnable(NO);
         NSError *error=nil;
-        NSCAssert([@"PASS same-window backdrop off/on/off with original native fixture controls" writeToFile:[self backdropCapturePath:@"complete"] atomically:YES encoding:NSUTF8StringEncoding error:&error],@"Backdrop completion marker failed: %@",error);
+        NSString *result=[@"PASS same-window backdrop off/on/off with original native fixture controls\n" stringByAppendingString:self.backdropCaptureRunToken];
+        NSCAssert([result writeToFile:[self backdropCapturePath:@"complete"] atomically:YES encoding:NSUTF8StringEncoding error:&error],@"Backdrop completion marker failed: %@",error);
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self awaitBackdropAck:stage deadline:deadline];});
