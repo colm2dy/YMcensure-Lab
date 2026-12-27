@@ -1354,7 +1354,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
             if(i==3)ShowBackgroundProbeDialog();
         });
     }else ShowDialog(@"Диагностика плеера",
-        @"После запуска в течение 15 секунд откройте полноэкранный плеер, затем вернитесь сюда. Собираются только локальные счётчики известных элементов интерфейса и возможность встроить кнопку; без названий треков, аккаунта или отправки данных. «Фон A/B» — отдельная временная визуальная проба.",
+        @"Нажмите «Начать» и в течение 15 секунд откройте полноэкранный плеер. Затем вернитесь сюда. Отчёт покажет, какие элементы удалось распознать, но не определит, куда можно встроить кнопку. Отчёт не отправляется автоматически. «Копировать» сохраняет его в буфер обмена. «Фон A/B» — отдельная визуальная проверка.",
         nil,@[@"Отмена",@"Начать",@"Фон A/B"],^(NSInteger i){
             if(consumed)return;consumed=YES;
             if(!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
@@ -1564,7 +1564,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
 - (void)lyricsSource:(UIButton *)sender {
     RememberDialogReturnFocus(sender);
     UITextField *source = Field(YMCLyricsSource(), @"HTTPS-источник", @"https://.../{id}.json", UIKeyboardTypeURL);
-    ShowDialog(@"Источник текстов", @"Подключите свой разрешённый HTTPS-источник. Шаблон: {id} для ID Яндекса или {title}, {artist}, {duration_ms} для поиска по версии трека. Передаются только выбранные поля, без данных аккаунта. Пустое поле отключает источник.", FieldStack(@[source]), @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
+    ShowDialog(@"Источник текстов", @"Укажите HTTPS-источник, которым вам разрешено пользоваться. Используйте {id} для ID трека или {title}, {artist}, {duration_ms} для поиска по названию, исполнителю и длительности. Сервер видит запрос и IP-адрес, с которого он пришёл. Чтобы отключить источник, оставьте поле пустым.", FieldStack(@[source]), @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
         if(i!=1)return;
         if(!YMCSetLyricsSource(source.text)){
             ShowDialog(@"Неверный адрес",@"HTTPS: один {id} или все три поля {title}, {artist}, {duration_ms}. Например https://example.com/lyrics?title={title}&artist={artist}&duration={duration_ms}.",nil,@[@"OK"],nil);return;
@@ -1799,8 +1799,10 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     SetSheetOpen(!gSheetOpen);
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
+    static CGPoint net; // recognizer translation is consumed incrementally below
     if(g.view!=gPill)return; // late gesture callbacks from a retired overlay
     if (g.state == UIGestureRecognizerStateBegan) {
+        net=CGPointZero;
         gPillDragging = YES;
         CancelPillCollapse();
     }
@@ -1814,14 +1816,16 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     UIEdgeInsets si = gRoot.view.safeAreaInsets;
     YMCCapsuleArea area = YMCCapsuleAvailableArea(bounds.size.width, bounds.size.height, si.left, si.right, si.top, si.bottom);
     CGPoint t = [g translationInView:gRoot.view];
+    net.x+=t.x; net.y+=t.y;
     [g setTranslation:CGPointZero inView:gRoot.view];
     CGRect f = gPillHost.frame;
     YMCCapsulePoint p = YMCCapsulePlace(area, f.size.width, f.size.height, f.origin.x+t.x, f.origin.y+t.y, 0);
     f.origin = CGPointMake(p.x,p.y);
     SetPillFrame(f);
     if (g.state == UIGestureRecognizerStateEnded) {
-        NSInteger dock = YMCCapsuleDock(area, f.size.width, f.origin.x);
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSInteger dock = YMCCapsuleDockAfterDrag(area, f.size.width, f.origin.x,
+            (int)[ud integerForKey:kDockKey],net.x,net.y);
         [ud setInteger:dock forKey:kDockKey];
         if (bounds.size.width > 0 && bounds.size.height > 0)
             [ud setObject:@[@(f.origin.x / bounds.size.width), @(f.origin.y / bounds.size.height)] forKey:kPosKey];

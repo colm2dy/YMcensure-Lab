@@ -1,0 +1,59 @@
+name: One-shot native UIKit smoke
+'on':
+  push:
+    branches:
+      - bro/native-only-20261228
+
+permissions:
+  contents: read
+
+jobs:
+  panel:
+    if: >-
+      github.repository == 'colm2dy/YMcensure-Lab' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/bro/native-only-20261228' &&
+      !github.event.deleted && !github.event.forced &&
+      (github.event.created || github.event.before == 'd052857f93b8ebe9fea4e872cc4e22af03cd65d7') &&
+      github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Read only the synthetic simulator fixture and its dependencies
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /glass-preview/PanelMain.m
+            /glass-preview/panel-Info.plist
+            /glass-preview/run-panel.sh
+            /ios-tweak/YMCCapsuleGeometry.h
+            /ios-tweak/YMCExtras.h
+            /ios-tweak/YMCGlassMotion.h
+            /ios-tweak/YMCHistory.h
+            /ios-tweak/YMCImportPresentation.h
+            /ios-tweak/YMCLyricsFormat.h
+            /ios-tweak/YMCNativeGlass.h
+            /ios-tweak/YMCNativeGlass.m
+            /ios-tweak/YMCRevive.h
+            /ios-tweak/YMCSanitizedLog.h
+            /ios-tweak/YMCSheetFlick.h
+            /ios-tweak/YMCTheme.h
+            /ios-tweak/YMCTheme.m
+            /ios-tweak/YMCUI.h
+            /ios-tweak/YMCUI.m
+            /ios-tweak/tests/test-lyrics-format.sh
+            /ios-tweak/tests/test_lyrics_format.m
+      - name: Check the local synthetic lyrics-format fixture with Apple Foundation
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ios-tweak/tests/test-lyrics-format.sh
+      - name: Check transition and accessibility markers in the iOS Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash glass-preview/run-panel.sh

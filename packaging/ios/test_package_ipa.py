@@ -109,6 +109,29 @@ class PackageTest(unittest.TestCase):
         self.verify_packaging(output,personal=True)
         self.assertEqual(self.base.read_bytes(),original)
 
+    def test_cli_watchkit_reference_matches_packaged_watch_app(self):
+        self.base_fixture()
+        extension="Payload/Test.app/Watch/TestWatch.app/PlugIns/WatchKit.appex/Info.plist"
+        watch_id=self.BASE_ID+".watch"
+        ext_info={"CFBundleIdentifier":watch_id+".extension", "NSExtension":{
+            "NSExtensionPointIdentifier":"com.apple.watchkit",
+            "NSExtensionAttributes":{"WKAppBundleIdentifier":watch_id,"Label":watch_id}}}
+        raw=plistlib.dumps(ext_info,fmt=plistlib.FMT_BINARY)
+        with zipfile.ZipFile(self.base,"a") as z:z.writestr(extension,raw)
+        for mode,args in [("public",[]),("personal",["--bundle-id",self.PERSONAL_ID])]:
+            with self.subTest(mode=mode):
+                out=self.p/(mode+".ipa")
+                subprocess.run([sys.executable,package_ipa.__file__,"--base-ipa",str(self.base),
+                                "--dylib",str(self.dylib),"--out",str(out),*args],
+                               check=True,capture_output=True)
+                with zipfile.ZipFile(out) as z:
+                    actual=plistlib.loads(z.read(self.WATCH))["CFBundleIdentifier"]
+                    data=z.read(extension)
+                    attrs=plistlib.loads(data)["NSExtension"]["NSExtensionAttributes"]
+                    self.assertEqual(attrs["WKAppBundleIdentifier"],actual)
+                    self.assertEqual(attrs["Label"],watch_id)
+                    if mode=="public":self.assertEqual(data,raw)
+
     def test_already_normalized_main_kept_byte_identical(self):
         main=self.main_plist()
         main.pop("YMCGlassDiagnostics")
