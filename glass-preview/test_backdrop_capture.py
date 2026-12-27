@@ -123,16 +123,21 @@ class HarnessTests(unittest.TestCase):
         for stage in b.STAGES:
             self.assertEqual(self.h.marker(stage + ".ack").read_text(), self.h.token)
             self.assertTrue((self.screens / f"backdrop-{stage}.png").is_file())
-        self.assertEqual(len([c for c in self.transport.calls if c[0] == "shot"]), 9)
+        self.assertEqual([c[1] for c in self.transport.calls if c[0] == "shot"], [
+            "warmup.png",
+            "backdrop-off-before-attempt-1-prior.png", "backdrop-off-before-attempt-1-current.png",
+            "backdrop-on-attempt-1-prior.png", "backdrop-on-attempt-1-current.png",
+            "backdrop-off-after-attempt-1-prior.png", "backdrop-off-after-attempt-1-current.png",
+        ])
         self.assertEqual(len([c for c in self.transport.calls if c[0] == "analyze"]), 4)
         self.assertFalse(any(p.name in {"warmup.png", "prior.png", "current.png"} for p in self.screens.iterdir()))
 
-    def test_preflight_cold_warmup_then_fast_measured_pair(self):
+    def test_preflight_cold_warmup_only_stays_disposable(self):
         self.fixture(captures=[37, 1, 1])
         self.idle_ready()
         self.h.preflight(b.Deadline.after(75))
         self.assertEqual(self.h.marker("start.request").read_text(), self.h.token)
-        self.assertEqual([n for _, n in self.transport.calls], ["warmup.png", "prior.png", "current.png"])
+        self.assertEqual([n for _, n in self.transport.calls], ["warmup.png"])
         self.assertEqual(list(self.screens.iterdir()), [], "preflight must not become evidence")
         self.assertEqual(list(self.screens.parent.glob("backdrop-preflight-*")), [])
 
@@ -143,22 +148,89 @@ class HarnessTests(unittest.TestCase):
         self.assertFalse(self.h.marker("start.request").exists())
         self.assertEqual(len(self.transport.calls), 1)
 
-    def test_measured_pair_timeout_has_no_start_or_second_measurement(self):
+    def test_actual_baseline_first_capture_timeout_never_acks(self):
         self.fixture(captures=[1, 6])
         self.idle_ready()
-        self.why(lambda: self.h.preflight(b.Deadline.after(75)), "PREFLIGHT_TIMEOUT")
-        self.assertFalse(self.h.marker("start.request").exists())
-        self.assertEqual(len(self.transport.calls), 2)
+        self.h.preflight(b.Deadline.after(75))
+        self.stage_ready("off-before")
+        self.why(lambda: self.h.stage("off-before"), "TRANSPORT_TIMEOUT")
+        self.assertTrue(self.h.marker("start.request").exists())
+        self.assert_not_accepted("off-before")
+        self.assertEqual([n for _, n in self.transport.calls],
+                         ["warmup.png", "backdrop-off-before-attempt-1-prior.png"])
+
+    def test_actual_baseline_pair_includes_gap_and_stops_before_analyzer(self):
+        self.fixture(captures=[2.4, 2.4])
+        self.stage_ready("off-before")
+        self.why(lambda: self.h.stage("off-before"), "TRANSPORT_TIMEOUT")
+        self.assert_not_accepted("off-before")
+        self.assertEqual([c[0] for c in self.transport.calls], ["shot", "shot"])
+
+    def test_actual_baseline_pair_under_five_seconds_analyzes_and_acks(self):
+        self.fixture(captures=[2.2, 2.2])
+        self.stage_ready("off-before")
+        self.h.stage("off-before")
+        self.assertEqual([c[0] for c in self.transport.calls], ["shot", "shot", "analyze"])
+        self.assertEqual(self.h.marker("off-before.ack").read_text(), self.h.token)
+
+    def test_baseline_timeout_aborts_all_later_stages(self):
+        self.fixture(captures=[1, 2.4, 2.4])
+        original = b.publish
+        def fixture_publish(path, value, deadline, reason):
+            original(path, value, deadline, reason)
+            if path.name == "backdrop-start.request":
+                self.stage_ready("off-before")
+            elif path.name == "backdrop-off-before.ack":
+                self.fail("failed baseline must not arm next stage")
+        def runner(argv, deadline, operation, reason, stdout=None):
+            result = self.transport(argv, deadline, operation, reason, stdout=stdout)
+            if argv[0] == "simctl" and argv[1] == "launch":
+                self.idle_ready()
+            return result
+        self.h.runner = runner
+        with patch.object(b, "publish", fixture_publish):
+            self.why(self.h.run, "TRANSPORT_TIMEOUT")
+        self.assert_not_accepted("off-before")
+        self.assertFalse(self.h.marker("on.ready.json").exists())
+        self.assertEqual([n for op, n in self.transport.calls if op == "shot"],
+                         ["warmup.png", "backdrop-off-before-attempt-1-prior.png",
+                          "backdrop-off-before-attempt-1-current.png"])
+
+    def test_missing_baseline_ready_never_captures(self):
+        self.fixture()
+        self.why(lambda: self.h.stage("off-before"), "STAGE_READY_TIMEOUT")
+        self.assertEqual(self.transport.calls, [])
+        self.assert_not_accepted("off-before")
+
+    def test_stale_baseline_token_never_captures(self):
+        self.fixture()
+        self.stage_ready("off-before", token="b"*32)
+        self.why(lambda: self.h.stage("off-before"), "STALE_MARKER")
+        self.assertEqual(self.transport.calls, [])
+        self.assert_not_accepted("off-before")
+
+    def test_baseline_late_analyzer_does_not_arm_probe(self):
+        self.fixture(captures=[1, 1])
+        self.stage_ready("off-before")
+        def late(argv, deadline, operation, reason, stdout=None):
+            if argv[0] == "analyzer":
+                stdout.write(b'{"synthetic":0}')
+                self.clock.sleep(20)
+                return 0
+            return self.transport(argv, deadline, operation, reason, stdout=stdout)
+        self.h.runner = late
+        self.why(lambda: self.h.stage("off-before"), "ANALYZER_TIMEOUT")
+        self.assert_not_accepted("off-before")
 
     def test_entire_idle_deadline_and_missing_marker(self):
         self.fixture()
         self.why(lambda: self.h.preflight(b.Deadline.after(.25)), "PREFLIGHT_TIMEOUT")
         self.assertEqual(self.transport.calls, [])
         self.assertFalse(self.h.marker("start.request").exists())
-        self.fixture(captures=[1.8, .3])
+        self.fixture(captures=[2.1])
         self.idle_ready()
         self.why(lambda: self.h.preflight(b.Deadline.after(2)), "PREFLIGHT_TIMEOUT")
-        self.assertEqual(len(self.transport.calls), 2)
+        self.assertEqual(len(self.transport.calls), 1)
         self.assertFalse(self.h.marker("start.request").exists())
 
     def test_run_terminates_then_clears_stale_handshake_before_launch(self):

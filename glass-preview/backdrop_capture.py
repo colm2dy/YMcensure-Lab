@@ -154,8 +154,9 @@ class Capture:
         deadline.remaining(f"validate {path.name}", timeout_reason)
 
     def preflight(self, idle):
-        # The exact synthetic process/root is waiting idle. These disposable
-        # frames only measure transport; the actual A/B evidence starts later.
+        # Warm the exact synthetic process/root once. The disposable frame
+        # never becomes evidence. Measure transport on the *new*, canonical
+        # off-before pair instead of capturing a redundant idle pair.
         request = self.marker("start.request")
         try:
             ready = self.marker("preflight.ready")
@@ -167,16 +168,6 @@ class Capture:
                 warmup = time.monotonic()
                 self.shot(temp / "warmup.png", idle.capped(45), "PREFLIGHT_TIMEOUT")
                 print(f"Backdrop idle warm-up: {time.monotonic()-warmup:.2f}s (not evidence)", flush=True)
-                measured = time.monotonic()
-                pair = idle.capped(5)
-                self.shot(temp / "prior.png", pair, "PREFLIGHT_TIMEOUT")
-                pair.sleep(.35, "preflight pair gap", "PREFLIGHT_TIMEOUT")
-                self.shot(temp / "current.png", pair, "PREFLIGHT_TIMEOUT")
-                pair.remaining("measured transport pair", "PREFLIGHT_TIMEOUT")
-                elapsed = time.monotonic() - measured
-                if elapsed >= 5:
-                    raise Failure("PREFLIGHT_TIMEOUT", "measured transport pair exceeded 5s")
-                print(f"Backdrop idle measured pair: {elapsed:.2f}s (not evidence)", flush=True)
             # A fresh request, never an acknowledgment for a timed stage.
             publish(request, self.token, idle, "PREFLIGHT_TIMEOUT")
             idle.remaining("after publishing start request", "PREFLIGHT_TIMEOUT")
@@ -218,9 +209,23 @@ class Capture:
                 evidence = self.screens / (prefix + "-samples.json")
                 # On timeout keep any attempt PNG (never the accepted name),
                 # but do not capture/parse a later or incomplete stage frame.
-                self.shot(prior, deadline, "TRANSPORT_TIMEOUT")
-                deadline.sleep(.35, "stage pair gap")
-                self.shot(current, deadline, "TRANSPORT_TIMEOUT")
+                # The baseline pair is both the measured transport check and
+                # actual evidence. Both frames are newly captured after the
+                # canonical token-bound ready marker. A single 5s pair budget
+                # (including the gap) is strictly inside the unchanged host
+                # stage budget. No on-stage probe admission until baseline ACK.
+                pair_started = time.monotonic()
+                pair_deadline = deadline.capped(5) if stage == "off-before" else deadline
+                self.shot(prior, pair_deadline, "TRANSPORT_TIMEOUT")
+                pair_deadline.sleep(.35, "stage pair gap",
+                                    "TRANSPORT_TIMEOUT" if stage == "off-before" else "HOST_DEADLINE")
+                self.shot(current, pair_deadline, "TRANSPORT_TIMEOUT")
+                pair_deadline.remaining("complete measured stage pair", "TRANSPORT_TIMEOUT")
+                if stage == "off-before":
+                    elapsed = time.monotonic() - pair_started
+                    if elapsed >= 5:
+                        raise Failure("TRANSPORT_TIMEOUT", "baseline transport pair exceeded 5s")
+                    print(f"Backdrop actual off-before pair: {elapsed:.2f}s (pending analyzer)", flush=True)
                 deadline.remaining("before stage analysis")
                 with evidence.open("wb") as out:
                     status = self.runner([self.analyzer, "--stage-check", str(self.screens), stage,

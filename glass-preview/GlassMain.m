@@ -566,8 +566,9 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
     NSCAssert(!YMCNativeGlassDiagnosticsAvailable()&&!YMCNativeGlassBackgroundProbeRunning()&&
               root.layer.sublayers.count==root.subviews.count,@"Synthetic capture must start from ordinary unmodified root");
     YMCNativeGlassTestSetReduceTransparency(NO);YMCSetNativeGlassEnabled(YES);
-    // Keep this exact synthetic root idle during screenshot-transport
-    // warm-up/measurement. No stage or probe admission until a fresh request.
+    // Keep this exact synthetic root idle for the disposable transport warm-up.
+    // Actual off-before evidence/measurement starts at its canonical marker;
+    // probe admission is deferred until its validated acknowledgment.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         [self.backdropCaptureRoot layoutIfNeeded];
         [self backdropCaptureMetadata:0];
@@ -586,7 +587,6 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
                    @"Stale, invalid or late preflight start request");
         [self backdropCaptureMetadata:0];
         NSCAssert(CACurrentMediaTime()<deadline,@"Backdrop idle preflight validation exceeded deadline");
-        YMCNativeGlassTestBackgroundProbeEnable(YES);
         [self advanceBackdropCapture:0];
         return;
     }
@@ -639,6 +639,8 @@ static NSArray<NSNumber *> *FixtureRectMetadata(CGRect r){
 }
 - (void)advanceBackdropCapture:(NSUInteger)stage {
     if(stage==1){
+        // Stage 1 can only be reached after the validated baseline ACK.
+        YMCNativeGlassTestBackgroundProbeEnable(YES);
         NSCAssert(YMCNativeGlassBackgroundProbeBegin(self.backdropCaptureRoot.window.windowScene),@"Backdrop capture could not arm actual probe");
         YMCNativeGlassTestBackgroundProbeReconcile(self.backdropCaptureRoot);
     }else if(stage==2)YMCNativeGlassBackgroundProbeStop();
