@@ -1837,6 +1837,138 @@ static void CheckDeferredLyricsSearch(void (^done)(void)) {
         }];
     }];
 }
+typedef void (^FixtureSelfTestDelivery)(NSString *,BOOL);
+static UIButton *FixtureSelfTestButton(void) {
+    return (UIButton *)gSettingsPairs.firstObject.arrangedSubviews.firstObject;
+}
+static FixtureSelfTestDelivery BeginDeferredSelfTest(void) {
+    UIButton *control=FixtureSelfTestButton();
+    __block FixtureSelfTestDelivery result=nil;
+    __block NSUInteger requests=0;
+    gSelfTestTestDefer=^(FixtureSelfTestDelivery delivery){requests++;result=[delivery copy];};
+    [control sendActionsForControlEvents:UIControlEventTouchUpInside];
+    gSelfTestTestDefer=nil;
+    NSCAssert(requests==1&&result&&!gDlg&&control.enabled,@"Real verification action did not produce one deferred UI delivery");
+    return result;
+}
+static UIView *CheckSelfTestResult(NSString *expected) {
+    YMCDialogContentHost *host=(YMCDialogContentHost *)gDlg.subviews.firstObject;
+    NSCAssert(gDlg&&host.stack.arrangedSubviews.count>=2&&host.actions.count==2,@"Expected verification result dialog");
+    UILabel *title=(UILabel *)host.stack.arrangedSubviews[0],*body=(UILabel *)host.stack.arrangedSubviews[1];
+    NSCAssert([title.text isEqualToString:@"Проверка работы"]&&[body.text isEqualToString:expected]&&
+               [host.actions[0].currentTitle isEqualToString:@"Отчёт"]&&[host.actions[1].currentTitle isEqualToString:@"Закрыть"],
+               @"Current verification changed its result or actions");
+    return gDlg;
+}
+static void CheckDeferredSelfTest(void (^done)(void)) {
+    // Only immutable synthetic result strings. The actual diagnostics and
+    // request stubs still abort, and no report/share button is activated.
+    NSString *pass=@"DEMO PASS",*warn=@"DEMO WARNING";
+    FixtureSelfTestDelivery closed=BeginDeferredSelfTest();
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    closed(pass,YES);
+    NSCAssert(!gSheetOpen&&!gDlg&&!gRoot.presentedViewController,@"Verification presented after close");
+    SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+    FixtureSelfTestDelivery reopened=BeginDeferredSelfTest();
+    SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+    SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+    reopened(warn,NO);
+    NSCAssert(!gDlg&&!gRoot.presentedViewController&&FixtureSelfTestButton().enabled,@"Verification targeted reopened sheet");
+
+    FixtureSelfTestDelivery replaced=BeginDeferredSelfTest();
+    RememberDialogReturnFocus(gSheetCloseButton);
+    UIView *focus=gDialogReturnFocus;uint64_t focusGeneration=gDialogReturnGeneration;
+    NSCAssert(focus==gSheetCloseButton,@"Expected explicit newer dialog focus");
+    ShowDialog(@"DEMO",@"Следующий диалог",nil,@[@"OK"],nil);
+    UIView *replacement=gDlg;
+    replaced(warn,NO);
+    NSCAssert(replacement&&gDlg==replacement&&gDialogReturnFocus==focus&&gDialogReturnGeneration==focusGeneration,
+               @"Verification displaced newer dialog or its return focus");
+    DismissDialog();
+    FixtureSelfTestDelivery dismissed=BeginDeferredSelfTest();
+    ShowDialog(@"DEMO",@"Следующий диалог",nil,@[@"OK"],nil);DismissDialog();
+    dismissed(pass,YES);
+    NSCAssert(!gDlg&&!gRoot.presentedViewController,@"Verification ignored completed newer dialog");
+
+    FixtureLyricsSearchEnabled=YES;
+    NSUInteger historyIntents=FixtureLyricsHistoryIntents,sourceReads=FixtureLyricsSourceReads;
+    FixtureSelfTestDelivery history=BeginDeferredSelfTest();
+    [gSettingsButtons[5] sendActionsForControlEvents:UIControlEventTouchUpInside]; // inert history intent
+    history(pass,YES);
+    NSCAssert(FixtureLyricsHistoryIntents==historyIntents+1&&!gDlg&&FixtureSelfTestButton().enabled,
+               @"Verification ignored newer native presentation intent");
+    FixtureSelfTestDelivery cancelled=BeginDeferredSelfTest();
+    BeginDeferredLyricsSearch(NO);
+    cancelled(warn,NO);
+    NSCAssert(!gDlg&&!gRoot.presentedViewController,@"Verification ignored newer cancelled search");
+    FixtureSelfTestDelivery beforeSearch=BeginDeferredSelfTest();
+    FixtureLyricsDelivery search=BeginDeferredLyricsSearch(YES);
+    beforeSearch(pass,YES);
+    NSCAssert(!gDlg&&!gRoot.presentedViewController,@"Verification superseded newer active search");
+    search(nil);
+    NSCAssert(gDlg&&FixtureLyricsSourceReads==sourceReads+1,@"Newer search lost its current nil result");
+    DismissDialog();
+    FixtureLyricsDelivery beforeVerification=BeginDeferredLyricsSearch(YES);
+    UIButton *control=FixtureSelfTestButton();
+    [gScroll scrollRectToVisible:[control convertRect:control.bounds toView:gScroll] animated:NO];
+    NSCAssert(VisibleSheetFocus(control),@"Verification focus fixture control must be visible");
+    FixtureSelfTestDelivery current=BeginDeferredSelfTest();
+    beforeVerification(nil);
+    NSCAssert(!gDlg&&!gRoot.presentedViewController&&FixtureLyricsSourceReads==sourceReads+1,
+               @"Newer verification did not supersede deferred search");
+    current(pass,YES);
+    UIView *result=CheckSelfTestResult(pass);
+    NSCAssert(gDialogReturnFocus==control&&FixtureSelfTestButton().enabled,@"Current success lost return focus or disabled its action");
+    current(warn,NO);
+    NSCAssert(gDlg==result&&CheckSelfTestResult(pass)==result,@"Replayed verification replaced current result");
+    YMCDialogContentHost *currentHost=(YMCDialogContentHost *)gDlg.subviews.firstObject;
+    [currentHost.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(!gDlg,@"Current verification Close action failed");
+    current(warn,NO);
+    NSCAssert(!gDlg&&control.enabled,@"Replayed verification reopened after close");
+
+    FixtureSelfTestDelivery older=BeginDeferredSelfTest();
+    FixtureSelfTestDelivery latest=BeginDeferredSelfTest();
+    older(pass,YES);
+    NSCAssert(!gDlg&&!gRoot.presentedViewController&&control.enabled,@"Older verification won against latest request");
+    latest(warn,NO);CheckSelfTestResult(warn);DismissDialog();
+    NSCAssert(control.enabled,@"Current warning disabled verification action");
+    // A current synthetic result delivered synchronously also owns the
+    // correct UI; never rely on the dispatch delay for setting up ownership.
+    gSelfTestTestDefer=^(FixtureSelfTestDelivery delivery){delivery(pass,YES);};
+    [control sendActionsForControlEvents:UIControlEventTouchUpInside];
+    gSelfTestTestDefer=nil;
+    CheckSelfTestResult(pass);DismissDialog();
+    NSCAssert(control.enabled,@"Synchronous current result disabled verification action");
+    FixtureLyricsSearchEnabled=NO;
+
+    FixtureSelfTestDelivery overlapped=BeginDeferredSelfTest();
+    UIViewController *cover=[UIViewController new];
+    cover.modalPresentationStyle=UIModalPresentationPageSheet;
+    cover.view.backgroundColor=M3(@"surface");
+    [gRoot presentViewController:cover animated:NO completion:^{
+        NSCAssert(gRoot.presentedViewController==cover,@"Expected inert modal");
+        overlapped(warn,NO);
+        NSCAssert(gRoot.presentedViewController==cover&&!gDlg,@"Verification escaped active native modal");
+        [cover dismissViewControllerAnimated:NO completion:^{
+            FixtureSelfTestDelivery retired=BeginDeferredSelfTest();
+            UIButton *oldButton=FixtureSelfTestButton();
+            YMCWindow *oldWindow=gWindow;UIWindowScene *scene=oldWindow.windowScene;
+            oldWindow.windowScene=nil;EnsureWindow();PrepareRebuiltFixture();
+            NSCAssert(gWindow!=oldWindow&&gWindow.windowScene==scene,@"Expected actual overlay rebuild");
+            SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+            __block NSUInteger retiredStarts=0;
+            gSelfTestTestDefer=^(FixtureSelfTestDelivery delivery){retiredStarts++;};
+            [oldButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+            gSelfTestTestDefer=nil;
+            retired(pass,YES);
+            NSCAssert(!retiredStarts&&!gDlg&&!gRoot.presentedViewController&&FixtureSelfTestButton()!=oldButton&&FixtureSelfTestButton().enabled,
+                       @"Retired control/result affected rebuilt verification UI");
+            NSLog(@"PASS: deferred verification UI ownership, closed/reopened/rebuilt, dialog/focus and modal overlap, cross-search intent, latest/success/warning/replay");
+            done();
+        }];
+    }];
+}
 static NSUInteger OverlayCount(UIWindowScene *scene) {
     NSUInteger count=0;
     for(UIWindow *window in scene.windows)if([window isKindOfClass:YMCWindow.class]&&window.windowScene==scene)count++;
@@ -2221,7 +2353,9 @@ static void CheckImport(void) {
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
     }else if(Arg(@"--transition")){
         CheckRapidSheetTransitions(^(NSString *result){
-            CheckDeferredLyricsSearch(^{[self finishPanelChecks:[result stringByAppendingString:@"; deferred search delivery ownership (synthetic)"]];});
+            CheckDeferredLyricsSearch(^{
+                CheckDeferredSelfTest(^{[self finishPanelChecks:[result stringByAppendingString:@"; deferred search/verification delivery ownership (synthetic)"]];});
+            });
         });
     }else if(Arg(@"--rebuild")){
         CheckOverlayRebuild(^(NSString *result){[self finishPanelChecks:result];});

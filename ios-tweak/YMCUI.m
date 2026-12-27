@@ -194,16 +194,18 @@ static uint64_t gDialogPresentationSerial;
 // Restored immediately; dismissals and delayed/retained callbacks are not actions.
 static BOOL gDialogActionDispatching;
 static uint64_t gDialogActionSerial;
-// A later explicit native presentation intent can supersede a search even
-// without presenting a custom dialog (which has its own serial). Main only.
-static uint64_t gLyricsSearchPresentationIntent;
-static void SupersedeLyricsSearchPresentation(void) {
-    if(NSThread.isMainThread)++gLyricsSearchPresentationIntent;
+// A later explicit presentation intent can supersede deferred search or
+// verification UI even without a custom dialog (which has its own serial).
+// Main only; this token does not govern either underlying operation.
+static uint64_t gDeferredResultPresentationIntent;
+static void SupersedeDeferredResultPresentation(void) {
+    if(NSThread.isMainThread)++gDeferredResultPresentationIntent;
 }
 #ifdef YMC_GLASS_TESTING
 // Capture only the already-authorized UI delivery in the isolated fixture.
 // The real lookup stubs still forbid any backend use there.
 static void (^gLyricsSearchTestDefer)(NSString *,void (^)(NSDictionary *));
+static void (^gSelfTestTestDefer)(void (^)(NSString *,BOOL));
 #endif
 static BOOL gLogShareBusy; // one main-thread-owned diagnostic read
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
@@ -1361,9 +1363,9 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
         });
     serial=gDialogPresentationSerial;
 }
-- (void)openHistory { SupersedeLyricsSearchPresentation(); YMCShowHistory(gRoot); }
+- (void)openHistory { SupersedeDeferredResultPresentation(); YMCShowHistory(gRoot); }
 - (void)openChannel {
-    SupersedeLyricsSearchPresentation();
+    SupersedeDeferredResultPresentation();
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
 }
 - (void)refresh {
@@ -1389,7 +1391,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     if(!NSThread.isMainThread||gLogShareBusy||
        !OpenSheetTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial))return;
     gLogShareBusy=YES;
-    SupersedeLyricsSearchPresentation();
+    SupersedeDeferredResultPresentation();
     __weak YMCWindow *window=gWindow;
     __weak YMCRoot *root=gRoot;
     uint64_t generation=gSheetTransitionGeneration,serial=gDialogPresentationSerial;
@@ -1445,11 +1447,32 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     ShowDialog(@"Трек скопирован", text, nil, @[@"OK"], nil);
 }
 - (void)selfTest:(UIButton *)sender {
-    SupersedeLyricsSearchPresentation();
+    if(!NSThread.isMainThread||sender.window!=gWindow||![sender isDescendantOfView:gSheet]||
+       !OpenSheetTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial))return;
     __weak UIButton *origin=sender;
-    __weak UIWindow *originWindow=gWindow;
-    uint64_t originGeneration=gSheetTransitionGeneration;
+    __weak YMCWindow *window=gWindow;
+    __weak YMCRoot *root=gRoot;
+    uint64_t generation=gSheetTransitionGeneration,serial=gDialogPresentationSerial;
+    uint64_t intent=++gDeferredResultPresentationIntent;
     Haptic();
+    __block BOOL delivered=NO;
+    void (^deliver)(NSString *,BOOL)=^(NSString *body,BOOL ok){
+        if(!NSThread.isMainThread||delivered)return;
+        delivered=YES;
+        // The verification itself is unchanged. Do not announce or present
+        // its result if the owning sheet or a newer modal intent won.
+        if(intent!=gDeferredResultPresentationIntent||
+           !OpenSheetTargetCurrent(window,root,generation,serial))return;
+        UINotificationFeedbackGenerator *ng = [UINotificationFeedbackGenerator new];
+        [ng prepare]; [ng notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
+        RememberDialogReturnFocus(origin);
+        ShowDialog(@"Проверка работы", body, nil, @[@"Отчёт", @"Закрыть"], ^(NSInteger i) {
+            if (i == 0) [[YMCActions shared] shareLog];
+        });
+    };
+#ifdef YMC_GLASS_TESTING
+    if(gSelfTestTestDefer){gSelfTestTestDefer(deliver);return;}
+#endif
     NSInteger lc = gListCount, subs = gSubstituted;
     BOOL hadListResult=gListDate!=nil,hadListError=gListError!=nil,ph=gPlayerHooked;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1477,14 +1500,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
         [L addObject:YMCAppVersionVerified() ? [NSString stringWithFormat:@"✓ Версия приложения %@ проверена", YMCAppVersion()]
                                              : [NSString stringWithFormat:@"! Версия приложения %@ не проверена, что-то может не работать", YMCAppVersion()]];
         BOOL ok = ![[L componentsJoinedByString:@"\n"] containsString:@"✗"];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UINotificationFeedbackGenerator *ng = [UINotificationFeedbackGenerator new];
-            [ng prepare]; [ng notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
-            RememberDialogReturnFocus(originWindow==gWindow&&originGeneration==gSheetTransitionGeneration?origin:nil);
-            ShowDialog(@"Проверка работы", [L componentsJoinedByString:@"\n"], nil, @[@"Отчёт", @"Закрыть"], ^(NSInteger i) {
-                if (i == 0) [[YMCActions shared] shareLog];
-            });
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{deliver([L componentsJoinedByString:@"\n"],ok);});
     });
 }
 - (void)exportLikes:(UIButton *)sender {
@@ -1497,7 +1513,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     });
 }
 - (void)reportCensor:(UIButton *)sender {
-    SupersedeLyricsSearchPresentation();
+    SupersedeDeferredResultPresentation();
     RememberDialogReturnFocus(sender);
     NSString *text = YMCCensorReportText();
     if (!text) {
@@ -1696,7 +1712,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
         if(i!=1||!gDialogActionDispatching||gDialogActionSerial!=serial||
            !OpenSheetTargetCurrent(window,root,generation,serial))return;
         NSString *track = [[identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] copy];
-        uint64_t resultSerial=serial,intent=++gLyricsSearchPresentationIntent;
+        uint64_t resultSerial=serial,intent=++gDeferredResultPresentationIntent;
         __block BOOL delivered=NO;
         void (^deliver)(NSDictionary *)=^(NSDictionary *entry){
             if(!NSThread.isMainThread||delivered)return;
@@ -1704,7 +1720,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
             // Never replace a subsequent dialog, even if it has since closed,
             // or present on a retired/dismissed sheet. The source lookup itself
             // is unchanged; this is ownership of its one deferred UI result.
-            if(intent!=gLyricsSearchPresentationIntent||
+            if(intent!=gDeferredResultPresentationIntent||
                !OpenSheetTargetCurrent(window,root,generation,resultSerial))return;
             if (entry) [self showLyricsEntry:entry track:track];
             else ShowDialog(@"Текст не найден", YMCLyricsSource().length ? @"Проверьте ID и доступность подключённой базы." : @"Импортируйте свою базу, подключите источник или добавьте текст вручную.", nil, @[@"OK"], nil);
