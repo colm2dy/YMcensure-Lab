@@ -26,7 +26,12 @@ BOOL YMCBlockAnalytics(void) { return MockAnalyticsEnabled; }
 NSInteger YMCBlockedCount(void) { return MockBlockedCount; }
 NSInteger YMCImportedLyricsCount(void) { return 0; }
 NSString *YMCNowPlayingShareText(void) { FORBID(); return nil; }
-void YMCShowHistory(UIViewController *p) { FORBID(); }
+static BOOL FixtureLyricsSearchEnabled;
+static NSUInteger FixtureLyricsSourceReads,FixtureLyricsHistoryIntents;
+void YMCShowHistory(UIViewController *p) {
+    if(FixtureLyricsSearchEnabled){FixtureLyricsHistoryIntents++;return;}
+    FORBID();
+}
 void YMCSetBlockAnalytics(BOOL on) { FORBID(); }
 void YMCExportLikes(BOOL json,UIViewController *p,void(^done)(NSString *)) { FORBID(); }
 NSDictionary *YMCDiagnostics(void) { FORBID(); return nil; }
@@ -42,10 +47,14 @@ static NSString *const FixtureOwnSubB=@"https://example.invalid/test-b";
 static NSString *const FixtureOwnSubC=@"https://example.invalid/test-c";
 NSString *YMCSeenIdForNowPlaying(void) {
     if(FixtureOwnSubsEnabled)return @"42:7";
+    if(FixtureLyricsSearchEnabled)return @"42";
     FORBID();return nil;
 }
 NSString *YMCReplacementURL(NSString *tid) { FORBID(); return nil; }
-NSString *YMCLyricsSource(void) { FORBID(); return nil; }
+NSString *YMCLyricsSource(void) {
+    if(FixtureLyricsSearchEnabled){FixtureLyricsSourceReads++;return nil;}
+    FORBID();return nil;
+}
 BOOL YMCSetLyricsSource(NSString *s) { FORBID(); return NO; }
 NSDictionary *YMCUserLyrics(NSString *tid) { FORBID(); return nil; }
 NSDictionary *YMCSourceLyrics(NSString *tid) { FORBID(); return nil; }
@@ -1714,6 +1723,120 @@ static void PrepareRebuiltFixture(void) {
     if(@available(iOS 17.0,*))gRoot.traitOverrides.preferredContentSizeCategory=Arg(@"--large")?UIContentSizeCategoryAccessibilityExtraExtraExtraLarge:UIContentSizeCategoryLarge;
     FlushLayout();
 }
+typedef void (^FixtureLyricsDelivery)(NSDictionary *);
+static FixtureLyricsDelivery BeginDeferredLyricsSearch(BOOL submit) {
+    NSCAssert(FixtureLyricsSearchEnabled&&OpenSheetTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial),
+              @"Deferred search fixture needs a settled sheet");
+    __block FixtureLyricsDelivery result=nil;
+    __block NSUInteger requests=0;
+    gLyricsSearchTestDefer=^(NSString *track,FixtureLyricsDelivery delivery){
+        NSCAssert([track isEqualToString:@"42"],@"Unexpected synthetic search ID");
+        requests++;result=[delivery copy];
+    };
+    [gSettingsButtons[1] sendActionsForControlEvents:UIControlEventTouchUpInside]; // real Find action
+    YMCDialogContentHost *host=(YMCDialogContentHost *)gDlg.subviews.firstObject;
+    NSCAssert(gDlgField&&host.actions.count==2,@"Expected real search confirmation");
+    gDlgField.text=@" 42 ";
+    void (^retiredHandler)(NSInteger)=[gDlgHandler copy];
+    [host.actions[submit?1:0] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    [host.actions[1] sendActionsForControlEvents:UIControlEventTouchUpInside]; // retired button
+    retiredHandler(1); // retained/replayed choice must not start a second search
+    gLyricsSearchTestDefer=nil;
+    NSCAssert(!gDlg&&requests==(submit?1u:0u)&&(result!=nil)==submit,@"Search did not consume its explicit choice exactly once");
+    return result;
+}
+static void CheckDeferredLyricsSearch(void (^done)(void)) {
+    // The actual production button and its returned UI delivery are used.
+    // Real lookup stubs still abort; only inert fixture results are supplied.
+    FixtureLyricsSearchEnabled=YES;
+    FixtureLyricsSourceReads=0;FixtureLyricsHistoryIntents=0;
+    NSDictionary *demo=@{@"plain":@"DEMO"};
+    for(NSUInteger i=0;i<2;i++){
+        NSDictionary *entry=i?demo:nil;
+        FixtureLyricsDelivery closed=BeginDeferredLyricsSearch(YES);
+        SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+        closed(entry);
+        NSCAssert(!gSheetOpen&&!gDlg&&!gRoot.presentedViewController,@"Deferred result escaped a closed sheet");
+        SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+
+        FixtureLyricsDelivery reopened=BeginDeferredLyricsSearch(YES);
+        SetSheetOpen(NO);SettleUnanimatedFixtureSheet();
+        SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+        reopened(entry);
+        NSCAssert(!gDlg&&!gRoot.presentedViewController,@"Deferred result targeted a reopened sheet");
+
+        FixtureLyricsDelivery replaced=BeginDeferredLyricsSearch(YES);
+        ShowDialog(@"DEMO",@"Следующий диалог",nil,@[@"OK"],nil);
+        UIView *replacement=gDlg;
+        replaced(entry);
+        NSCAssert(gDlg==replacement&&!gRoot.presentedViewController,@"Deferred result replaced a newer dialog");
+        DismissDialog();
+
+        FixtureLyricsDelivery cancelled=BeginDeferredLyricsSearch(YES);
+        BeginDeferredLyricsSearch(NO);
+        cancelled(entry);
+        NSCAssert(!gDlg&&!gRoot.presentedViewController,@"Older search presented after a later cancelled search");
+
+        FixtureLyricsDelivery history=BeginDeferredLyricsSearch(YES);
+        [gSettingsButtons[5] sendActionsForControlEvents:UIControlEventTouchUpInside]; // isolated native history intent stub
+        history(entry);
+        NSCAssert(FixtureLyricsHistoryIntents==i+1&&!gDlg&&!gRoot.presentedViewController,
+                   @"Deferred result survived newer native presentation intent");
+    }
+    NSCAssert(!FixtureLyricsSourceReads,@"Retired nil result read source state");
+    FixtureLyricsDelivery overlapped=BeginDeferredLyricsSearch(YES);
+    UIViewController *cover=[UIViewController new];
+    cover.modalPresentationStyle=UIModalPresentationPageSheet;
+    cover.view.backgroundColor=M3(@"surface");
+    [gRoot presentViewController:cover animated:NO completion:^{
+        NSCAssert(gRoot.presentedViewController==cover,@"Expected inert modal");
+        overlapped(nil);
+        NSCAssert(gRoot.presentedViewController==cover&&!gDlg&&!FixtureLyricsSourceReads,
+                   @"Deferred result escaped active native presentation");
+        [cover dismissViewControllerAnimated:NO completion:^{
+            FixtureLyricsDelivery failure=BeginDeferredLyricsSearch(YES);
+            failure(nil);
+            UIView *failureDialog=gDlg;
+            NSCAssert(failureDialog&&FixtureLyricsSourceReads==1&&!gRoot.presentedViewController,
+                      @"Current nil result did not show its original dialog");
+            failure(demo);
+            NSCAssert(gDlg==failureDialog&&!gRoot.presentedViewController,@"Duplicate completion changed the failure dialog");
+            DismissDialog();
+
+            FixtureLyricsDelivery older=BeginDeferredLyricsSearch(YES);
+            FixtureLyricsDelivery latest=BeginDeferredLyricsSearch(YES);
+            older(demo);
+            NSCAssert(!gDlg&&!gRoot.presentedViewController,@"Older result won against a newer active search");
+            latest(demo);
+            // UIKit presentation may settle on its next turn even without animations.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                UINavigationController *nav=(UINavigationController *)gRoot.presentedViewController;
+                NSCAssert([nav isKindOfClass:UINavigationController.class]&&[nav.topViewController.title isEqualToString:@"Текст трека"]&&!gDlg,
+                           @"Current success did not present original preview");
+                [nav dismissViewControllerAnimated:NO completion:^{
+                    // Same search serial/sheet still current after native preview
+                    // dismissal; even its replay must not create a second result.
+                    latest(nil);
+                    NSCAssert(!gRoot.presentedViewController&&!gDlg&&FixtureLyricsSourceReads==1,
+                               @"Duplicate completion presented again after preview dismissal");
+                    FixtureLyricsDelivery retired=BeginDeferredLyricsSearch(YES);
+                    YMCWindow *oldWindow=gWindow;
+                    UIWindowScene *scene=oldWindow.windowScene;
+                    oldWindow.windowScene=nil;
+                    EnsureWindow();PrepareRebuiltFixture();
+                    NSCAssert(gWindow!=oldWindow&&gWindow.windowScene==scene,@"Expected actual overlay rebuild");
+                    SetSheetOpen(YES);SettleUnanimatedFixtureSheet();
+                    retired(nil);
+                    NSCAssert(!gDlg&&!gRoot.presentedViewController&&FixtureLyricsSourceReads==1,
+                               @"Old search escaped its retired overlay");
+                    FixtureLyricsSearchEnabled=NO;
+                    NSLog(@"PASS: deferred search UI ownership, closed/reopened/rebuilt, newer intent, canceled/duplicate/retired choices, active success/nil");
+                    done();
+                }];
+            });
+        }];
+    }];
+}
 static NSUInteger OverlayCount(UIWindowScene *scene) {
     NSUInteger count=0;
     for(UIWindow *window in scene.windows)if([window isKindOfClass:YMCWindow.class]&&window.windowScene==scene)count++;
@@ -2097,7 +2220,9 @@ static void CheckImport(void) {
     if(Arg(@"--analytics")){
         CheckExtrasCoalescing(^(NSString *result){[self finishPanelChecks:result];});
     }else if(Arg(@"--transition")){
-        CheckRapidSheetTransitions(^(NSString *result){[self finishPanelChecks:result];});
+        CheckRapidSheetTransitions(^(NSString *result){
+            CheckDeferredLyricsSearch(^{[self finishPanelChecks:[result stringByAppendingString:@"; deferred search delivery ownership (synthetic)"]];});
+        });
     }else if(Arg(@"--rebuild")){
         CheckOverlayRebuild(^(NSString *result){[self finishPanelChecks:result];});
     }else [self finishPanelChecks:@""];

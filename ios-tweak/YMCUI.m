@@ -194,6 +194,17 @@ static uint64_t gDialogPresentationSerial;
 // Restored immediately; dismissals and delayed/retained callbacks are not actions.
 static BOOL gDialogActionDispatching;
 static uint64_t gDialogActionSerial;
+// A later explicit native presentation intent can supersede a search even
+// without presenting a custom dialog (which has its own serial). Main only.
+static uint64_t gLyricsSearchPresentationIntent;
+static void SupersedeLyricsSearchPresentation(void) {
+    if(NSThread.isMainThread)++gLyricsSearchPresentationIntent;
+}
+#ifdef YMC_GLASS_TESTING
+// Capture only the already-authorized UI delivery in the isolated fixture.
+// The real lookup stubs still forbid any backend use there.
+static void (^gLyricsSearchTestDefer)(NSString *,void (^)(NSDictionary *));
+#endif
 static BOOL gLogShareBusy; // one main-thread-owned diagnostic read
 static BOOL gExtrasDirty, gExtrasRefreshScheduled;
 static id gExtrasObserver;
@@ -1350,8 +1361,9 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
         });
     serial=gDialogPresentationSerial;
 }
-- (void)openHistory { YMCShowHistory(gRoot); }
+- (void)openHistory { SupersedeLyricsSearchPresentation(); YMCShowHistory(gRoot); }
 - (void)openChannel {
+    SupersedeLyricsSearchPresentation();
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/censuregram"] options:@{} completionHandler:nil];
 }
 - (void)refresh {
@@ -1377,6 +1389,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     if(!NSThread.isMainThread||gLogShareBusy||
        !OpenSheetTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial))return;
     gLogShareBusy=YES;
+    SupersedeLyricsSearchPresentation();
     __weak YMCWindow *window=gWindow;
     __weak YMCRoot *root=gRoot;
     uint64_t generation=gSheetTransitionGeneration,serial=gDialogPresentationSerial;
@@ -1432,6 +1445,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     ShowDialog(@"Трек скопирован", text, nil, @[@"OK"], nil);
 }
 - (void)selfTest:(UIButton *)sender {
+    SupersedeLyricsSearchPresentation();
     __weak UIButton *origin=sender;
     __weak UIWindow *originWindow=gWindow;
     uint64_t originGeneration=gSheetTransitionGeneration;
@@ -1483,6 +1497,7 @@ static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO
     });
 }
 - (void)reportCensor:(UIButton *)sender {
+    SupersedeLyricsSearchPresentation();
     RememberDialogReturnFocus(sender);
     NSString *text = YMCCensorReportText();
     if (!text) {
@@ -1667,19 +1682,42 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
 }
 
 - (void)findLyrics:(UIButton *)sender {
+    if(!NSThread.isMainThread)return;
     RememberDialogReturnFocus(sender);
     UITextField *identifier = Field(YMCSeenIdForNowPlaying() ?: gCurrentTid, @"ID трека", @"ID трека из ссылки", UIKeyboardTypeNumberPad);
+    __weak YMCWindow *window=gWindow;
+    __weak YMCRoot *root=gRoot;
+    uint64_t generation=gSheetTransitionGeneration;
+    __block uint64_t serial=0;
+    __block BOOL consumed=NO;
     ShowDialog(@"Найти текст", @"Проверяет ручной текст, импортированную базу и подключённый источник. Работает даже если штатная кнопка скрыта.", FieldStack(@[identifier]), @[@"Отмена", @"Найти"], ^(NSInteger i) {
-        if (i != 1) return;
-        NSString *track = [identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if(!NSThread.isMainThread||consumed)return;
+        consumed=YES;
+        if(i!=1||!gDialogActionDispatching||gDialogActionSerial!=serial||
+           !OpenSheetTargetCurrent(window,root,generation,serial))return;
+        NSString *track = [[identifier.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] copy];
+        uint64_t resultSerial=serial,intent=++gLyricsSearchPresentationIntent;
+        __block BOOL delivered=NO;
+        void (^deliver)(NSDictionary *)=^(NSDictionary *entry){
+            if(!NSThread.isMainThread||delivered)return;
+            delivered=YES;
+            // Never replace a subsequent dialog, even if it has since closed,
+            // or present on a retired/dismissed sheet. The source lookup itself
+            // is unchanged; this is ownership of its one deferred UI result.
+            if(intent!=gLyricsSearchPresentationIntent||
+               !OpenSheetTargetCurrent(window,root,generation,resultSerial))return;
+            if (entry) [self showLyricsEntry:entry track:track];
+            else ShowDialog(@"Текст не найден", YMCLyricsSource().length ? @"Проверьте ID и доступность подключённой базы." : @"Импортируйте свою базу, подключите источник или добавьте текст вручную.", nil, @[@"OK"], nil);
+        };
+#ifdef YMC_GLASS_TESTING
+        if(gLyricsSearchTestDefer){gLyricsSearchTestDefer(track,deliver);return;}
+#endif
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSDictionary *entry = YMCUserLyrics(track) ?: YMCSourceLyrics(track);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (entry) [self showLyricsEntry:entry track:track];
-                else ShowDialog(@"Текст не найден", YMCLyricsSource().length ? @"Проверьте ID и доступность подключённой базы." : @"Импортируйте свою базу, подключите источник или добавьте текст вручную.", nil, @[@"OK"], nil);
-            });
+            dispatch_async(dispatch_get_main_queue(), ^{deliver(entry);});
         });
     });
+    serial=gDialogPresentationSerial;
 }
 
 - (void)ownLyrics:(UIButton *)sender {
