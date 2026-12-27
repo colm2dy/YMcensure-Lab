@@ -44,10 +44,10 @@ lipo -info "$OUT/bin/YMcensure"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$OUT/bin/YMcensure" "$APP/Contents/MacOS/YMcensure"
 
-# иконка: из assets/icon_black.ico — набор размеров и .icns
+# иконка: исходный 1024px assets/brand.png — набор размеров и .icns
 ICONSET="$OUT/icon.iconset"
 mkdir -p "$ICONSET"
-sips -s format png assets/icon_black.ico --out "$OUT/icon.png" >/dev/null
+cp assets/brand.png "$OUT/icon.png"
 for S in 16 32 128 256 512; do
 	sips -z $S $S "$OUT/icon.png" --out "$ICONSET/icon_${S}x${S}.png" >/dev/null
 	D=$((S * 2))

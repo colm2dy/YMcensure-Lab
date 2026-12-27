@@ -83,7 +83,7 @@ func Run(o Options) {
 	if o.OnApp != nil {
 		o.OnApp(a)
 	}
-	winutil.RegisterNotifications(assets.Icon(a.DarkIcons(), true))
+	winutil.RegisterNotifications(assets.BrandIcon())
 	win := ui.New(a)
 	a.OnShowWindow = win.Show
 	a.OnRestart = func(exe string) error {

@@ -50,8 +50,10 @@ button:disabled{cursor:default;opacity:.5}
 .titlebar{position:relative;height:var(--tb);display:flex;align-items:stretch;background:var(--panel);border-bottom:1px solid var(--line)}
 /* логотип стоит ровно над колонкой меню */
 .tb-drag{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding-left:17px}
-.tb-logo{width:22px;height:22px;border-radius:6px;background:var(--accent);color:var(--on-accent);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;letter-spacing:-.5px}
-.tb-title{font-size:13px;font-weight:600}
+.brand-badge{display:flex;align-items:center;justify-content:center;flex-shrink:0;overflow:hidden;background:linear-gradient(145deg,#ffe977 0%,#ffc619 68%);color:#241c0a;box-shadow:inset 0 0 0 1px #ffea91,inset 0 1px 0 #fff8}
+.brand-badge svg{display:block;width:100%;height:100%;pointer-events:none}
+.tb-logo{width:22px;height:22px;border-radius:6px}
+.tb-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tb-btns{display:flex}
 .tb-btn{width:46px;display:flex;align-items:center;justify-content:center;color:var(--text);transition:background-color .12s,color .12s}
 .tb-btn:hover{background:var(--hover)}
@@ -102,7 +104,9 @@ button:disabled{cursor:default;opacity:.5}
 /* главная */
 #home{align-items:center;gap:26px;padding-top:28px}
 .hero{display:flex;flex-direction:column;align-items:center;gap:8px}
-.hero .t{font-size:40px;font-weight:700;letter-spacing:-2px;line-height:1}
+.hero .t{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px;max-width:100%;margin:0;font-size:clamp(23px,4.5vw,40px);font-weight:700;letter-spacing:-1.6px;line-height:1.04;text-align:center}
+.hero-logo{width:58px;height:58px;border-radius:15px}
+.hero .brand-name{max-width:100%;overflow-wrap:normal}
 .hero .s{font-size:13px;color:var(--muted);text-align:center;text-wrap:pretty}
 .status{width:100%;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 16px;border-radius:12px;background:var(--panel);box-shadow:0 0 0 1px var(--line) inset}
 .dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
@@ -271,7 +275,7 @@ button:disabled{cursor:default;opacity:.5}
 /* пока окно маленькое, страница под заставкой не прокручивается */
 .splash-win:has(#splash:not(.gone)) body,.splash-win:has(#splash:not(.gone)) .main{overflow:hidden}
 .splash.gone{display:none!important}
-.splash .mark{width:76px;height:76px;border-radius:20px;background:var(--accent);color:var(--on-accent);display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;letter-spacing:-2px;animation:mark .6s var(--ease) both}
+.splash .mark{width:76px;height:76px;border-radius:20px;animation:mark .6s var(--ease) both}
 @keyframes mark{from{opacity:0;transform:scale(.8)}to{opacity:1;transform:none}}
 .loader{display:flex;height:26px;font-size:14px;font-weight:600;color:var(--faint);animation:fadein .5s .15s both}
 .loader p{margin:0;line-height:26px}
@@ -293,12 +297,6 @@ button:disabled{cursor:default;opacity:.5}
   85%{transform:translateY(-402%)} 100%{transform:translateY(-400%)}
 }
 
-/* Спойлер как в Telegram: буква скрыта под облаком мерцающих точек, нажатие открывает её */
-.spoiler{position:relative;display:inline-block;color:transparent;cursor:pointer;user-select:none;transition:color .35s ease}
-.spoiler canvas{position:absolute;left:-3px;top:0;width:calc(100% + 6px);height:100%;pointer-events:none;transition:opacity .35s ease}
-.spoiler.open{color:inherit;cursor:default}
-.spoiler.open canvas{opacity:0}
-
 /* анимации выключены в настройках или в Windows */
 .no-anim *,.no-anim *::before,.no-anim *::after{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){
@@ -309,8 +307,8 @@ button:disabled{cursor:default;opacity:.5}
 <body class="boot">
 <header class="titlebar" id="titlebar">
   <div class="tb-drag">
-    <div class="tb-logo">fk</div>
-    <div class="tb-title" id="tb-title"></div>
+    <div class="tb-logo brand-badge"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path fill="currentColor" opacity="1" transform="translate(12.448497 62.880843) scale(0.03679715 -0.03679715)" d="M271.2001953125 0.0V263.199951171875L1.399658203125 707.9000244140625H199.602294921875L357.601318359375 419.601806640625L519.9005126953125 707.9000244140625H714.3031005859375L442.802490234375 264.199951171875V0.0ZM714.99951171875 0.0V707.9000244140625H934.3018798828125L1111.200927734375 390.001953125L1286.9000244140625 707.9000244140625H1497.80224609375V0.0H1326.199951171875V467.39599609375L1141.80126953125 144.4989013671875H1073.9005126953125L886.601806640625 467.39599609375V0.0ZM1786.9000244140625 -7.800048828125Q1706.7000732421875 -7.800048828125 1648.2499389648438 24.44989013671875Q1589.7998046875 56.6998291015625 1557.899658203125 117.24981689453125Q1525.99951171875 177.7998046875 1525.99951171875 262.0Q1525.99951171875 348.7003173828125 1558.899658203125 410.2003173828125Q1591.7998046875 471.7003173828125 1651.3499145507812 504.6002197265625Q1710.9000244140625 537.5001220703125 1790.39990234375 537.5001220703125Q1860.000244140625 537.5001220703125 1913.800537109375 512.2999267578125Q1967.600830078125 487.0997314453125 1999.2509155273438 439.54937744140625Q2030.9010009765625 391.9990234375 2033.80078125 322.8985595703125H1872.0987548828125Q1865.198974609375 353.398193359375 1843.499267578125 368.798095703125Q1821.799560546875 384.197998046875 1791.2999267578125 384.197998046875Q1752.9005126953125 384.197998046875 1731.3009033203125 364.7982177734375Q1709.7012939453125 345.3984375 1700.8515014648438 317.098876953125Q1692.001708984375 288.79931640625 1692.001708984375 262.199951171875Q1692.001708984375 232.7005615234375 1701.801513671875 205.75103759765625Q1711.601318359375 178.801513671875 1733.200927734375 161.7017822265625Q1754.800537109375 144.60205078125 1790.199951171875 144.60205078125Q1823.19970703125 144.60205078125 1844.9492797851562 160.35198974609375Q1866.6988525390625 176.1019287109375 1872.398681640625 205.00146484375H2039.600830078125Q2036.801025390625 134.801025390625 2002.0009765625 87.65069580078125Q1967.200927734375 40.5003662109375 1911.2506713867188 16.35015869140625Q1855.3004150390625 -7.800048828125 1786.9000244140625 -7.800048828125Z"/></svg></div>
+    <div class="tb-title" id="tb-title">YMcensure</div>
   </div>
   <div class="tb-btns">
     <button class="tb-btn" data-win="minimize" title="свернуть"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
@@ -346,7 +344,7 @@ button:disabled{cursor:default;opacity:.5}
   <main class="main">
     <section class="page col" id="home">
       <div class="hero">
-        <div class="t">f<span class="spoiler">u</span>ckcensor</div>
+        <h1 class="t"><span class="hero-logo brand-badge"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path fill="currentColor" opacity="1" transform="translate(15.953304 61.678631) scale(0.03336275 -0.03336275)" d="M271.2001953125 0.0V263.199951171875L1.399658203125 707.9000244140625H199.602294921875L357.601318359375 419.601806640625L519.9005126953125 707.9000244140625H714.3031005859375L442.802490234375 264.199951171875V0.0ZM714.99951171875 0.0V707.9000244140625H934.3018798828125L1111.200927734375 390.001953125L1286.9000244140625 707.9000244140625H1497.80224609375V0.0H1326.199951171875V467.39599609375L1141.80126953125 144.4989013671875H1073.9005126953125L886.601806640625 467.39599609375V0.0ZM1786.9000244140625 -7.800048828125Q1706.7000732421875 -7.800048828125 1648.2499389648438 24.44989013671875Q1589.7998046875 56.6998291015625 1557.899658203125 117.24981689453125Q1525.99951171875 177.7998046875 1525.99951171875 262.0Q1525.99951171875 348.7003173828125 1558.899658203125 410.2003173828125Q1591.7998046875 471.7003173828125 1651.3499145507812 504.6002197265625Q1710.9000244140625 537.5001220703125 1790.39990234375 537.5001220703125Q1860.000244140625 537.5001220703125 1913.800537109375 512.2999267578125Q1967.600830078125 487.0997314453125 1999.2509155273438 439.54937744140625Q2030.9010009765625 391.9990234375 2033.80078125 322.8985595703125H1872.0987548828125Q1865.198974609375 353.398193359375 1843.499267578125 368.798095703125Q1821.799560546875 384.197998046875 1791.2999267578125 384.197998046875Q1752.9005126953125 384.197998046875 1731.3009033203125 364.7982177734375Q1709.7012939453125 345.3984375 1700.8515014648438 317.098876953125Q1692.001708984375 288.79931640625 1692.001708984375 262.199951171875Q1692.001708984375 232.7005615234375 1701.801513671875 205.75103759765625Q1711.601318359375 178.801513671875 1733.200927734375 161.7017822265625Q1754.800537109375 144.60205078125 1790.199951171875 144.60205078125Q1823.19970703125 144.60205078125 1844.9492797851562 160.35198974609375Q1866.6988525390625 176.1019287109375 1872.398681640625 205.00146484375H2039.600830078125Q2036.801025390625 134.801025390625 2002.0009765625 87.65069580078125Q1967.200927734375 40.5003662109375 1911.2506713867188 16.35015869140625Q1855.3004150390625 -7.800048828125 1786.9000244140625 -7.800048828125Z"/></svg></span><span class="brand-name">YMcensure</span></h1>
         <div class="s">возвращает оригинальные версии треков в яндекс музыке</div>
       </div>
 
@@ -453,9 +451,9 @@ button:disabled{cursor:default;opacity:.5}
     <section class="page col" id="about">
       <div style="display:flex;flex-direction:column;gap:4px">
         <div class="h1">о программе</div>
-        <div class="sub" id="about-sub"></div>
+        <div class="sub" id="about-sub">YMcensure <span id="about-ver"></span></div>
       </div>
-      <div class="about-text">f<span class="spoiler">u</span>ckcensor работает в трее и подменяет зацензуренные версии треков в яндекс музыке на оригинальные. никаких аккаунтов и телеметрии.</div>
+      <div class="about-text">YMcensure работает в трее и сопоставляет доступные версии треков в Яндекс Музыке. Анонимную статистику YMcensure можно отключить в настройках.</div>
       <div class="box">
         <div class="kv"><span>последняя проверка обновлений</span><span id="a-check"></span></div>
         <div class="kv"><span>версия яндекс музыки</span><span id="a-ym"></span></div>
@@ -470,7 +468,7 @@ button:disabled{cursor:default;opacity:.5}
 </div>
 <div class="toast" id="toast"></div>
 <div class="splash" id="splash">
-  <div class="mark">fk</div>
+  <div class="mark brand-badge" aria-label="YMcensure" role="img"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path fill="currentColor" opacity="1" transform="translate(15.953304 61.678631) scale(0.03336275 -0.03336275)" d="M271.2001953125 0.0V263.199951171875L1.399658203125 707.9000244140625H199.602294921875L357.601318359375 419.601806640625L519.9005126953125 707.9000244140625H714.3031005859375L442.802490234375 264.199951171875V0.0ZM714.99951171875 0.0V707.9000244140625H934.3018798828125L1111.200927734375 390.001953125L1286.9000244140625 707.9000244140625H1497.80224609375V0.0H1326.199951171875V467.39599609375L1141.80126953125 144.4989013671875H1073.9005126953125L886.601806640625 467.39599609375V0.0ZM1786.9000244140625 -7.800048828125Q1706.7000732421875 -7.800048828125 1648.2499389648438 24.44989013671875Q1589.7998046875 56.6998291015625 1557.899658203125 117.24981689453125Q1525.99951171875 177.7998046875 1525.99951171875 262.0Q1525.99951171875 348.7003173828125 1558.899658203125 410.2003173828125Q1591.7998046875 471.7003173828125 1651.3499145507812 504.6002197265625Q1710.9000244140625 537.5001220703125 1790.39990234375 537.5001220703125Q1860.000244140625 537.5001220703125 1913.800537109375 512.2999267578125Q1967.600830078125 487.0997314453125 1999.2509155273438 439.54937744140625Q2030.9010009765625 391.9990234375 2033.80078125 322.8985595703125H1872.0987548828125Q1865.198974609375 353.398193359375 1843.499267578125 368.798095703125Q1821.799560546875 384.197998046875 1791.2999267578125 384.197998046875Q1752.9005126953125 384.197998046875 1731.3009033203125 364.7982177734375Q1709.7012939453125 345.3984375 1700.8515014648438 317.098876953125Q1692.001708984375 288.79931640625 1692.001708984375 262.199951171875Q1692.001708984375 232.7005615234375 1701.801513671875 205.75103759765625Q1711.601318359375 178.801513671875 1733.200927734375 161.7017822265625Q1754.800537109375 144.60205078125 1790.199951171875 144.60205078125Q1823.19970703125 144.60205078125 1844.9492797851562 160.35198974609375Q1866.6988525390625 176.1019287109375 1872.398681640625 205.00146484375H2039.600830078125Q2036.801025390625 134.801025390625 2002.0009765625 87.65069580078125Q1967.200927734375 40.5003662109375 1911.2506713867188 16.35015869140625Q1855.3004150390625 -7.800048828125 1786.9000244140625 -7.800048828125Z"/></svg></div>
   <div class="loader">
     <p>загружаем</p>
     <div class="words">
@@ -525,7 +523,7 @@ function setTab(t) {
   try { localStorage.setItem('fkc-tab', t); } catch (_) {}
   document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('on', n.dataset.tab === t));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('on', p.id === t));
-  $('tb-title').textContent = { home: 'главная', history: 'история', settings: 'настройки', about: 'инфо' }[t];
+  $('tb-title').textContent = `YMcensure · ${{ home: 'главная', history: 'история', settings: 'настройки', about: 'инфо' }[t]}`;
   movePill();
 }
 
@@ -835,13 +833,8 @@ function render() {
   $('b-reload-list').textContent = reloading ? 'Обновляем список…' : 'Обновить список';
 
   // инфо
-  if (!$('about-sub').dataset.ready) {
-    // название со спойлером — разметка один раз, дальше меняется только текст версии
-    $('about-sub').innerHTML = 'f<span class="spoiler">u</span>ckcensor <span id="about-ver"></span>';
-    $('about-sub').dataset.ready = '1';
-    initSpoilers($('about-sub'));
-  }
-  $('about-ver').textContent = `${s.version}, go ${s.goVersion}, windows ${s.arch === 'amd64' ? 'x64' : s.arch}, by t.me/censuregram`;
+  const platformName = window.fkcPlatform === 'mac' ? 'macOS' : 'Windows';
+  $('about-ver').textContent = `${s.version}, go ${s.goVersion}, ${platformName} ${s.arch === 'amd64' ? 'x64' : s.arch}, by t.me/censuregram`;
   const u = s.update;
   $('a-check').textContent = u.checking ? 'проверяем…' : u.checked ? fmtTime(u.checked) + (u.message ? ' — ' + u.message : '') : 'не проверялось';
   const patchText = { ok: 'патч установлен', outdated: 'патч устарел', broken: 'патч повреждён', none: 'патч не установлен', noym: '' }[s.patch];
@@ -915,65 +908,6 @@ function reveal() {
   document.fonts.ready.then(frame).then(frame).then(() => wait(200))
     .then(() => window.fkcWindow && window.fkcWindow('reveal'));
 }
-
-// Спойлер как в Telegram: над буквой — облако точек, которые рождаются, плывут в случайную
-// сторону и гаснут. Цвет точек — цвет текста вокруг, поэтому спойлер подходит к любой теме
-function initSpoilers(root) {
-  (root || document).querySelectorAll('.spoiler:not([data-ready])').forEach((sp) => {
-    sp.dataset.ready = '1';
-    const canvas = document.createElement('canvas');
-    sp.appendChild(canvas);
-    const ctx = canvas.getContext('2d');
-    let w = 0, h = 0, dpr = 1, parts = [], color = '#fff', last = performance.now(), colorAt = 0;
-    const spawn = (p = {}) => Object.assign(p, {
-      x: Math.random() * w, y: Math.random() * h,
-      vx: (Math.random() - 0.5) * 14, vy: (Math.random() - 0.5) * 14,
-      life: 0, speed: 0.35 + Math.random() * 0.9, r: 0.45 + Math.random() * 0.6,
-    });
-    function resize() {
-      const r = canvas.getBoundingClientRect();
-      dpr = window.devicePixelRatio || 1;
-      w = r.width; h = r.height;
-      canvas.width = Math.max(1, Math.round(w * dpr));
-      canvas.height = Math.max(1, Math.round(h * dpr));
-      // плотность как в Telegram: точки почти сплошь закрывают букву
-      const n = Math.max(12, Math.round((w * h) / 5));
-      parts = Array.from({ length: n }, () => { const p = spawn(); p.life = Math.random(); return p; });
-    }
-    function frame(t) {
-      const dt = Math.min(0.05, (t - last) / 1000);
-      last = t;
-      if (!sp.isConnected) return;
-      // невидимый спойлер (другая вкладка, открытый) не рисуем — экономим процессор
-      if (sp.offsetParent === null || sp.classList.contains('open')) { requestAnimationFrame(frame); return; }
-      const r = canvas.getBoundingClientRect();
-      if (Math.abs(r.width - w) > 0.5 || Math.abs(r.height - h) > 0.5) resize();
-      if (t - colorAt > 500) { color = getComputedStyle(sp.parentElement).color; colorAt = t; }
-      const still = document.documentElement.classList.contains('no-anim');
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = color;
-      for (const p of parts) {
-        if (!still) {
-          p.life += dt * p.speed;
-          if (p.life >= 1) spawn(p);
-          p.x += p.vx * dt; p.y += p.vy * dt;
-        }
-        ctx.globalAlpha = still ? 0.7 : Math.sin(p.life * Math.PI);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      requestAnimationFrame(frame);
-    }
-    sp.addEventListener('click', (e) => {
-      e.stopPropagation();
-      sp.classList.toggle('open');
-    });
-    requestAnimationFrame((t) => { resize(); last = t; frame(t); });
-  });
-}
-initSpoilers();
 
 // Масштаб интерфейса: меняется сразу, без перезапуска; окно программа подгоняет сама
 let zoomApplied = window.fkcZoom || 1;

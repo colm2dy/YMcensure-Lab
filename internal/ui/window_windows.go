@@ -147,7 +147,7 @@ func (w *Window) run() {
 		return
 	}
 	hwnd := uintptr(wv.Window())
-	winutil.SetWindowIcon(hwnd, assets.Icon(w.app.DarkIcons(), true))
+	winutil.SetWindowIcon(hwnd, assets.BrandIcon())
 	if splash {
 		winutil.RoundCorners(hwnd, true)
 	} else {
@@ -330,8 +330,6 @@ func (w *Window) action(name string, arg json.RawMessage) error {
 		if hwnd != 0 {
 			winutil.SetDarkTitleBar(hwnd, dark)
 			winutil.SetBackground(hwnd, windowBg(dark))
-			// тема окна сменилась — иконка на панели задач тоже
-			winutil.SetWindowIcon(hwnd, assets.Icon(w.app.DarkIcons(), true))
 		}
 	case "open":
 		// открываем только ссылки на репозиторий программы

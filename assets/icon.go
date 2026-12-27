@@ -2,8 +2,14 @@ package assets
 
 import _ "embed"
 
-// Логотип: квадрат «fk». Белый квадрат — для тёмной темы, чёрный — для светлой;
-// «paused» — приглушённый, когда подмена не работает (пауза, нет патча).
+// Монохромный YMc для трея/строки меню. Белая и чёрная маски для разных тем;
+// paused — приглушённая маска, когда подмена не работает.
+
+// BrandIcon возвращает отдельный цветной значок самого приложения.
+//go:embed brand.ico
+var brandIcon []byte
+
+func BrandIcon() []byte { return brandIcon }
 
 //go:embed icon_white.ico
 var iconWhite []byte
