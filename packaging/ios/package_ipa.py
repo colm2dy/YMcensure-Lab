@@ -185,14 +185,28 @@ def package(base: pathlib.Path, dylib: pathlib.Path, output: pathlib.Path, bundl
             updates[main]=plistlib.dumps(main_data,fmt=fmt,sort_keys=False)
 
         if bundle_id is not None and bundle_id!=old:
+            related={}
             for name in original_entries:
                 if name==main or not(name.startswith(root+"/") and (name.endswith(".app/Info.plist") or name.endswith(".appex/Info.plist"))):
                     continue
                 raw=original.read(name); data=plistlib.loads(raw); actual=data.get("CFBundleIdentifier")
                 if not isinstance(actual,str): continue
                 if actual!=old and not actual.startswith(old+"."): continue
+                related[name]=(raw,data,actual)
+            # Resolve the WatchKit extension's link against app IDs this run actually renames.
+            # The extension can precede its watch app in the ZIP directory.
+            app_ids={actual:bundle_id+actual[len(old):] for name,(_,_,actual) in related.items()
+                     if name.endswith(".app/Info.plist")}
+            for name,(raw,data,actual) in related.items():
                 data["CFBundleIdentifier"]=bundle_id+actual[len(old):]
                 if data.get("WKCompanionAppBundleIdentifier")==old:data["WKCompanionAppBundleIdentifier"]=bundle_id
+                ext=data.get("NSExtension")
+                if (name.endswith(".appex/Info.plist") and isinstance(ext,dict) and
+                    ext.get("NSExtensionPointIdentifier")=="com.apple.watchkit"):
+                    attrs=ext.get("NSExtensionAttributes")
+                    target=attrs.get("WKAppBundleIdentifier") if isinstance(attrs,dict) else None
+                    if isinstance(target,str) and target in app_ids:
+                        attrs["WKAppBundleIdentifier"]=app_ids[target]
                 fmt=plistlib.FMT_BINARY if raw.startswith(b"bplist00") else plistlib.FMT_XML
                 updates[name]=plistlib.dumps(data,fmt=fmt,sort_keys=False)
         dest=root+"/YMcensure.dylib"

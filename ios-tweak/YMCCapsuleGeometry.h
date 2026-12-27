@@ -50,4 +50,13 @@ static inline int YMCCapsuleDock(YMCCapsuleArea a,double w,double x) {
     if (fmin(l,r)>12) return 0;
     return l<=r ? -1 : 1;
 }
+// When both 12 pt snap zones consume the entire horizontal range there is
+// no neutral resting x. Keep a vertical drag free (or on its current dock),
+// but still allow a deliberate sideways gesture to choose a dock.
+static inline int YMCCapsuleDockAfterDrag(YMCCapsuleArea a,double w,double x,int oldDock,double dx,double dy) {
+    if (a.right-a.left-w>24.0) return YMCCapsuleDock(a,w,x);
+    if (!isfinite(dx)||!isfinite(dy)||fabs(dx)<12.0||fabs(dx)<=fabs(dy))
+        return oldDock<0?-1:oldDock>0?1:0;
+    return dx<0?-1:1;
+}
 #endif

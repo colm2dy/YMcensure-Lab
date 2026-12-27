@@ -7,7 +7,8 @@ export GOTOOLCHAIN=local GOPROXY=off
 GO_BIN="${GO_BIN:-go}"
 go_version="$("$GO_BIN" version)"
 [[ "$go_version" == "go version go"* ]] || { echo "Go 1.25+ compiler is required (set GO_BIN to its executable)." >&2; exit 2; }
-"$GO_BIN" test -count=1 ./internal/store
+# Override global/persisted Go test filters without discarding local toolchain settings.
+GOFLAGS=-count=1 "$GO_BIN" test -v -count=1 ./internal/store
 python3 -B -m unittest discover -s packaging/ios -v
 bash ios-tweak/tests/test-capsule-geometry.sh
 bin="$(mktemp)"

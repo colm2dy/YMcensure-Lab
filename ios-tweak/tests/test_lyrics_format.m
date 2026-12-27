@@ -71,6 +71,18 @@ int main(void) {
     NSDictionary *aliases=@{@"id":@"201",@"plainLyrics":@"DEMO",@"lrc":@"[00:00.00] DEMO"};
     NSDictionary *aliasEntry=LyricsDatabaseLookup(LyricsDatabaseIndexForImport(@{@"version":@1,@"tracks":@[aliases]}),@"201",nil,nil,0);
     assert([aliasEntry[@"plain"] isEqual:@"DEMO"]&&[aliasEntry[@"synced"] isEqual:@"[00:00.00] DEMO"]);
+    // Blank preferred fields must not hide populated aliases on import or reload.
+    NSDictionary *aliasDB=@{@"version":@1,@"tracks":@[
+        @{@"id":@"206",@"plain":@"",@"plainLyrics":@"  DEMO  "},
+        @{@"id":@"207",@"plain":@"DEMO",@"synced":@" ",@"lrc":@"[00:00.00] DEMO"}]};
+    NSDictionary *imported=LyricsDatabaseIndexForImport(aliasDB);
+    assert([LyricsDatabaseLookup(imported,@"206",nil,nil,0)[@"plain"] isEqual:@"DEMO"]);
+    assert([LyricsDatabaseLookup(imported,@"207",nil,nil,0)[@"synced"] isEqual:@"[00:00.00] DEMO"]);
+    // Reload the serialized original, not an already-normalized index.
+    NSData *aliasBytes=[NSJSONSerialization dataWithJSONObject:aliasDB options:0 error:NULL];
+    assert(aliasBytes);
+    id aliasReload=[NSJSONSerialization JSONObjectWithData:aliasBytes options:0 error:NULL];
+    assert([LyricsDatabaseIndex(aliasReload) isEqual:imported]);
     NSDictionary *valid=@{@"id":@"202",@"plain":@"DEMO",@"synced":@"[00:00.00] DEMO"};
     // Even an unused alias must be well-formed; a valid companion field
     // formerly masked wrong types and oversized data.

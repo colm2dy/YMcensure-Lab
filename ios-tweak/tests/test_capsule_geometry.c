@@ -40,6 +40,16 @@ int main(void) {
     YMCCapsuleSize two=YMCCapsuleReadingSize(a,220,89,85,true);
     assert(two.height==97 && two.width==49+220+49 && !two.showBadge);
     assert(YMCCapsuleReadingWidth(a,97)==385-98);
+    // On a 393 pt canvas large text can leave only 3 pt of horizontal travel.
+    // Its vertical relocation must not accidentally collapse the whole lens.
+    YMCCapsuleSize wide=YMCCapsuleReadingSize(a,284,89,0,false);
+    assert(wide.width==382 && a.right-a.left-wide.width==3);
+    assert(YMCCapsuleDockAfterDrag(a,wide.width,5.5,0,0,100)==0);
+    assert(YMCCapsuleDockAfterDrag(a,wide.width,7,1,5,100)==1);
+    assert(YMCCapsuleDockAfterDrag(a,wide.width,7,0,20,3)==1);
+    assert(YMCCapsuleDockAfterDrag(a,wide.width,4,0,-20,3)==-1);
+    assert(YMCCapsuleDockAfterDrag(a,200,a.left,0,0,100)==-1);
+    assert(YMCCapsuleDockAfterDrag(a,200,90,0,0,100)==0);
     assert(YMCCapsuleReadingSize(a,999,44,0,false).width==0);
     assert(YMCCapsuleReadingSize(a,20,999,0,false).width==0);
     assert(YMCCapsuleReadingSize(a,NAN,30,0,false).width==0);

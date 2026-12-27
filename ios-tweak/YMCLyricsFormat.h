@@ -18,12 +18,16 @@ static inline BOOL IsTimedLyrics(NSString *text) {
     return text.length && [text rangeOfString:@"(?m)^\\s*\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?\\]" options:NSRegularExpressionSearch].location != NSNotFound;
 }
 
+static inline NSString *TimedLyricsString(id value) {
+    NSString *text = LyricsString(value);
+    return IsTimedLyrics(text) ? text : nil;
+}
+
 // Normalized interchange format; never invents text or timing.
 static inline NSDictionary *LyricsEntry(id value) {
     if (![value isKindOfClass:[NSDictionary class]]) return nil;
-    NSString *plain = LyricsString(value[@"plain"] ?: value[@"plainLyrics"]);
-    NSString *synced = LyricsString(value[@"synced"] ?: value[@"syncedLyrics"] ?: value[@"lrc"]);
-    if (synced && !IsTimedLyrics(synced)) synced = nil;
+    NSString *plain = LyricsString(value[@"plain"]) ?: LyricsString(value[@"plainLyrics"]);
+    NSString *synced = TimedLyricsString(value[@"synced"]) ?: TimedLyricsString(value[@"syncedLyrics"]) ?: TimedLyricsString(value[@"lrc"]);
     return (plain || synced) ? @{@"plain": plain ?: @"", @"synced": synced ?: @""} : nil;
 }
 
