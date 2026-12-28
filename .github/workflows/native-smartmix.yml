@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo 'da7fa1fc89eb73192ef557fc8b6aec3f0641cc3c830f34f0a9a9ef79424e8d33  smartmix-stage.zip' | shasum -a 256 -c -
+          echo 'e29d90106f05d23123d99ddb09005cec86fa1156644d03691b6c5c4fd2e8f629  smartmix-stage.zip' | shasum -a 256 -c -
           mkdir isolated
           unzip -q smartmix-stage.zip -d isolated
           bash isolated/verify-mac.sh
