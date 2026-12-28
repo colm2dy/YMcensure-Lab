@@ -48,6 +48,12 @@ static inline bool YMCBeatGridHasCoverage(const float *e,size_t n,double hz,
     return total>=4 && tailTotal>=4 && hits*5>=total*3 && firstHits>=3 && lastHits>=3;
 }
 
+static inline double YMCOnsetCorrelation(const float *e,size_t n,size_t lag,double mean) {
+    double cross=0,aa=0,bb=0;
+    for(size_t i=lag;i<n;i++){double a=e[i]-mean,b=e[i-lag]-mean;cross+=a*b;aa+=a*a;bb+=b*b;}
+    return aa*bb>0?cross/sqrt(aa*bb):NAN;
+}
+
 // A periodic onset-strength envelope (not audio samples). No network or decoding.
 // Input frame rate is Hz; phase is the first estimated beat relative to this window.
 static inline YMCBeatGrid YMCBeatGridEstimate(const float *e,size_t n,double hz) {
@@ -61,26 +67,38 @@ static inline YMCBeatGrid YMCBeatGridEstimate(const float *e,size_t n,double hz)
     size_t minLag=(size_t)ceil(hz*60/175),maxLag=(size_t)floor(hz*60/65);
     double best=-1, bestCorr=0;size_t lag=0;
     for(size_t k=minLag;k<=maxLag;k++){
-        double cross=0,aa=0,bb=0;
-        for(size_t i=k;i<n;i++){double a=e[i]-mean,b=e[i-k]-mean;cross+=a*b;aa+=a*a;bb+=b*b;}
-        if(aa*bb<=0)continue;
-        double corr=cross/sqrt(aa*bb), bpm=60*hz/k;
+        double corr=YMCOnsetCorrelation(e,n,k,mean);
+        if(!isfinite(corr))continue;
+        double bpm=60*hz/k;
         // Prefer conventional half/double-time interpretation only when nearly tied.
         double score=corr-0.045*fabs(log(bpm/120));
         if(score>best){best=score;bestCorr=corr;lag=k;}
     }
     if(!lag||bestCorr<0.42)return bad;
-    double sum=0,s=0,c=0,peak=0;
-    for(size_t i=0;i<n;i++){
-        double w=fmax(0,e[i]-mean),a=2*3.14159265358979323846*(i%lag)/(double)lag;
-        sum+=w;s+=w*sin(a);c+=w*cos(a);peak=fmax(peak,w);
+    bool shorter=false;
+    for(;;){
+        double sum=0,s=0,c=0,peak=0;
+        for(size_t i=0;i<n;i++){
+            double w=fmax(0,e[i]-mean),a=2*3.14159265358979323846*(i%lag)/(double)lag;
+            sum+=w;s+=w*sin(a);c+=w*cos(a);peak=fmax(peak,w);
+        }
+        double concentration=sum>0?hypot(s,c)/sum:0;
+        // A nearly tied double-period autocorrelation can win the tempo
+        // preference but cancel opposite-phase onsets. Retry only its exact
+        // shorter harmonic, not arbitrary lower-scoring grids or coverage
+        // failures. Require very strong evidence on the shorter grid.
+        if(concentration<0.30&&!shorter&&lag%2==0&&lag/2>=minLag&&bestCorr>=.90){
+            const double corr=YMCOnsetCorrelation(e,n,lag/2,mean);
+            if(isfinite(corr)&&corr>=.90&&corr>=bestCorr-.005){
+                lag/=2;bestCorr=corr;shorter=true;continue;
+            }
+        }
+        if(concentration<(shorter?.80:.30))return bad;
+        double angle=atan2(s,c);if(angle<0)angle+=2*3.14159265358979323846;
+        double phaseFrames=angle*lag/(2*3.14159265358979323846);
+        if(!YMCBeatGridHasCoverage(e,n,hz,lag,phaseFrames,mean,peak))return bad;
+        return (YMCBeatGrid){lag/hz,phaseFrames/hz,fmin(bestCorr,concentration)};
     }
-    double concentration=sum>0?hypot(s,c)/sum:0;
-    if(concentration<0.30)return bad;
-    double angle=atan2(s,c);if(angle<0)angle+=2*3.14159265358979323846;
-    double phaseFrames=angle*lag/(2*3.14159265358979323846);
-    if(!YMCBeatGridHasCoverage(e,n,hz,lag,phaseFrames,mean,peak))return bad;
-    return (YMCBeatGrid){lag/hz,phaseFrames/hz,fmin(bestCorr,concentration)};
 }
 
 static inline YMCMixPlan YMCMixPlanForGrids(double aDuration,double bDuration,YMCBeatGrid a,YMCBeatGrid b) {

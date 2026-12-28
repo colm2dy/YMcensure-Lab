@@ -60,6 +60,21 @@ int main(void){
     island[1762]=1;island[1763]=.4f;  // one omission inside overlap
     island[1962]=island[1963]=0;      // the terminal onset is outside it
     assert(YMCBeatGridEstimate(island,2000,100).confidence>.6);
+    // At 171.4 BPM the nearly tied double period can win preference but
+    // has no coherent phase. A strongly supported exact half-period grid
+    // must be recovered, without relaxing coverage or accepting weak evidence.
+    pulse(island,2000,35,0);
+    YMCBeatGrid rapid=YMCBeatGridEstimate(island,2000,100);
+    assert(fabs(rapid.period-.35)<1e-9&&rapid.confidence>.8);
+    assert(YMCMixPlanForGrids(20,20,rapid,rapid).beatAligned);
+    island[0]=island[1]=island[35]=island[36]=0;
+    assert(YMCBeatGridEstimate(island,2000,100).confidence==0);
+    // A distinct slow pulse with much weaker intermediate transients keeps
+    // its original period rather than being promoted to double tempo.
+    pulse(island,2000,70,0);
+    for(size_t i=35;i<2000;i+=70){island[i]=.10f;if(i+1<2000)island[i+1]=.04f;}
+    YMCBeatGrid accented=YMCBeatGridEstimate(island,2000,100);
+    assert(fabs(accented.period-.70)<1e-9&&accented.confidence>.6);
     assert(YMCBeatGridEstimate(quiet,1600,100).confidence==0);
     assert(YMCBeatGridEstimate(a,100,100).confidence==0);
     quiet[1]=NAN;assert(YMCBeatGridEstimate(quiet,1600,100).confidence==0);
