@@ -1,4 +1,4 @@
-name: Offline YMc interface iPhone preview
+name: Offline YMc interface iPhone preview (Intel fallback)
 'on':
   push:
     branches:
@@ -12,9 +12,9 @@ jobs:
       github.event.repository.private == false &&
       github.ref == 'refs/heads/bro/preview-device-20261228' &&
       !github.event.created && !github.event.deleted && !github.event.forced &&
-      github.event.before == 'af7aa5b3537a0a7343145eacfcf98a9ae11508ee' &&
+      github.event.before == 'f381d3f354289b030086d906d02ca1a18a71cd55' &&
       github.run_attempt == 1
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
