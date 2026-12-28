@@ -1,0 +1,70 @@
+name: Native V8GS AX fix three-route acceptance
+'on':
+  push:
+    branches:
+      - bro/native-v8gs-axfix-check-20261228
+permissions:
+  contents: read
+jobs:
+  simulator:
+    if: >-
+      github.repository == 'colm2dy/YMcensure-Lab' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/bro/native-v8gs-axfix-check-20261228' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == '4b377e1eb526508861ce23367076be1d3c3ddf0d' &&
+      github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - name: Check out only the frozen synthetic fixture and verifier
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/v8gs-axfix-proof/runtime-fixture.zip
+            /.github/v8gs-axfix-proof/runtime.sha256
+            /.github/v8gs-axfix-proof/verify_receipts.py
+      - name: Verify audited source bytes and unpack into a fresh directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd .github/v8gs-axfix-proof
+          printf '%s\n' \
+            '04eabb69dcc83256d2ccf49bc97b2efe9ba8a3f2cd4824665071a298afdbcb82  runtime-fixture.zip' \
+            'cdec49952604c970744903d997f889660c370750f830dc368fdbbe5c48c08f02  runtime.sha256' \
+            '241d777e7327568949917b2b1d34ce693d69fd6692590ee188c2b55faee58590  verify_receipts.py' | shasum -a 256 -c -
+          python3 - "$RUNNER_TEMP/v8gs-axfix-source" <<'PY'
+          from pathlib import Path,PurePosixPath
+          import hashlib,sys,zipfile
+          dest=Path(sys.argv[1]);dest.mkdir()
+          hashes={p:h for h,p in (line.split('  ',1) for line in Path('runtime.sha256').read_text().splitlines())}
+          with zipfile.ZipFile('runtime-fixture.zip') as z:
+              names=z.namelist()
+              if len(names)!=34 or len(hashes)!=34 or set(names)!=set(hashes): raise ValueError('wrong frozen membership')
+              for name in names:
+                  path=PurePosixPath(name); data=z.read(name)
+                  if path.is_absolute() or '..' in path.parts or '\\' in name or hashlib.sha256(data).hexdigest()!=hashes[name]: raise ValueError('wrong frozen input: '+name)
+                  f=dest/path; f.parent.mkdir(parents=True,exist_ok=True); f.write_bytes(data)
+          PY
+      - name: Compile own synthetic UIKit host and check three launch receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/v8gs-axfix-source"
+          shasum -a 256 -c V8GS_DERIVED_SOURCES.sha256
+          bash run-native-fixture.sh "$RUNNER_TEMP/v8gs-axfix-proof"
+          python3 "$GITHUB_WORKSPACE/.github/v8gs-axfix-proof/verify_receipts.py" "$RUNNER_TEMP/v8gs-axfix-proof"
+      - name: Save only the three verified simulator receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: v8gs-axfix-simulator-receipts
+          path: |
+            ${{ runner.temp }}/v8gs-axfix-proof/fresh.txt
+            ${{ runner.temp }}/v8gs-axfix-proof/restore.txt
+            ${{ runner.temp }}/v8gs-axfix-proof/large-stock.txt
+          retention-days: 1
+          if-no-files-found: error
