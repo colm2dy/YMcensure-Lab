@@ -1,0 +1,44 @@
+name: Offline YMc interface iPhone preview
+'on':
+  push:
+    branches:
+      - bro/preview-device-20261228
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: >-
+      github.repository == 'colm2dy/YMcensure-Lab' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/bro/preview-device-20261228' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == 'af7aa5b3537a0a7343145eacfcf98a9ae11508ee' &&
+      github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /preview-stage.zip
+      - name: Validate own offline source, compile and smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '0f51bfc33ea39428ed2b040ef0cd5519342423a511eaf7865ddb3ee8802f0157  preview-stage.zip' | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/preview-source"
+          unzip -q preview-stage.zip -d "$RUNNER_TEMP/preview-source"
+          bash "$RUNNER_TEMP/preview-source/build.sh" "$RUNNER_TEMP/preview-artifacts"
+      - name: Upload unsigned IPA and simulator screenshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: YMcPreview-device
+          path: |
+            ${{ runner.temp }}/preview-artifacts/YMcPreview-unsigned.ipa
+            ${{ runner.temp }}/preview-artifacts/simulator.png
+          retention-days: 1
+          if-no-files-found: error
