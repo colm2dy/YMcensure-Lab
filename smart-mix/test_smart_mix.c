@@ -42,6 +42,24 @@ int main(void){
     memset(island+1700,0,300*sizeof(float));
     for(size_t i=1737;i<2000;i+=50){island[i]=1;island[i+1]=.4f;}
     assert(YMCBeatGridEstimate(island,2000,100).confidence==0);
+    // With a partial search window at the head, omitting the first two
+    // onsets previously retained confidence > .98 despite only 2/4 hits.
+    pulse(island,2000,50,0);
+    island[0]=island[1]=island[50]=island[51]=0;
+    assert(YMCBeatGridEstimate(island,2000,100).confidence==0);
+    island[50]=1;island[51]=.4f;
+    assert(YMCBeatGridEstimate(island,2000,100).confidence>.6);
+    // For the outgoing overlap, the terminal center is the end of the
+    // interval, not an onset inside it. Missing start and start+period
+    // must fall back even if the terminal onset itself is present.
+    pulse(island,2000,50,12);
+    island[1762]=island[1763]=island[1812]=island[1813]=0;
+    YMCBeatGrid unsupported=YMCBeatGridEstimate(island,2000,100);
+    assert(unsupported.confidence==0);
+    assert(!YMCMixPlanForGrids(20,20,unsupported,gb).beatAligned);
+    island[1762]=1;island[1763]=.4f;  // one omission inside overlap
+    island[1962]=island[1963]=0;      // the terminal onset is outside it
+    assert(YMCBeatGridEstimate(island,2000,100).confidence>.6);
     assert(YMCBeatGridEstimate(quiet,1600,100).confidence==0);
     assert(YMCBeatGridEstimate(a,100,100).confidence==0);
     quiet[1]=NAN;assert(YMCBeatGridEstimate(quiet,1600,100).confidence==0);

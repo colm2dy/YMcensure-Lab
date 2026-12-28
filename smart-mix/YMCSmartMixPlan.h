@@ -19,24 +19,33 @@ static inline bool YMCBeatGridHasCoverage(const float *e,size_t n,double hz,
                                           size_t lag,double phaseFrames,double mean,double peak) {
     const double tolerance=fmin(.08*hz,.15*lag);
     const double threshold=fmax(1e-9,.12*peak);
-    size_t total=0,hits=0,firstHits=0;
+    size_t total=0,hits=0,firstHits=0,tailTotal=0;
     unsigned recent=0;
-    // Skip partially observed edge cycles. Every accepted search range is
-    // bounded and separated from the next one by at least 70% of a beat.
-    for(double center=phaseFrames;center+tolerance<n;center+=lag){
-        if(center<tolerance)continue;
-        size_t lo=(size_t)ceil(center-tolerance);
-        size_t hi=(size_t)floor(center+tolerance);
+    // The planner overlaps four beats. Count those actual edge cycles as
+    // evidence, even near window boundaries: clip each search to the samples
+    // available instead of silently skipping a missing first/last onset.
+    // The terminal beat is the end of the overlap, not its fourth onset.
+    // Use the four centers preceding the terminal beat for outgoing evidence.
+    // Match the planner's endpoint snap at floating-point roundoff only.
+    const double roundoff=fmin(1e-9*hz,4*DBL_EPSILON*n);
+    for(size_t cycle=0;;cycle++){
+        const double center=phaseFrames+(double)cycle*lag;
+        if(center>=n)break;
+        size_t lo=(size_t)ceil(fmax(0,center-tolerance));
+        size_t hi=(size_t)floor(fmin(n-1,center+tolerance));
         bool hit=false;
         for(size_t i=lo;i<=hi;i++){
             if(e[i]-mean>=threshold){hit=true;break;}
         }
-        if(total<3&&hit)++firstHits;
+        if(total<4&&hit)++firstHits;
         ++total;if(hit)++hits;
-        recent=((recent<<1)|(hit?1u:0u))&7u;
+        if(center+lag<=n+roundoff){
+            ++tailTotal;
+            recent=((recent<<1)|(hit?1u:0u))&15u;
+        }
     }
-    unsigned lastHits=(recent&1u)+((recent>>1)&1u)+((recent>>2)&1u);
-    return total>=4 && hits*5>=total*3 && firstHits>=2 && lastHits>=2;
+    unsigned lastHits=(recent&1u)+((recent>>1)&1u)+((recent>>2)&1u)+((recent>>3)&1u);
+    return total>=4 && tailTotal>=4 && hits*5>=total*3 && firstHits>=3 && lastHits>=3;
 }
 
 // A periodic onset-strength envelope (not audio samples). No network or decoding.
