@@ -1,56 +1,47 @@
-name: Offline YMc Local iPhone player (bounded receipt)
+name: Offline YMc Local v0.2.1 correction
 'on':
   push:
     branches:
       - bro/local-player-device-20261228
+    paths:
+      - local-player-stage.zip
 permissions:
   contents: read
 jobs:
   local-player:
     if: >-
-      github.repository == 'colm2dy/YMcensure-Lab' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/bro/local-player-device-20261228' &&
       !github.event.created && !github.event.deleted && !github.event.forced &&
-      github.event.before == '28aa349131bc7beac477e0b14cf8e63989171fd0' &&
+      github.event.before == '11f8e299a1bc7e0319c69835b8213cbb0c9086e2' &&
       github.run_attempt == 1
     runs-on: macos-26-intel
-    timeout-minutes: 24
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /local-player-stage.zip
-      - name: Validate own offline source and package device IPA
+      - name: Validate source and execute exact theme setter and AVFoundation artwork tests
         shell: bash
         run: |
           set -euo pipefail
-          echo 'c06d2f491df4dfb81f865f5bcf911137ebb02e97a3379e48634ec8a2b6461c6a  local-player-stage.zip' | shasum -a 256 -c -
+          echo '6e7597432a9cb53373a367075489a384afc809865d04c3a9dc51735019a1a02c  local-player-stage.zip' | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/local-source"
           unzip -q local-player-stage.zip -d "$RUNNER_TEMP/local-source"
-          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts" device
-      - name: Save compiled unsigned IPA (runtime test pending)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: YMcLocal-compiled
-          path: ${{ runner.temp }}/local-artifacts/YMcLocal-unsigned.ipa
-          retention-days: 1
-          if-no-files-found: error
-      - name: Bounded simulator local audio and actual WebKit bridge receipt
+          cd "$RUNNER_TEMP/local-source"
+          shasum -a 256 -c SHA256SUMS
+          bash test-native.sh
+      - name: Compile corrected arm64 iPhone IPA
         shell: bash
         run: |
-          set -euo pipefail
-          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts" simulator
-      - name: Save verified simulator receipt and screenshot
+          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts" device
+      - name: Upload compiled v0.2.1
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: YMcLocal-smoke
-          path: |
-            ${{ runner.temp }}/local-artifacts/simulator.png
-            ${{ runner.temp }}/local-artifacts/smoke.txt
+          name: YMcLocal-v021
+          path: ${{ runner.temp }}/local-artifacts/YMcLocal-unsigned.ipa
           retention-days: 1
           if-no-files-found: error
