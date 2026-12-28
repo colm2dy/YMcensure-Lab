@@ -1,18 +1,18 @@
-name: Offline YMc interface iPhone preview (link fix)
+name: Offline YMc Local iPhone player
 'on':
   push:
     branches:
-      - bro/preview-device-20261228
+      - bro/local-player-device-20261228
 permissions:
   contents: read
 jobs:
-  preview:
+  local-player:
     if: >-
       github.repository == 'colm2dy/YMcensure-Lab' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/bro/preview-device-20261228' &&
+      github.ref == 'refs/heads/bro/local-player-device-20261228' &&
       !github.event.created && !github.event.deleted && !github.event.forced &&
-      github.event.before == '4bc4cb4d65c68e4623b259f2467888d3af30d35a' &&
+      github.event.before == '24e8c87d6f728ff365047929bb29ae44eb24ac93' &&
       github.run_attempt == 1
     runs-on: macos-26-intel
     timeout-minutes: 18
@@ -24,21 +24,21 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /preview-stage.zip
-      - name: Validate own offline source, compile and smoke test
+            /local-player-stage.zip
+      - name: Validate own offline source, compile and actual local playback smoke test
         shell: bash
         run: |
           set -euo pipefail
-          echo 'a3f69e4aa6136c4864c564c051c3a78634ecb0f08acc9933da72a71b96dcaa48  preview-stage.zip' | shasum -a 256 -c -
-          mkdir -p "$RUNNER_TEMP/preview-source"
-          unzip -q preview-stage.zip -d "$RUNNER_TEMP/preview-source"
-          bash "$RUNNER_TEMP/preview-source/build.sh" "$RUNNER_TEMP/preview-artifacts"
+          echo '84f03ced612e52304d75855e1f349fcdbc69d130d40dfa3d8fd36e030bcf0a6f  local-player-stage.zip' | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/local-source"
+          unzip -q local-player-stage.zip -d "$RUNNER_TEMP/local-source"
+          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts"
       - name: Upload unsigned IPA and simulator screenshot
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: YMcPreview-device
+          name: YMcLocal-device
           path: |
-            ${{ runner.temp }}/preview-artifacts/YMcPreview-unsigned.ipa
-            ${{ runner.temp }}/preview-artifacts/simulator.png
+            ${{ runner.temp }}/local-artifacts/YMcLocal-unsigned.ipa
+            ${{ runner.temp }}/local-artifacts/simulator.png
           retention-days: 1
           if-no-files-found: error
