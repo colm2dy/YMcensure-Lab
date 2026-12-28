@@ -12,6 +12,7 @@
 #import "YMCNativeGlass.h"
 #import "YMCExtras.h"
 #import "YMCCapsuleGeometry.h"
+#import "YMCMenuPreset.h"
 #import "YMCSanitizedLog.h"
 #import "YMCLyricsFormat.h"
 
@@ -163,6 +164,8 @@ static UIView *gScrim;
 static UIVisualEffectView *gSheet, *gStatusCard;
 // Existing close action lives above (never over) the scrolling content.
 static UIView *gSheetChrome;
+static UISegmentedControl *gMenuTabs;
+static NSArray<NSArray<UIView *> *> *gMenuSections;
 static UIButton *gSheetCloseButton;
 static NSLayoutConstraint *gSheetStackTop;
 static UIScrollView *gScroll;
@@ -736,6 +739,28 @@ static void LayoutSheet(void) {
 
 // Only extras notifications are coalesced. UI status/import/slider and
 // explicit button actions retain their existing immediate update paths.
+static void ApplyMenuSection(NSInteger selected, BOOL userAction) {
+    if(!gMenuTabs||!gMenuSections.count||selected<0||selected>=(NSInteger)gMenuSections.count)return;
+    gMenuTabs.selectedSegmentIndex=selected;
+    // Detach inactive sections rather than forcing glass cards to height zero.
+    // Their controls remain owned by gMenuSections and retain state.
+    for(NSArray<UIView *> *page in gMenuSections)
+        for(UIView *view in page)if(view.superview==gStack){
+            [gStack removeArrangedSubview:view];[view removeFromSuperview];
+        }
+    for(UIView *view in gMenuSections[(NSUInteger)selected]){
+        [gStack addArrangedSubview:view];
+        if([view isKindOfClass:UILabel.class])[gStack setCustomSpacing:6 afterView:view];
+    }
+    ApplyPanelTransparency(PanelTransparencyChoice());
+    if(userAction){
+        [gScroll setContentOffset:CGPointZero animated:NO];
+        [UIView performWithoutAnimation:^{ LayoutSheet(); }];
+        if(UIAccessibilityIsVoiceOverRunning())
+            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification,gMenuTabs);
+    }
+}
+
 static void ScheduleExtrasRefresh(void) {
     gExtrasDirty=YES;
     // Nothing affected by UpdateExtrasUI is visible when the sheet is shut.
@@ -1311,10 +1336,80 @@ static void ShowBackgroundProbeDialogResult(BOOL resultOnly) {
 }
 static void ShowBackgroundProbeDialog(void) { ShowBackgroundProbeDialogResult(NO); }
 
+static NSNumber *MenuPresetNumber(id value) {
+    return [value isKindOfClass:NSNumber.class]&&CFGetTypeID((__bridge CFTypeRef)value)!=CFBooleanGetTypeID()?value:nil;
+}
+static BOOL DecodeMenuPreset(NSString *text,YMCMenuPreset *out) {
+    if(![text isKindOfClass:NSString.class]||!text.length||text.length>2048||!out)return NO;
+    NSData *bytes=[text dataUsingEncoding:NSUTF8StringEncoding];
+    if(!bytes||bytes.length>4096)return NO;
+    id raw=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
+    if(![raw isKindOfClass:NSDictionary.class]||[raw count]!=4)return NO;
+    NSDictionary *d=raw;
+    if(![MenuPresetNumber(d[@"version"]) isEqual:@1])return NO;
+    NSNumber *t=MenuPresetNumber(d[@"transparency"]),*dock=MenuPresetNumber(d[@"dock"]);
+    if(!t||!dock||![(@[@(-1),@0,@1]) containsObject:dock])return NO;
+    YMCMenuPreset p=YMCMenuPresetDefault();p.transparency=t.doubleValue;p.dock=dock.intValue;
+    id pos=d[@"position"];
+    if(pos!=NSNull.null){
+        if(![pos isKindOfClass:NSArray.class]||[pos count]!=2)return NO;
+        NSNumber *x=MenuPresetNumber(pos[0]),*y=MenuPresetNumber(pos[1]);if(!x||!y)return NO;
+        p.hasPosition=true;p.x=x.doubleValue;p.y=y.doubleValue;
+    }
+    if(!YMCMenuPresetValid(p))return NO;*out=p;return YES;
+}
+static NSString *EncodeMenuPreset(void) {
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    YMCMenuPreset p=YMCMenuPresetDefault();p.transparency=PanelTransparencyChoice();
+    NSInteger dock=[ud integerForKey:kDockKey];p.dock=dock>=-1&&dock<=1?(int)dock:0;
+    id saved=[ud objectForKey:kPosKey];
+    if([saved isKindOfClass:NSArray.class]&&[saved count]==2){
+        NSNumber *x=MenuPresetNumber(saved[0]),*y=MenuPresetNumber(saved[1]);
+        if(x&&y){p.x=x.doubleValue;p.y=y.doubleValue;p.hasPosition=true;if(!YMCMenuPresetValid(p))p.hasPosition=false;}
+    }
+    id position=p.hasPosition?(id)@[@(p.x),@(p.y)]:(id)NSNull.null;
+    NSDictionary *json=@{@"version":@1,@"transparency":@(p.transparency),@"dock":@(p.dock),@"position":position};
+    NSData *data=[NSJSONSerialization dataWithJSONObject:json options:0 error:nil];
+    return data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:nil;
+}
+static void ApplyMenuPreset(YMCMenuPreset p) {
+    if(!YMCMenuPresetValid(p))return;
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    [ud setDouble:p.transparency forKey:kPanelTransparencyKey];
+    [ud setInteger:p.dock forKey:kDockKey];
+    if(p.hasPosition)[ud setObject:@[@(p.x),@(p.y)] forKey:kPosKey];
+    else [ud removeObjectForKey:kPosKey];
+    CancelPillCollapse();gPillExpanded=NO;ApplyPanelTransparency(p.transparency);Redraw();
+}
+
 @implementation YMCActions
 + (instancetype)shared { static YMCActions *a; static dispatch_once_t o; dispatch_once(&o, ^{ a = [YMCActions new]; }); return a; }
 - (void)togglePanel { SetSheetOpen(!gSheetOpen); }
 - (void)closePanel { SetSheetOpen(NO); }
+- (void)menuSectionChanged:(UISegmentedControl *)sender {
+    if(sender!=gMenuTabs||!gSheetOpen||gDlg)return;
+    SupersedeDeferredResultPresentation();ApplyMenuSection(sender.selectedSegmentIndex,YES);
+}
+- (void)copyAppearance:(UIButton *)sender {
+    if(!gSheetOpen||gDlg||sender.window!=gWindow||!VisibleSheetFocus(sender))return;
+    SupersedeDeferredResultPresentation();RememberDialogReturnFocus(sender);
+    NSString *code=EncodeMenuPreset();
+    if(!code){ShowDialog(@"Не удалось сохранить",@"Код не создан.",nil,@[@"OK"],nil);return;}
+    UIPasteboard.generalPasteboard.string=code;
+    ShowDialog(@"Код оформления скопирован",@"Сохрани его в заметках. На другом устройстве нажми «Восстановить вид». В коде только прозрачность и положение капсулы.",nil,@[@"OK"],nil);
+}
+- (void)restoreAppearance:(UIButton *)sender {
+    if(!gSheetOpen||gDlg||sender.window!=gWindow||!VisibleSheetFocus(sender))return;SupersedeDeferredResultPresentation();RememberDialogReturnFocus(sender);
+    YMCMenuPreset p;
+    if(!DecodeMenuPreset(UIPasteboard.generalPasteboard.string,&p)){
+        ShowDialog(@"Код не распознан",@"Скопируй код оформления YMcensure. Другие данные не принимаются.",nil,@[@"OK"],nil);return;
+    }
+    ShowDialog(@"Восстановить оформление?",@"Изменятся только прозрачность меню и положение капсулы. База, треки и остальные настройки останутся прежними.",nil,@[@"Отмена",@"Восстановить"],^(NSInteger choice){if(choice==1)ApplyMenuPreset(p);});
+}
+- (void)resetAppearance:(UIButton *)sender {
+    if(!gSheetOpen||gDlg||sender.window!=gWindow||!VisibleSheetFocus(sender))return;SupersedeDeferredResultPresentation();RememberDialogReturnFocus(sender);
+    ShowDialog(@"Сбросить оформление?",@"Прозрачность станет 50%, капсула вернётся в исходное положение. Остальные настройки не изменятся.",nil,@[@"Отмена",@"Сбросить"],^(NSInteger choice){if(choice==1)ApplyMenuPreset(YMCMenuPresetDefault());});
+}
 - (void)mainChanged:(M3Switch *)s {
     [[NSUserDefaults standardUserDefaults] setBool:s.on forKey:kEnabledKey];
     YMCLogExt(s.on ? @"подмена включена пользователем" : @"подмена выключена пользователем");
@@ -1884,7 +1979,7 @@ static UIView *GlassGroup(NSArray<UIView *> *rows) {
     UIStackView *inner = [[UIStackView alloc] initWithArrangedSubviews:rows];
     inner.axis = UILayoutConstraintAxisVertical; inner.spacing = 10;
     inner.translatesAutoresizingMaskIntoConstraints = NO;
-    UIVisualEffectView *card = M3GlassGroup(22);
+    UIVisualEffectView *card = M3GlassGroup(26);
     [card.contentView addSubview:inner];
     UIEdgeInsets in = UIEdgeInsetsMake(14, 18, 14, 18);
     [NSLayoutConstraint activateConstraints:@[
@@ -2057,7 +2152,7 @@ static void ResetOverlayForRebuild(void) {
     // continues to service the new hierarchy.
     gWindow=nil;gRoot=nil;gPillHost=nil;gPill=nil;gDot=nil;gPillLabel=nil;gBadge=nil;
     gPillBrand=nil;gPillStateSymbol=nil;gPillStateSymbolName=nil;
-    gScrim=nil;gSheet=nil;gStatusCard=nil;gSheetChrome=nil;gSheetCloseButton=nil;gSheetStackTop=nil;gScroll=nil;gStack=nil;
+    gScrim=nil;gSheet=nil;gStatusCard=nil;gSheetChrome=nil;gSheetCloseButton=nil;gSheetStackTop=nil;gScroll=nil;gStack=nil;gMenuTabs=nil;gMenuSections=nil;
     gStatusTitle=nil;gStatusSub=nil;gSheetTitle=nil;gRefreshNotice=nil;
     gAnalyticsCountLabel=nil;gAnalyticsScopeLabel=nil;
     gPanelTransparencyHint=nil;gPanelTransparencyTitle=nil;gPanelTransparencyValue=nil;
@@ -2124,7 +2219,7 @@ static void BuildUI(UIWindowScene *scene) {
     [gScrim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:act action:@selector(closePanel)]];
     [gRoot.view addSubview:gScrim];
 
-    gSheet = M3GlassSheet(28);
+    gSheet = M3GlassSheet(34);
     gSheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     gSheet.hidden = YES;
     gScroll = [UIScrollView new]; gScroll.showsVerticalScrollIndicator = YES;
@@ -2154,8 +2249,25 @@ static void BuildUI(UIWindowScene *scene) {
     gSheetTitle = M3SettingsLabel(@"headlineSmall", @"onSurface", @"YMcensure");
     gSheetTitle.accessibilityTraits |= UIAccessibilityTraitHeader;
     gSheetTitle.isAccessibilityElement=YES;
-    UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[gSheetTitle, author]];
-    titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 0;
+    UILabel *subtitle=M3SettingsLabel(@"bodyMedium",@"onSurfaceVariant",@"Панель управления");
+    UIStackView *titleText=[[UIStackView alloc]initWithArrangedSubviews:@[gSheetTitle,subtitle]];
+    titleText.axis=UILayoutConstraintAxisVertical;titleText.spacing=3;
+    UILabel *emblem=[UILabel new];emblem.text=@"YMc";emblem.textAlignment=NSTextAlignmentCenter;
+    UIFontDescriptor *rounded=[[UIFont systemFontOfSize:17 weight:UIFontWeightHeavy].fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+    emblem.font=rounded?[UIFont fontWithDescriptor:rounded size:17]:[UIFont boldSystemFontOfSize:17];
+    emblem.textColor=[UIColor colorWithRed:.18 green:.13 blue:.04 alpha:1];
+    emblem.backgroundColor=[UIColor colorWithRed:1 green:.84 blue:.30 alpha:1];
+    emblem.layer.cornerRadius=18;emblem.layer.cornerCurve=kCACornerCurveContinuous;emblem.clipsToBounds=YES;
+    emblem.isAccessibilityElement=NO;emblem.accessibilityElementsHidden=YES;
+    [emblem.widthAnchor constraintEqualToConstant:52].active=YES;[emblem.heightAnchor constraintEqualToConstant:52].active=YES;
+    UIStackView *titles=[[UIStackView alloc]initWithArrangedSubviews:@[emblem,titleText]];
+    gMenuTabs=[[UISegmentedControl alloc]initWithItems:@[@"Обзор",@"Вид",@"Тексты",@"Данные"]];
+    gMenuTabs.accessibilityLabel=@"Раздел меню";gMenuTabs.selectedSegmentIndex=0;
+    gMenuTabs.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    gMenuTabs.selectedSegmentTintColor=[UIColor colorWithWhite:1 alpha:.16];
+    [gMenuTabs.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
+    [gMenuTabs addTarget:act action:@selector(menuSectionChanged:) forControlEvents:UIControlEventValueChanged];
+    titles.axis=UILayoutConstraintAxisHorizontal;titles.alignment=UIStackViewAlignmentCenter;titles.spacing=12;
     UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
     gSheetCloseButton=close;
     [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
@@ -2205,7 +2317,7 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[gStatusTitle, gStatusSub, gInfoRow]];
     st.axis = UILayoutConstraintAxisVertical; st.spacing = 8;
     [st setCustomSpacing:12 afterView:gStatusSub];
-    gStatusCard = M3GlassGroup(22);
+    gStatusCard = M3GlassGroup(28);
     st.translatesAutoresizingMaskIntoConstraints = NO;
     [gStatusCard.contentView addSubview:st];
     UIEdgeInsets sin = UIEdgeInsetsMake(16, 20, 16, 20);
@@ -2223,10 +2335,13 @@ static void BuildUI(UIWindowScene *scene) {
     gSwBlock = [M3Switch new]; [gSwBlock addTarget:act action:@selector(blockChanged:) forControlEvents:UIControlEventValueChanged];
     gSwMain.on = YMCEnabled(); gSwRevive.on = YMCReviveEnabled(); gSwMarks.on = YMCMarksEnabled();
     gSwBlock.on = YMCBlockAnalytics();
-    UILabel *section = M3SettingsLabel(@"labelLarge", @"primary", @"Защита");
-    UILabel *playerSection = M3SettingsLabel(@"labelLarge", @"primary", @"Трек и тексты");
-    UILabel *dataSection = M3SettingsLabel(@"labelLarge", @"primary", @"Данные и проверка");
-    for (UILabel *heading in @[section, playerSection, dataSection]) heading.accessibilityTraits |= UIAccessibilityTraitHeader;
+    UILabel *section = M3SettingsLabel(@"labelLarge", @"primary", @"Основное");
+    UILabel *playerSection = M3SettingsLabel(@"labelLarge", @"primary", @"Тексты и треки");
+    UILabel *dataSection = M3SettingsLabel(@"labelLarge", @"primary", @"Локальные данные");
+    UILabel *appearanceSection=M3SettingsLabel(@"labelLarge",@"primary",@"Оформление");
+    UILabel *quickSection=M3SettingsLabel(@"labelLarge",@"primary",@"Быстрые действия");
+    UILabel *backupSection=M3SettingsLabel(@"labelLarge",@"primary",@"Перенос оформления");
+    for (UILabel *heading in @[section, playerSection, dataSection,appearanceSection,quickSection,backupSection]) heading.accessibilityTraits |= UIAccessibilityTraitHeader;
 
     M3Button *copy = [M3Button button:@"Копировать трек" style:M3ButtonTonal symbol:@"doc.on.doc"];
     [copy addTarget:act action:@selector(copyTrack:) forControlEvents:UIControlEventTouchUpInside];
@@ -2266,7 +2381,13 @@ static void BuildUI(UIWindowScene *scene) {
     [logb addTarget:act action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     M3Button *chan = [M3Button button:@"Канал автора · t.me/censuregram" style:M3ButtonText symbol:@"paperplane"];
     [chan addTarget:act action:@selector(openChannel) forControlEvents:UIControlEventTouchUpInside];
-    gSettingsButtons=@[copy,find,own,lyrics,importLyrics,hist,logb]; gSettingsChannel=chan;
+    M3Button *saveLook=[M3Button button:@"Скопировать код вида" style:M3ButtonTonal symbol:@"doc.on.doc"];
+    [saveLook addTarget:act action:@selector(copyAppearance:) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *restoreLook=[M3Button button:@"Восстановить вид" style:M3ButtonOutlined symbol:@"arrow.down.doc"];
+    [restoreLook addTarget:act action:@selector(restoreAppearance:) forControlEvents:UIControlEventTouchUpInside];
+    M3Button *resetLook=[M3Button button:@"Сбросить оформление" style:M3ButtonOutlined symbol:@"arrow.counterclockwise"];
+    [resetLook addTarget:act action:@selector(resetAppearance:) forControlEvents:UIControlEventTouchUpInside];
+    gSettingsButtons=@[copy,find,own,lyrics,importLyrics,hist,logb,saveLook,restoreLook,resetLook];gSettingsChannel=chan;
 
     UIStackView *swBlock=SwitchRow(@"Блокировать аналитику",@"Блокирует запросы к известным доменам AppMetrica и Метрики",gSwBlock);
     gAnalyticsCountLabel=M3SettingsLabel(@"labelLarge",@"onSurface",@"");
@@ -2286,16 +2407,17 @@ static void BuildUI(UIWindowScene *scene) {
     UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock,analyticsDetails]);
     gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
     [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
-    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy, find, own, lyrics, importLyrics,gLyricsImportStatus]];
+    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy,find,own,lyrics,importLyrics,gLyricsImportStatus]];
+    NSMutableArray *appearanceRows=[NSMutableArray arrayWithObject:transparencyControls];
     if(@available(iOS 26.0,*)){
         UIStackView *glassRow=SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass);
-        [playerRows insertObject:glassRow atIndex:0]; [switchRows addObject:glassRow];
+        [appearanceRows addObject:HairlineDivider()];[appearanceRows addObject:glassRow]; [switchRows addObject:glassRow];
         // Visible only in a specifically opted-in diagnostic IPA, not the
         // ordinary public/personal build.
         if(YMCNativeGlassDiagnosticsAvailable()){
             M3Button *diagnostic=[M3Button button:@"Диагностика плеера" style:M3ButtonOutlined symbol:@"checkmark.seal"];
             [diagnostic addTarget:act action:@selector(nativeGlassDiagnostics:) forControlEvents:UIControlEventTouchUpInside];
-            [playerRows insertObject:diagnostic atIndex:1];
+            [appearanceRows addObject:diagnostic];
             gSettingsButtons=[gSettingsButtons arrayByAddingObject:diagnostic];
         }
     }
@@ -2307,21 +2429,23 @@ static void BuildUI(UIWindowScene *scene) {
     for(UIStackView *pair in gSettingsPairs)
         for(UIView *button in pair.arrangedSubviews)button.isAccessibilityElement=YES;
     gSettingsAuthor.isAccessibilityElement=YES;gSettingsChannel.isAccessibilityElement=YES;
-    UIView *playerCard = GlassGroup(playerRows);
-    UIView *dataCard = GlassGroup(@[hist, rowPair1, gRefreshNotice, rowPair2, rowPair3, logb]);
-
-    gStack = [[UIStackView alloc] initWithArrangedSubviews:@[titles, transparencyControls, gStatusCard,
-        section, protectionCard, playerSection, playerCard, dataSection, dataCard, chan]];
-    gStack.axis = UILayoutConstraintAxisVertical; gStack.spacing = 10;
+    UIView *playerCard=GlassGroup(playerRows);
+    UIView *dataCard=GlassGroup(@[hist,rowPair2,rowPair3,logb]);
+    UIView *quickCard=GlassGroup(@[rowPair1,gRefreshNotice]);
+    UIView *appearanceCard=GlassGroup(appearanceRows);
+    UILabel *backupHint=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",@"Код хранит только прозрачность и положение капсулы. Подходит для переноса между устройствами.");
+    UIView *backupCard=GlassGroup(@[backupHint,saveLook,restoreLook,resetLook]);
+    gMenuSections=@[
+        @[gStatusCard,quickSection,quickCard,section,protectionCard],
+        @[appearanceSection,appearanceCard,backupSection,backupCard],
+        @[playerSection,playerCard],
+        @[dataSection,dataCard,chan]
+    ];
+    gStack=[[UIStackView alloc]initWithArrangedSubviews:@[titles,gMenuTabs]];
+    gStack.axis=UILayoutConstraintAxisVertical;gStack.spacing=12;
     [gStack setCustomSpacing:16 afterView:titles];
-    [gStack setCustomSpacing:16 afterView:transparencyControls];
-    [gStack setCustomSpacing:20 afterView:gStatusCard];
-    [gStack setCustomSpacing:6 afterView:section];
-    [gStack setCustomSpacing:20 afterView:protectionCard];
-    [gStack setCustomSpacing:6 afterView:playerSection];
-    [gStack setCustomSpacing:20 afterView:playerCard];
-    [gStack setCustomSpacing:6 afterView:dataSection];
-    [gStack setCustomSpacing:16 afterView:dataCard];
+    [gStack setCustomSpacing:20 afterView:gMenuTabs];
+    ApplyMenuSection(0,NO);
     gStack.translatesAutoresizingMaskIntoConstraints = NO;
     [gScroll addSubview:gStack];
     gSheetStackTop=[gStack.topAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.topAnchor constant:12];

@@ -1,0 +1,37 @@
+name: One-time native menu validation
+'on':
+  push:
+    branches:
+      - bro/menu-redesign-20261228
+    paths:
+      - ios-tweak/YMCUI.m
+permissions:
+  contents: read
+jobs:
+  native:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/bro/menu-redesign-20261228' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.before == '05fa42f0101b1052b3dfa6f8cf647ad3177085f8' &&
+      github.run_attempt == 1
+    runs-on: macos-26-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ios-tweak/*.h
+            /ios-tweak/YMCUI.m
+            /ios-tweak/test-menu-native.sh
+            /ios-tweak/tests/test_menu_preset.c
+      - name: Validate only native UI syntax and local appearance preset logic
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ios-tweak
+          bash test-menu-native.sh
+          clang -I . -std=c11 -Wall -Wextra -Werror tests/test_menu_preset.c -o "$RUNNER_TEMP/menu-test"
+          "$RUNNER_TEMP/menu-test"
