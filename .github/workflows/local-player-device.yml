@@ -1,4 +1,4 @@
-name: Offline YMc Local iPhone player
+name: Offline YMc Local iPhone player (bounded receipt)
 'on':
   push:
     branches:
@@ -12,10 +12,10 @@ jobs:
       github.event.repository.private == false &&
       github.ref == 'refs/heads/bro/local-player-device-20261228' &&
       !github.event.created && !github.event.deleted && !github.event.forced &&
-      github.event.before == '24e8c87d6f728ff365047929bb29ae44eb24ac93' &&
+      github.event.before == '28aa349131bc7beac477e0b14cf8e63989171fd0' &&
       github.run_attempt == 1
     runs-on: macos-26-intel
-    timeout-minutes: 18
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -25,20 +25,32 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /local-player-stage.zip
-      - name: Validate own offline source, compile and actual local playback smoke test
+      - name: Validate own offline source and package device IPA
         shell: bash
         run: |
           set -euo pipefail
-          echo '84f03ced612e52304d75855e1f349fcdbc69d130d40dfa3d8fd36e030bcf0a6f  local-player-stage.zip' | shasum -a 256 -c -
+          echo 'c06d2f491df4dfb81f865f5bcf911137ebb02e97a3379e48634ec8a2b6461c6a  local-player-stage.zip' | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/local-source"
           unzip -q local-player-stage.zip -d "$RUNNER_TEMP/local-source"
-          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts"
-      - name: Upload unsigned IPA and simulator screenshot
+          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts" device
+      - name: Save compiled unsigned IPA (runtime test pending)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: YMcLocal-device
+          name: YMcLocal-compiled
+          path: ${{ runner.temp }}/local-artifacts/YMcLocal-unsigned.ipa
+          retention-days: 1
+          if-no-files-found: error
+      - name: Bounded simulator local audio and actual WebKit bridge receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/local-source/build.sh" "$RUNNER_TEMP/local-artifacts" simulator
+      - name: Save verified simulator receipt and screenshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: YMcLocal-smoke
           path: |
-            ${{ runner.temp }}/local-artifacts/YMcLocal-unsigned.ipa
             ${{ runner.temp }}/local-artifacts/simulator.png
+            ${{ runner.temp }}/local-artifacts/smoke.txt
           retention-days: 1
           if-no-files-found: error
