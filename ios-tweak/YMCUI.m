@@ -13,6 +13,7 @@
 #import "YMCExtras.h"
 #import "YMCCapsuleGeometry.h"
 #import "YMCMenuPreset.h"
+#import "YMCAuraPanel.h"
 #import "YMCSanitizedLog.h"
 #import "YMCLyricsFormat.h"
 
@@ -179,6 +180,10 @@ static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
 static UIStackView *gInfoRow;
 static UIView *gInfoFill;
 static NSArray<M3Button *> *gSettingsButtons;
+static NSArray<M3Button *> *gAuraButtons;
+static YMCAuraCoverView *gAuraEmblem;
+static id gAuraObserver;
+static BOOL gAuraPresented;
 static NSArray<UIStackView *> *gSettingsPairs, *gSettingsSwitchRows;
 static M3Button *gSettingsAuthor, *gSettingsChannel;
 static M3Button *gLyricsImportButton;
@@ -636,6 +641,22 @@ static void LayoutPanelTransparency(CGFloat width,UITraitCollection *traits) {
     gPanelTransparencyValue.textAlignment=vertical?NSTextAlignmentLeft:NSTextAlignmentRight;
 }
 
+// The menu owns only this badge and its accent controls. No host artwork,
+// private view discovery, audio interception or global theme override.
+static void UpdateAuraAppearance(void) {
+    if (!gAuraEmblem) return;
+    YMCAuraLook *look = YMCAuraLook.shared;
+    BOOL custom = look.colors && look.image && look.palette.chromatic;
+    UIColor *accent = custom ? YMCAuraColor(look.palette.accent) : M3(@"primary");
+    gPanelTransparencySlider.tintColor = accent;
+    gMenuTabs.selectedSegmentTintColor = custom ? [accent colorWithAlphaComponent:.24] :
+        [UIColor colorWithWhite:1 alpha:.16];
+    gAuraEmblem.hidden = !look.image;
+    gAuraEmblem.image = look.image;
+    gAuraEmblem.motionEnabled = look.motion;
+    gAuraEmblem.presentationActive = gSheetOpen && !gSheetTransitionPending && !gDlg && !gAuraPresented;
+}
+
 static void LayoutSheet(void) {
     if (!gSheet || !gRoot) return;
     NSString *word; int k = StatusKind(&word);
@@ -706,6 +727,7 @@ static void LayoutSheet(void) {
     LayoutPanelTransparency(contentWidth,traits);
     BOOL accessibility=UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
     for(M3Button *button in gSettingsButtons) [button fitSettingsWidth:groupWidth traits:traits];
+    for(M3Button *button in gAuraButtons) [button fitSettingsWidth:groupWidth traits:traits];
     [gSettingsAuthor fitSettingsWidth:contentWidth traits:traits];
     [gSettingsChannel fitSettingsWidth:contentWidth traits:traits];
     for(UIStackView *pair in gSettingsPairs) M3FitSettingsPair(pair,groupWidth,traits);
@@ -876,6 +898,7 @@ static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
         // Only the completion for the latest close may resume the delay.
         SchedulePillCollapse();
     }
+    UpdateAuraAppearance();
     UIView *focus=UnderlyingFocusTarget();
     if(focus&&UIAccessibilityIsVoiceOverRunning())UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,focus);
     return YES;
@@ -887,6 +910,7 @@ static void SetSheetOpen(BOOL open) {
     uint64_t generation=++gSheetTransitionGeneration;
     gDialogReturnFocus=nil;gDialogReturnWindow=nil;gDialogReturnGeneration=0;
     gSheetTransitionPending=YES;
+    gAuraEmblem.presentationActive=NO;
     BOOL reduce=UIAccessibilityIsReduceMotionEnabled();
     if(open){
         if(ReconcileOrphanedChoosingImport())
@@ -1015,6 +1039,7 @@ static void DismissDialog(void) {
     d.accessibilityViewIsModal=NO;
     d.accessibilityElementsHidden=YES;
     gSheet.accessibilityElementsHidden=NO;
+    UpdateAuraAppearance();
     gPillHost.accessibilityElementsHidden=gSheetOpen;
     void (^done)(BOOL)=^(BOOL finished){
         [d removeFromSuperview];
@@ -1088,6 +1113,7 @@ static void ShowDialog(NSString *title, NSString *body, UIView *accessory, NSArr
     ]];
     gDlg=scrim;
     gSheet.accessibilityElementsHidden=YES;
+    gAuraEmblem.presentationActive=NO;
     gPillHost.accessibilityElementsHidden=YES;
     [gRoot.view layoutIfNeeded];
     void (^shown)(BOOL)=^(BOOL finished){
@@ -1656,6 +1682,57 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     return s;
 }
 
+- (void)openAura:(UIButton *)sender {
+    if (!NSThread.isMainThread || sender.window != gWindow || ![sender isDescendantOfView:gStack] ||
+        !OpenSheetTargetCurrent(gWindow,gRoot,gSheetTransitionGeneration,gDialogPresentationSerial) ||
+        ![gAuraButtons containsObject:sender] || gAuraPresented) return;
+    SupersedeDeferredResultPresentation();
+    RememberDialogReturnFocus(sender);
+    __weak YMCWindow *window = gWindow;
+    __weak YMCRoot *root = gRoot;
+    __weak UIButton *origin = sender;
+    uint64_t generation = gSheetTransitionGeneration;
+    if (sender == gAuraButtons[2]) {
+        UITextField *query = Field(@"", @"Запрос для SoundCloud", @"Название или исполнитель", UIKeyboardTypeDefault);
+        __block uint64_t serial = 0;
+        __block BOOL used = NO;
+        ShowDialog(@"Поиск в SoundCloud",
+            @"Откроется сайт или приложение SoundCloud. Меню передаст введённый запрос. Название текущего трека не подставляется.",
+            FieldStack(@[query]), @[@"Отмена", @"Искать"], ^(NSInteger choice) {
+                if (used) return;
+                used = YES;
+                if (choice != 1 || !gDialogActionDispatching || gDialogActionSerial != serial ||
+                    !OpenSheetTargetCurrent(window,root,generation,serial)) return;
+                NSString *term = [query.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                NSData *utf8 = term.length <= YMCAuraQueryLimit ? [term dataUsingEncoding:NSUTF8StringEncoding] : nil;
+                char link[YMCAuraURLCapacity];
+                if (!YMCAuraSearchURL(utf8.bytes, utf8.length, link, sizeof(link))) {
+                    ShowDialog(@"Проверь запрос", @"Введи короткий запрос в одну строку.", nil, @[@"OK"], nil);
+                    return;
+                }
+                NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:link]];
+                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
+                    if (!success && OpenSheetTargetCurrent(window,root,generation,serial) && origin.window == window)
+                        ShowDialog(@"SoundCloud недоступен", @"Не удалось открыть ссылку.", nil, @[@"OK"], nil);
+                }];
+            });
+        serial = gDialogPresentationSerial;
+        return;
+    }
+    gAuraPresented = YES;
+    gAuraEmblem.presentationActive = NO;
+    void (^done)(void) = ^{
+        if (!window || window != gWindow || root != gRoot) return;
+        gAuraPresented = NO;
+        UpdateAuraAppearance();
+        if (generation == gSheetTransitionGeneration && gSheetOpen && !gDlg &&
+            UIAccessibilityIsVoiceOverRunning() && VisibleSheetFocus(origin))
+            UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, origin);
+    };
+    if (sender == gAuraButtons[0]) YMCOpenCoverSettings(gRoot, done);
+    else YMCOpenFileEqualizer(gRoot, nil, nil, done);
+}
+
 - (void)lyricsSource:(UIButton *)sender {
     RememberDialogReturnFocus(sender);
     UITextField *source = Field(YMCLyricsSource(), @"HTTPS-источник", @"https://.../{id}.json", UIKeyboardTypeURL);
@@ -2160,6 +2237,10 @@ static void ResetOverlayForRebuild(void) {
     gSwMain=nil;gSwRevive=nil;gSwMarks=nil;gSwBlock=nil;gSwGlass=nil;
     gInfoRow=nil;gInfoFill=nil;gInfoSig=nil;
     gSettingsButtons=nil;gSettingsPairs=nil;gSettingsSwitchRows=nil;
+    gAuraEmblem.presentationActive=NO;
+    gAuraEmblem=nil;gAuraButtons=nil;gAuraPresented=NO;
+    if(gAuraObserver) [NSNotificationCenter.defaultCenter removeObserver:gAuraObserver];
+    gAuraObserver=nil;
     gSettingsAuthor=nil;gSettingsChannel=nil;gLyricsImportButton=nil;gLyricsImportStatus=nil;
 
     // Do not dismiss or explicitly tear down a native presentation (such
@@ -2253,16 +2334,26 @@ static void BuildUI(UIWindowScene *scene) {
     UIStackView *titleText=[[UIStackView alloc]initWithArrangedSubviews:@[gSheetTitle,subtitle]];
     titleText.axis=UILayoutConstraintAxisVertical;titleText.spacing=3;
     UILabel *emblem=[UILabel new];emblem.text=@"YMc";emblem.textAlignment=NSTextAlignmentCenter;
-    UIFontDescriptor *rounded=[[UIFont systemFontOfSize:17 weight:UIFontWeightHeavy].fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
-    emblem.font=rounded?[UIFont fontWithDescriptor:rounded size:17]:[UIFont boldSystemFontOfSize:17];
+    emblem.font=[UIFont fontWithName:@"YSMusic-HeadlineBold" size:17] ?: [UIFont boldSystemFontOfSize:17];
     emblem.textColor=[UIColor colorWithRed:.18 green:.13 blue:.04 alpha:1];
     emblem.backgroundColor=[UIColor colorWithRed:1 green:.84 blue:.30 alpha:1];
     emblem.layer.cornerRadius=18;emblem.layer.cornerCurve=kCACornerCurveContinuous;emblem.clipsToBounds=YES;
     emblem.isAccessibilityElement=NO;emblem.accessibilityElementsHidden=YES;
     [emblem.widthAnchor constraintEqualToConstant:52].active=YES;[emblem.heightAnchor constraintEqualToConstant:52].active=YES;
+    gAuraEmblem = [[YMCAuraCoverView alloc] initWithFrame:CGRectMake(0,0,52,52)];
+    gAuraEmblem.contentMode = UIViewContentModeScaleAspectFill;
+    gAuraEmblem.clipsToBounds = YES;
+    gAuraEmblem.backgroundColor = M3(@"surface");
+    gAuraEmblem.isAccessibilityElement = NO;
+    [emblem addSubview:gAuraEmblem];
     UIStackView *titles=[[UIStackView alloc]initWithArrangedSubviews:@[emblem,titleText]];
     gMenuTabs=[[UISegmentedControl alloc]initWithItems:@[@"Обзор",@"Вид",@"Тексты",@"Данные"]];
     gMenuTabs.accessibilityLabel=@"Раздел меню";gMenuTabs.selectedSegmentIndex=0;
+    UIFont *tabFace=[UIFont fontWithName:@"YSMusic-HeadlineBold" size:13];
+    if(tabFace){
+        [gMenuTabs setTitleTextAttributes:@{NSFontAttributeName:tabFace} forState:UIControlStateNormal];
+        [gMenuTabs setTitleTextAttributes:@{NSFontAttributeName:tabFace} forState:UIControlStateSelected];
+    }
     gMenuTabs.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
     gMenuTabs.selectedSegmentTintColor=[UIColor colorWithWhite:1 alpha:.16];
     [gMenuTabs.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
@@ -2401,7 +2492,7 @@ static void BuildUI(UIWindowScene *scene) {
     // переключатели и кнопки больше не висят прямо на фоне листа отдельными рядами —
     // сгруппированы в стеклянные карточки, как секции в современных настройках
     UIStackView *swMain=SwitchRow(@"Подмена цензуры", @"Заменяет запикнутые версии оригиналами", gSwMain);
-    UIStackView *swRevive=SwitchRow(@"Вернуть удалённые треки", @"Страницы артистов, альбомы и тексты песен из базы", gSwRevive);
+    UIStackView *swRevive=SwitchRow(@"Вернуть удалённые треки", @"Экспериментально: работа на iOS не подтверждена", gSwRevive);
     UIStackView *swMarks=SwitchRow(@"Метка ✓ в названии", @"Отмечает подменённые треки в списках", gSwMarks);
     NSMutableArray *switchRows=[NSMutableArray arrayWithArray:@[swMain,swRevive,swMarks,swBlock]];
     UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock,analyticsDetails]);
@@ -2429,9 +2520,24 @@ static void BuildUI(UIWindowScene *scene) {
     for(UIStackView *pair in gSettingsPairs)
         for(UIView *button in pair.arrangedSubviews)button.isAccessibilityElement=YES;
     gSettingsAuthor.isAccessibilityElement=YES;gSettingsChannel.isAccessibilityElement=YES;
+    M3Button *artButton = [M3Button button:@"Живая обложка" style:M3ButtonTonal symbol:@"photo"];
+    M3Button *eqButton = [M3Button button:@"Эквалайзер файла" style:M3ButtonTonal symbol:@"slider.horizontal.3"];
+    M3Button *cloudButton = [M3Button button:@"Поиск в SoundCloud" style:M3ButtonOutlined symbol:@"arrow.up.right"];
+    artButton.accessibilityIdentifier = @"ymc.menu.cover";
+    eqButton.accessibilityIdentifier = @"ymc.menu.eq";
+    cloudButton.accessibilityIdentifier = @"ymc.menu.soundcloud";
+    artButton.accessibilityHint = @"Выбрать своё изображение, движение и акценты меню";
+    eqButton.accessibilityHint = @"Создать отдельную WAV-копию своего аудиофайла";
+    cloudButton.accessibilityHint = @"Запрос отправится только после подтверждения";
+    gAuraButtons = @[artButton,eqButton,cloudButton];
+    for (M3Button *button in gAuraButtons) {
+        button.isAccessibilityElement = YES;
+        [button addTarget:act action:@selector(openAura:) forControlEvents:UIControlEventTouchUpInside];
+    }
+    [appearanceRows insertObject:artButton atIndex:0];
     UIView *playerCard=GlassGroup(playerRows);
-    UIView *dataCard=GlassGroup(@[hist,rowPair2,rowPair3,logb]);
-    UIView *quickCard=GlassGroup(@[rowPair1,gRefreshNotice]);
+    UIView *dataCard=GlassGroup(@[eqButton,hist,rowPair2,rowPair3,logb]);
+    UIView *quickCard=GlassGroup(@[rowPair1,gRefreshNotice,cloudButton]);
     UIView *appearanceCard=GlassGroup(appearanceRows);
     UILabel *backupHint=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",@"Код хранит только прозрачность и положение капсулы. Подходит для переноса между устройствами.");
     UIView *backupCard=GlassGroup(@[backupHint,saveLook,restoreLook,resetLook]);
@@ -2446,6 +2552,12 @@ static void BuildUI(UIWindowScene *scene) {
     [gStack setCustomSpacing:16 afterView:titles];
     [gStack setCustomSpacing:20 afterView:gMenuTabs];
     ApplyMenuSection(0,NO);
+    gAuraObserver = [NSNotificationCenter.defaultCenter addObserverForName:YMCAuraLookChanged
+        object:YMCAuraLook.shared queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            UpdateAuraAppearance();
+        }];
+    UpdateAuraAppearance();
+    [YMCAuraLook.shared restore];
     gStack.translatesAutoresizingMaskIntoConstraints = NO;
     [gScroll addSubview:gStack];
     gSheetStackTop=[gStack.topAnchor constraintEqualToAnchor:gScroll.contentLayoutGuide.topAnchor constant:12];

@@ -66,7 +66,11 @@ UIFont *M3SettingsFont(NSString *style, UITraitCollection *traits) {
     else if ([style hasPrefix:@"title"]) role = UIFontTextStyleHeadline;
     else if ([style hasPrefix:@"label"]) role = UIFontTextStyleSubheadline;
     else if ([style isEqual:@"bodySmall"]) role = UIFontTextStyleFootnote;
-    return [[UIFontMetrics metricsForTextStyle:role] scaledFontForFont:M3Font(style) compatibleWithTraitCollection:traits];
+    UIFont *base = M3Font(style);
+    // Use the exact supplied typeface only when it is already registered by
+    // the authorized app/device. No font file is embedded or distributed.
+    UIFont *menuFace = [UIFont fontWithName:@"YSMusic-HeadlineBold" size:base.pointSize];
+    return [[UIFontMetrics metricsForTextStyle:role] scaledFontForFont:(menuFace ?: base) compatibleWithTraitCollection:traits];
 }
 UILabel *M3SettingsLabel(NSString *style, NSString *color, NSString *text) {
     UILabel *label=[UILabel new];

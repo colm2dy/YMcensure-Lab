@@ -3,6 +3,7 @@
 #import "YMCLabState.h"
 #import "YMCLabRules.h"
 #import "YMCTheme.h"
+#import "YMCAuraPanel.h"
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -113,7 +114,10 @@ static UIImage *CoverImage(NSURL *url) {
 @property(nonatomic,strong) UIButton *importButton;
 @property(nonatomic,strong) UIButton *exportButton;
 @property(nonatomic,strong) UISlider *progress;
-@property(nonatomic,strong) UIImageView *coverView;
+@property(nonatomic,strong) YMCAuraCoverView *coverView;
+@property(nonatomic,strong) YMCAuraRenderedFile *eqFile;
+@property(nonatomic) YMCAuraPalette coverColors;
+@property(nonatomic) BOOL playerVisible;
 @property(nonatomic,strong) UIImageView *backdrop;
 @property(nonatomic,strong) UIImageView *miniCover;
 @property(nonatomic,strong) UIView *coverBox;
@@ -125,18 +129,6 @@ static UIImage *CoverImage(NSURL *url) {
 @property(nonatomic) BOOL repeatTrack;
 @property(nonatomic,weak) UIWindow *previousKeyWindow;
 @end
-
-static UIColor *LabCoverAccent(UIImage *image) {
-    CGImageRef cg=image.CGImage;
-    if(!cg)return M3(@"primary");
-    unsigned char pixel[4]={0};CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx=CGBitmapContextCreate(pixel,1,1,8,4,rgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(rgb);if(!ctx)return M3(@"primary");
-    CGContextSetInterpolationQuality(ctx,kCGInterpolationHigh);CGContextDrawImage(ctx,CGRectMake(0,0,1,1),cg);CGContextRelease(ctx);
-    UIColor *average=[UIColor colorWithRed:pixel[0]/255.0 green:pixel[1]/255.0 blue:pixel[2]/255.0 alpha:1];
-    CGFloat h=0,s=0,b=0,a=1;if(![average getHue:&h saturation:&s brightness:&b alpha:&a]||s<0.08)return M3(@"primary");
-    return [UIColor colorWithHue:h saturation:MIN(0.65,MAX(s,0.28)) brightness:0.96 alpha:1];
-}
 
 @implementation YMCLocalPlayerVC
 
@@ -199,6 +191,8 @@ static UIColor *LabCoverAccent(UIImage *image) {
     UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.tabs,meta,self.body]];
     root.axis = UILayoutConstraintAxisVertical; root.spacing = 12; Put(root,safe,0);
     [self createLibrary]; [self createPlayer]; [self createQueue]; [self changeTab]; [self refresh];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(coverContrastChanged:)
+        name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
     if (!self.store) self.status.text = error.localizedDescription ?: @"Медиатека недоступна";
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
@@ -243,7 +237,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
     self.coverBox = [UIView new];
     self.coverBox.backgroundColor = [UIColor colorWithWhite:1 alpha:0.08];
     self.coverBox.layer.cornerRadius = 26; self.coverBox.layer.cornerCurve = kCACornerCurveContinuous; self.coverBox.clipsToBounds = YES;
-    self.coverView = [UIImageView new]; self.coverView.clipsToBounds = YES; self.coverView.contentMode = UIViewContentModeScaleAspectFit;
+    self.coverView = [YMCAuraCoverView new]; self.coverView.clipsToBounds = YES; self.coverView.contentMode = UIViewContentModeScaleAspectFit;
     self.coverView.tintColor = M3(@"primary"); Put(self.coverView,self.coverBox,0);
     [self.coverBox.heightAnchor constraintEqualToAnchor:self.coverBox.widthAnchor].active = YES;
     self.titleLabel = Text(25,UIFontWeightBold,M3(@"onSurface")); self.titleLabel.textAlignment = NSTextAlignmentCenter;
@@ -330,6 +324,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
     self.playerView.hidden = tab != 0; self.libraryView.hidden = tab != 1; self.queueView.hidden = tab != 2;
     if(tab!=1)[self.search resignFirstResponder];
     if(tab==2)[self.queueTable reloadData];
+    [self updateCoverMotion];
 }
 - (void)openPlayer { self.tabs.selectedSegmentIndex = 0; [self changeTab]; }
 - (NSArray<NSString *> *)idsForTracks:(NSArray<NSDictionary *> *)tracks {
@@ -371,6 +366,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
     NSDictionary *t = [self currentTrack];
     UIImage *art = CoverImage([self.store artworkURLForTrack:t ?: @{}]);
     self.currentArt=art;
+    self.coverColors=YMCAuraColors(art);
     UIImage *fallback = [UIImage systemImageNamed:@"waveform" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:92 weight:UIImageSymbolWeightUltraLight]];
     self.coverView.image = art ?: fallback; self.coverView.contentMode = art ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
     self.backdrop.image = art; self.miniCover.image = art ?: [UIImage systemImageNamed:@"waveform"];
@@ -378,14 +374,21 @@ static UIColor *LabCoverAccent(UIImage *image) {
     self.artistLabel.text = [t[@"artist"] length] ? t[@"artist"] : (t ? @"Локальный файл" : @"Музыка из твоих Файлов");
     self.miniTitle.text = t[@"title"] ?: @"Ничего не играет";
     self.miniArtist.text = self.artistLabel.text;
-    if (!self.importing && !self.exporting && self.store) self.status.text = [NSString stringWithFormat:@"Локальная медиатека · %lu",(unsigned long)self.allRows.count];
+    if (!self.importing && !self.exporting && self.store)
+        self.status.text = self.eqFile ? @"Эквалайзер · временная копия текущего трека" :
+            [NSString stringWithFormat:@"Локальная медиатека · %lu",(unsigned long)self.allRows.count];
     self.exportButton.enabled = t != nil && !self.exporting; self.progress.enabled = t != nil; self.lyricsButton.enabled=t!=nil;
     self.lyrics=[[YMCLabLyrics alloc] initWithText:[self.lab lyricsForTrack:t[@"id"]]];self.activeLyric=-2;
     [self applyAppearance]; [self updatePlaybackUI];
 }
 
+- (void)updateCoverMotion {
+    self.coverView.presentationActive = self.playerVisible && self.currentArt && self.audio.isPlaying &&
+        !self.playerView.hidden && !self.presentedViewController;
+}
 - (void)updatePlaybackUI {
     [self updateCrossfade];
+    [self updateCoverMotion];
     BOOL playing = self.audio.isPlaying;
     NSString *symbol = playing ? @"pause.fill" : @"play.fill";
     NSString *verb = playing ? @"Пауза" : @"Воспроизвести";
@@ -415,7 +418,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
 - (void)promoteCrossfade {
     AVAudioPlayer *incoming=self.incomingAudio;NSString *identifier=self.incomingID;
     if(!incoming||!identifier)return;
-    self.audio.delegate=nil;[self.audio stop];self.audio=incoming;self.audio.delegate=self;self.audio.volume=1;
+    self.audio.delegate=nil;[self.audio stop];self.audio=incoming;self.eqFile=nil;self.audio.delegate=self;self.audio.volume=1;
     self.currentID=identifier;[self.playQueue select:identifier];self.incomingAudio=nil;self.incomingID=nil;self.pendingFadeAudio=nil;self.pendingFadeID=nil;self.failedFadeID=nil;self.fadeLength=0;
     self.audio.numberOfLoops=self.repeatTrack?-1:0; self.lastPlaying=NO;[self.lab recordPlay:identifier];[self.lab flush];[self refresh];
 }
@@ -470,7 +473,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
     NSError *error = nil;
     AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&error];
     if (!player) { [self alert:@"Не удалось открыть" message:error.localizedDescription ?: @"Этот формат не поддерживается системой."]; return; }
-    [self cancelCrossfade];[self.audio stop]; self.audio = player; self.audio.delegate = self;
+    [self cancelCrossfade];[self.audio stop]; self.audio = player; self.eqFile = nil; self.audio.delegate = self;
     self.currentID = track[@"id"]; [self.playQueue append:self.currentID]; [self.playQueue select:self.currentID];
     self.lastPlaying=NO;self.audio.numberOfLoops = self.repeatTrack ? -1 : 0;
     // The host owns the audio session category and lock-screen controls; do not overwrite them.
@@ -672,7 +675,10 @@ static UIColor *LabCoverAccent(UIImage *image) {
 - (void)applyAppearance {
     NSDictionary *look=self.lab.appearance;
     NSInteger bg=[look[@"background"] integerValue], shape=[look[@"cover"] integerValue], alignment=[look[@"alignment"] integerValue];
-    UIColor *accent=[look[@"accent"] integerValue]==1?LabCoverAccent(self.currentArt):M3(@"primary");
+    BOOL fromArt=[look[@"accent"] integerValue]==1 && self.coverColors.chromatic;
+    UIColor *accent=fromArt?YMCAuraColor(self.coverColors.accent):M3(@"primary");
+    self.coverView.motionEnabled=[look[@"motion"] integerValue]==1 && self.currentArt!=nil;
+    [self updateCoverMotion];
     self.accent=accent;
     self.progress.minimumTrackTintColor=accent;self.playButton.tintColor=accent;self.coverView.tintColor=accent;
     self.miniCover.tintColor=accent;self.miniPlayButton.tintColor=accent;self.lyricCurrent.textColor=accent;
@@ -688,6 +694,15 @@ static UIColor *LabCoverAccent(UIImage *image) {
     }else{
         self.backdrop.hidden=NO;self.styleBlur.hidden=NO;self.shade.backgroundColor=[UIColor colorWithWhite:0 alpha:0.50];
     }
+    if (bg != 3 && (UIAccessibilityIsReduceTransparencyEnabled() ||
+                     self.traitCollection.accessibilityContrast == UIAccessibilityContrastHigh)) {
+        self.backdrop.hidden = YES; self.styleBlur.hidden = YES;
+        self.shade.backgroundColor = UIColor.clearColor;
+        YMCAuraPalette safe = fromArt ? self.coverColors : YMCAuraGold();
+        other = YMCAuraColor(safe.top); deep = YMCAuraColor(safe.bottom);
+    } else if (bg == 1 && fromArt) {
+        other = YMCAuraColor(self.coverColors.top); deep = YMCAuraColor(self.coverColors.bottom);
+    }
     self.gradient.colors=@[(id)other.CGColor,(id)deep.CGColor];self.palette.backgroundColor=deep;
     self.coverBox.layer.cornerRadius=shape==1?10:shape==2?self.coverBox.bounds.size.width/2:26;
     self.titleLabel.textAlignment=alignment?NSTextAlignmentLeft:NSTextAlignmentCenter;
@@ -700,12 +715,62 @@ static UIColor *LabCoverAccent(UIImage *image) {
     NSInteger shape=[self.lab.appearance[@"cover"] integerValue];
     self.coverBox.layer.cornerRadius=shape==1?10:shape==2?self.coverBox.bounds.size.width/2:26;
 }
+- (void)coverContrastChanged:(NSNotification *)note { [self applyAppearance]; }
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if (self.isViewLoaded && self.lab && previous.accessibilityContrast != self.traitCollection.accessibilityContrast)
+        [self applyAppearance];
+}
+
+// A temporary rendition belongs only to the same paused local track. Queue,
+// artwork, statistics, export and crossfade continue to use original identities.
+- (BOOL)swapPausedTrack:(NSString *)identifier source:(NSURL *)source result:(YMCAuraRenderedFile *)result {
+    if (!self.audio || self.audio.isPlaying || self.incomingAudio || self.scrubbing ||
+        ![identifier isEqual:self.currentID] || !source.isFileURL ||
+        ![[self.store fileURLForTrack:self.currentTrack ?: @{}] isEqual:source]) return NO;
+    NSURL *url = result ? result.file : source;
+    AVAudioPlayer *replacement = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:NULL];
+    if (!replacement || !isfinite(replacement.duration) || replacement.duration <= 0) return NO;
+    NSTimeInterval position = self.audio.currentTime;
+    replacement.currentTime = position >= 0 && position < replacement.duration ? position : 0;
+    replacement.numberOfLoops = self.repeatTrack ? -1 : 0;
+    [self cancelCrossfade]; self.audio.delegate = nil; [self.audio stop];
+    self.audio = replacement; self.audio.delegate = self; self.eqFile = result;
+    self.lastPlaying = NO;
+    [self refresh];
+    return YES;
+}
+- (void)editLocalEQ:(NSString *)identifier source:(NSURL *)source {
+    if (![self.currentID isEqual:identifier] || self.audio.isPlaying || self.incomingAudio) {
+        [self alert:@"Пауза" message:@"Сначала поставь выбранный локальный трек на паузу."];
+        return;
+    }
+    __weak YMCLocalPlayerVC *weakSelf = self;
+    YMCOpenFileEqualizer(self, source, ^BOOL(YMCAuraRenderedFile *result) {
+        return [weakSelf swapPausedTrack:identifier source:source result:result];
+    }, nil);
+}
 - (void)showLabMenu {
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Настроить плеер" message:@"Оформление сохраняется только в локальной медиатеке." preferredStyle:UIAlertControllerStyleActionSheet];
-    NSDictionary *options=@{@"background":@[@"Стекло",@"Северное сияние",@"Обложка",@"AMOLED"],@"cover":@[@"Скруглённая",@"Квадрат",@"Круг"],@"alignment":@[@"По центру",@"Слева"],@"accent":@[@"Золотой",@"От обложки"],@"crossfade":@[@"Выкл.",@"1 сек",@"2 сек",@"3 сек",@"4 сек",@"5 сек",@"6 сек"]};
-    NSArray *keys=@[@"background",@"cover",@"alignment",@"accent",@"crossfade"];NSArray *names=@[@"Фон",@"Форма обложки",@"Выравнивание",@"Акцент",@"Плавный переход"];
+    NSDictionary *options=@{@"background":@[@"Стекло",@"Северное сияние",@"Обложка",@"AMOLED"],@"cover":@[@"Скруглённая",@"Квадрат",@"Круг"],@"alignment":@[@"По центру",@"Слева"],@"accent":@[@"Золотой",@"От обложки"],@"motion":@[@"Без движения",@"Плавное приближение"],@"crossfade":@[@"Выкл.",@"1 сек",@"2 сек",@"3 сек",@"4 сек",@"5 сек",@"6 сек"]};
+    NSArray *keys=@[@"background",@"cover",@"alignment",@"accent",@"motion",@"crossfade"];NSArray *names=@[@"Фон",@"Форма обложки",@"Выравнивание",@"Акцент",@"Живая обложка",@"Плавный переход"];
     for(NSUInteger i=0;i<keys.count;i++){NSString *key=keys[i],*name=names[i];NSArray *choices=options[key];NSInteger index=[self.lab.appearance[key] integerValue];NSString *value=index<choices.count?choices[index]:choices[0];
         [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@",name,value] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *x){[self afterDialog:^{[self showAppearanceChoices:key name:name choices:choices];}];}]];
+    }
+    NSString *identifier=self.currentID;
+    NSURL *source=identifier ? [self.store fileURLForTrack:self.currentTrack ?: @{}] : nil;
+    if (source && self.audio) {
+        [a addAction:[UIAlertAction actionWithTitle:@"Эквалайзер файла" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *item) {
+                [self afterDialog:^{ [self editLocalEQ:identifier source:source]; }];
+            }]];
+        if (self.eqFile) [a addAction:[UIAlertAction actionWithTitle:@"Вернуть оригинальный звук"
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *item) {
+                [self afterDialog:^{
+                    if (![self swapPausedTrack:identifier source:source result:nil])
+                        [self alert:@"Не удалось вернуть оригинал" message:@"Поставь трек на паузу и проверь исходный файл."];
+                }];
+            }]];
     }
     [a addAction:[UIAlertAction actionWithTitle:@"Пресеты оформления" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *x){[self afterDialog:^{[self showPresets];}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Статистика прослушивания" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *x){[self afterDialog:^{[self showStats];}];}]];
@@ -843,7 +908,7 @@ static UIColor *LabCoverAccent(UIImage *image) {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Удалить локальную копию?" message:@"Исходный файл в приложении Файлы не изменится." preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Удалить" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *aa){
-        [self cancelCrossfade];if ([self.currentID isEqual:track[@"id"]]) { [self.audio stop]; self.audio = nil; self.currentID = nil; }
+        [self cancelCrossfade];if ([self.currentID isEqual:track[@"id"]]) { [self.audio stop]; self.audio = nil; self.eqFile = nil; self.currentID = nil; }
         NSError *error = nil; if (![self.store removeTrack:track error:&error]) [self alert:@"Не удалось удалить" message:error.localizedDescription ?: @"Попробуй ещё раз."];
         else { [self.lab removeMetadataForTrack:track[@"id"]]; [self.playQueue remove:track[@"id"]]; }
         [self refresh];
@@ -920,6 +985,8 @@ static UIColor *LabCoverAccent(UIImage *image) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    self.playerVisible = YES;
+    [self updateCoverMotion];
     if (!self.tick) {
         __weak typeof(self) weakSelf = self;
         self.tick = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *t){[weakSelf updatePlaybackUI];}];
@@ -933,6 +1000,8 @@ static UIColor *LabCoverAccent(UIImage *image) {
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
+    self.playerVisible = NO;
+    [self updateCoverMotion];
     if (self.isBeingDismissed || self.presentingViewController == nil) { [self cancelCrossfade];[self.audio pause];[self.lab flush]; [self.tick invalidate]; self.tick = nil; }
 }
 

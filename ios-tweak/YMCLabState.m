@@ -19,13 +19,13 @@ static NSArray<NSString *> *CleanIDs(id values) {
     return set.array;
 }
 static NSDictionary *DefaultAppearance(void) {
-    return @{@"background":@0,@"cover":@0,@"alignment":@0,@"accent":@0,@"crossfade":@0};
+    return @{@"background":@0,@"cover":@0,@"alignment":@0,@"accent":@0,@"motion":@0,@"crossfade":@0};
 }
 static NSInteger AppearanceLimit(NSString *key) {
     if ([key isEqual:@"background"]) return 3;
     if ([key isEqual:@"cover"]) return 2;
     if ([key isEqual:@"alignment"]) return 1;
-    if ([key isEqual:@"accent"]) return 1;
+    if ([key isEqual:@"accent"] || [key isEqual:@"motion"]) return 1;
     if ([key isEqual:@"crossfade"]) return 6;
     return -1;
 }
@@ -84,7 +84,7 @@ static NSInteger AppearanceLimit(NSString *key) {
     if([root[@"presets"] isKindOfClass:NSArray.class]) for(id preset in root[@"presets"]){
         if(presets.count>=40||![preset isKindOfClass:NSDictionary.class]||!LabID(preset[@"id"])||[presetIDs containsObject:preset[@"id"]]||!LabTitle(preset[@"name"]).length||![preset[@"look"] isKindOfClass:NSDictionary.class])continue;
         NSMutableDictionary *look=[NSMutableDictionary dictionary];
-        for(NSString *key in @[@"background",@"cover",@"alignment",@"accent"]){
+        for(NSString *key in @[@"background",@"cover",@"alignment",@"accent",@"motion"]){
             id value=preset[@"look"][key];if([value isKindOfClass:NSNumber.class]&&[value integerValue]>=0&&[value integerValue]<=AppearanceLimit(key))look[key]=value;
         }
         if(!look.count)continue;[presetIDs addObject:preset[@"id"]];[presets addObject:@{@"id":preset[@"id"],@"name":LabTitle(preset[@"name"]),@"look":look.copy}];
@@ -179,7 +179,7 @@ static NSInteger AppearanceLimit(NSString *key) {
 - (BOOL)saveAppearancePreset:(NSString *)name {
     name=LabTitle(name);if(!name.length)return NO;
     @synchronized(self){NSMutableDictionary *next=[self.data mutableCopy];NSMutableArray *presets=[next[@"presets"] mutableCopy];if(presets.count>=40)return NO;
-        NSMutableDictionary *look=[NSMutableDictionary dictionary];for(NSString *key in @[@"background",@"cover",@"alignment",@"accent"])look[key]=next[@"appearance"][key];
+        NSMutableDictionary *look=[NSMutableDictionary dictionary];for(NSString *key in @[@"background",@"cover",@"alignment",@"accent",@"motion"])look[key]=next[@"appearance"][key];
         [presets addObject:@{@"id":NSUUID.UUID.UUIDString,@"name":name,@"look":look.copy}];next[@"presets"]=presets.copy;return [self commit:next];}
 }
 - (BOOL)applyAppearancePreset:(NSString *)identifier {

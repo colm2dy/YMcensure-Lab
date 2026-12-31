@@ -10,8 +10,8 @@ out="$PWD/build/YMcensurePanelPreview.app"
 mkdir -p "$out" build/panel-screens
 cp panel-Info.plist "$out/Info.plist"
 xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -isysroot "$sdk" -mios-simulator-version-min=17.0 -fobjc-arc -Wall -DYMC_GLASS_TESTING=1 \
-  -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework AVFoundation -framework UniformTypeIdentifiers \
-  PanelMain.m ../ios-tweak/YMCNativeGlass.m ../ios-tweak/YMCTheme.m -o "$out/YMcensurePanelPreview"
+  -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework ImageIO -framework AVFoundation -framework UniformTypeIdentifiers \
+  PanelMain.m ../ios-tweak/YMCAuraArtwork.m ../ios-tweak/YMCAuraAudio.m ../ios-tweak/YMCAuraPanel.m ../ios-tweak/YMCNativeGlass.m ../ios-tweak/YMCTheme.m -o "$out/YMcensurePanelPreview"
 codesign --force --sign - "$out"
 udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; vs=sorted((k for k in d if ".iOS-" in k and int(k.split(".iOS-")[1].split("-")[0])>=26),key=lambda k:tuple(map(int,k.split(".iOS-")[1].split("-"))),reverse=True); picks=[x for k in vs for x in d[k] if x.get("isAvailable") and "iPhone" in x["name"]]; assert picks, "An installed iOS 26+ iPhone simulator is required"; print(next((x for x in picks if "17 Pro" in x["name"]),picks[0])["udid"])')
 xcrun simctl boot "$udid" || true
