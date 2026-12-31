@@ -1,0 +1,36 @@
+name: Aura iOS SDK one-time check
+on:
+  push:
+    branches:
+      - bro/aura-native-20261231
+    paths:
+      - '.github/workflows/aura-native-once.yml'
+permissions:
+  contents: read
+jobs:
+  native-syntax:
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            ios-tweak
+      - name: Verify frozen source and native arm64 syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "87f209c03acf3f3099b7bde70c4a522c5e963ca1"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/aura-native-once.yml"
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos --show-sdk-version
+          cd ios-tweak
+          for source in YMCAuraArtwork.m YMCAuraAudio.m YMCAuraPanel.m YMCUI.m YMCTheme.m YMCLocalPlayerVC.m YMCLabState.m; do
+            xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$sdk" -fsyntax-only -fobjc-arc -fblocks -Wno-deprecated-declarations -Wall "$source"
+            printf 'PASS native arm64 syntax: %s\n' "$source"
+          done
+          echo "PASS Aura iOS SDK syntax (not IPA or runtime)"
