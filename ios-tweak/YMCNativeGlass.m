@@ -1,5 +1,6 @@
 #import "YMCNativeGlass.h"
 #import "YMCPlayerMenuRow.h"
+#import "YMCNativeCover.h"
 #import "YMCAuraArtwork.h"
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
@@ -1251,6 +1252,7 @@ static void PlayerMenuUnmount(BOOL reject){
 }
 static void PlayerMenuReconcile(UIView *root){
     if(!root || root!=PlayerMenuRoot)return;
+    YMCNativeCoverReconcile(root);
     if(PlayerMenuMount){
         if(PlayerMenuMount.verified&&!PlayerMenuMountGeometry(PlayerMenuMount,YES))PlayerMenuUnmount(YES);
         return;
@@ -1296,6 +1298,7 @@ static void PlayerMenuReconcile(UIView *root){
     });
 }
 static void PlayerMenuStopMonitor(void){
+    YMCNativeCoverStop();
     [PlayerMenuMonitor invalidate];PlayerMenuMonitor=nil;
 }
 static void PlayerMenuStartMonitor(void){

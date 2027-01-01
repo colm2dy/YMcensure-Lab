@@ -18,5 +18,7 @@ trap 'rm -f "$bin"' EXIT
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_sheet_flick.c -lm -o "$bin"
 "$bin"
 bash ios-tweak/tests/test-now-lyrics.sh --core-only
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test-native-cover.c -lm -o "$bin"
+"$bin"
 printf '\nPASS: portable storage, synthetic IPA packaging, state/geometry and timed lyrics guards.\n'
 printf 'NOT COVERED: iOS compilation / Simulator and OS-specific desktop integration.\n'

@@ -10,6 +10,7 @@
 #import "YMCRevive.h"
 #import "YMCTheme.h"
 #import "YMCNativeGlass.h"
+#import "YMCNativeCover.h"
 #import "YMCExtras.h"
 #import "YMCNowPlayingLyrics.h"
 #import "YMCCapsuleGeometry.h"
@@ -1466,12 +1467,13 @@ static void ApplyMenuPreset(YMCMenuPreset p) {
     ApplyPanelTransparency(value);
 }
 - (void)nowLyricsChanged:(M3Switch *)s { YMCSetNowLyricsEnabled(s.on); s.on=YMCNowLyricsEnabled(); }
+- (void)nativeCoverChanged:(M3Switch *)s { YMCSetNativeCoverEnabled(s.on); YMCNativeGlassRefreshPlayerMenu(); }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
 - (void)nativeGlassDiagnostics:(UIButton *)sender {
     RememberDialogReturnFocus(sender);
     if(!YMCNativeGlassDiagnosticsAvailable())return;
     NSString *report=YMCNativeGlassDiagnosticsReport();
-    if(report.length)report=[report stringByAppendingFormat:@"\n\n%@",YMCNowLyricsDiagnostics()];
+    if(report.length)report=[report stringByAppendingFormat:@"\n\n%@\n%@",YMCNowLyricsDiagnostics(),YMCNativeCoverDiagnostics()];
     __weak YMCWindow *window=gWindow;
     uint64_t generation=gSheetTransitionGeneration;
     __block uint64_t serial=0;
@@ -2519,6 +2521,11 @@ static void BuildUI(UIWindowScene *scene) {
     if(@available(iOS 26.0,*)){
         UIStackView *glassRow=SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass);
         [appearanceRows addObject:HairlineDivider()];[appearanceRows addObject:glassRow]; [switchRows addObject:glassRow];
+        M3Switch *coverMotion=[M3Switch new];coverMotion.on=YMCNativeCoverEnabled();
+        coverMotion.accessibilityIdentifier=@"ymc.native.cover.motion";
+        [coverMotion addTarget:act action:@selector(nativeCoverChanged:) forControlEvents:UIControlEventValueChanged];
+        UIStackView *coverRow=SwitchRow(@"Движение обложки плеера",@"Автоматически в штатном плеере, без выбора файла",coverMotion);
+        [appearanceRows addObject:HairlineDivider()];[appearanceRows addObject:coverRow];[switchRows addObject:coverRow];
         // Visible only in a specifically opted-in diagnostic IPA, not the
         // ordinary public/personal build.
         if(YMCNativeGlassDiagnosticsAvailable()){
