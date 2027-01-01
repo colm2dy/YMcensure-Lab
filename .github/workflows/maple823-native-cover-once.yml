@@ -1,0 +1,41 @@
+name: Maple823 native cover verification (SDK repair)
+on:
+  push:
+    branches: [bro/maple823-native-cover-20270101]
+    paths: ['.github/workflows/maple823-native-cover-once.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            ios-tweak
+            maple-native-fixture
+      - name: Build own ARM64 dylib
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/maple823-native-cover-once.yml"
+          bash ios-tweak/build.sh
+          file ios-tweak/YMcensure.dylib
+          test "$(lipo -archs ios-tweak/YMcensure.dylib)" = arm64
+          otool -D ios-tweak/YMcensure.dylib | grep -Fx '@executable_path/YMcensure.dylib'
+          shasum -a 256 ios-tweak/YMcensure.dylib
+      - name: Replay isolated UIKit cover and controls
+        run: |
+          bash maple-native-fixture/run.sh
+          grep -F 'automatic native cover unique match' maple-native-fixture/build/result.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Maple823-NativeCover-own-code
+          path: |
+            ios-tweak/YMcensure.dylib
+            maple-native-fixture/build/result.txt
+            maple-native-fixture/build/fixture.png
+          if-no-files-found: error
+          retention-days: 1
