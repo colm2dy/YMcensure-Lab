@@ -1,0 +1,37 @@
+name: Maple823 UIKit fixture - one-time native test
+on:
+  push:
+    branches:
+      - bro/maple823-native-fixture-20270101
+    paths:
+      - '.github/workflows/maple823-native-fixture-once.yml'
+permissions:
+  contents: read
+jobs:
+  native-fixture:
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            ios-tweak
+            maple-native-fixture
+      - name: Run isolated UIKit screen
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "4f670b200875b05fd756e34965303e37660f2eea"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/maple823-native-fixture-once.yml"
+          bash maple-native-fixture/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Maple823-UIKit-fixture
+          path: |
+            maple-native-fixture/build/result.txt
+            maple-native-fixture/build/fixture.png
+          if-no-files-found: error
+          retention-days: 1
