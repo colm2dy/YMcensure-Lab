@@ -1,0 +1,103 @@
+name: Maple823 synced player subtitle Intel AX container check (one time)
+on:
+  push:
+    branches: [bro/maple823-player-polish-20270101]
+    paths: ['.github/workflows/maple823-player-polish-once.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      SOURCE_COMMIT: ${{ github.event.before }}
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+          sparse-checkout: |
+            ios-tweak
+            glass-preview
+            maple-native-fixture
+      - name: Validate source identity and native lyrics fixtures
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD~2)" = "dbddf583f14feab4a267a7126483a846ed9cd289"
+          test "$(git rev-parse HEAD~2^{tree})" = "12394b0f37ff0c9240063d558755ce37ba0800aa"
+          test "$(git diff --name-only HEAD~2 HEAD~1)" = "$(printf '%s\n' ios-tweak/YMCPlayerSubtitle.m maple-native-fixture/Main.m)"
+          test "$(git rev-parse HEAD^{tree}:ios-tweak)" = "e9eb502254a19a072e43312b0decbc5d6648be2d"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/maple823-player-polish-once.yml"
+          test "$(git rev-parse HEAD^{tree}:maple-native-fixture)" = "b844f7a3997de51f8e3932ff67b2f7223a1e41ef"
+          test "$(git rev-parse HEAD^{tree}:glass-preview)" = "c5292baf05c3121e6fbbc705c4baf72d1b418432"
+          test "$(git rev-parse HEAD~1^{tree})" = "820c76f048a3028a1f108b20668010e2192a42d8"
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep -Fx 'Xcode 26.3'
+          xcrun --sdk iphoneos --show-sdk-version | grep -Fx '26.2'
+          xcrun --sdk iphonesimulator --show-sdk-version | grep -Fx '26.2'
+          xcrun simctl list devices available
+          mkdir -p ios-tweak/build
+          cc -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_lyrics_guard.c -o /tmp/ymc-guard
+          /tmp/ymc-guard | tee ios-tweak/build/guard-result.txt
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pthread ios-tweak/tests/test-native-lyrics-request.c -o /tmp/ymc-request
+          /tmp/ymc-request | tee ios-tweak/build/request-result.txt
+          bash ios-tweak/tests/test-lyrics-format.sh | tee ios-tweak/build/format-result.txt
+          bash ios-tweak/tests/test-lrclib.sh | tee ios-tweak/build/lrclib-result.txt
+          bash ios-tweak/tests/test-now-lyrics.sh --native-only | tee ios-tweak/build/now-lyrics-result.txt
+          grep -F 'simultaneous identical requests share successful result' ios-tweak/build/lrclib-result.txt
+          grep -F 'lookup before timing' ios-tweak/build/now-lyrics-result.txt
+          grep -F 'unrelated prefetch isolation' ios-tweak/build/now-lyrics-result.txt
+      - name: Compile ARM64 dylib and verify platform
+        run: |
+          set -euo pipefail
+          bash ios-tweak/build.sh
+          file ios-tweak/YMcensure.dylib
+          test "$(lipo -archs ios-tweak/YMcensure.dylib)" = arm64
+          otool -D ios-tweak/YMcensure.dylib | grep -Fx '@executable_path/YMcensure.dylib'
+          python3 -I - <<'PY'
+          import pathlib, struct
+          data = pathlib.Path("ios-tweak/YMcensure.dylib").read_bytes()
+          magic,cpu,subtype,kind,ncmds,size,flags,reserved = struct.unpack_from("<8I",data)
+          assert (magic,cpu,kind) == (0xfeedfacf,0x0100000c,6)
+          pos = 32
+          platforms = []
+          for _ in range(ncmds):
+              cmd,sz = struct.unpack_from("<II",data,pos)
+              assert sz >= 8 and pos+sz <= 32+size <= len(data)
+              if cmd == 0x32:
+                  assert sz >= 24
+                  platforms.append(struct.unpack_from("<I",data,pos+8)[0])
+              pos += sz
+          assert platforms == [2] and pos == 32+size
+          print("PASS Mach-O ARM64 MH_DYLIB platform 2 iOS")
+          PY
+          shasum -a 256 ios-tweak/YMcensure.dylib
+      - name: Synthetic UIKit fixtures for native cover and glass
+        run: |
+          set -euo pipefail
+          bash glass-preview/run.sh
+          bash maple-native-fixture/run.sh
+          cp glass-preview/build/screens/before.txt ios-tweak/build/glass-before-result.txt
+          cp glass-preview/build/screens/after.txt ios-tweak/build/glass-after-result.txt
+          cp maple-native-fixture/build/result.txt ios-tweak/build/maple-result.txt
+          grep -F 'PASS real UIKit fixture' ios-tweak/build/maple-result.txt
+          grep -F 'native mini carousel no duplicate rim' ios-tweak/build/maple-result.txt
+          grep -F 'synced subtitle through player lifecycle' ios-tweak/build/maple-result.txt
+          grep -F 'AX container geometry and recovery' ios-tweak/build/maple-result.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Maple823-SyncedSubtitle-own-code
+          path: |
+            ios-tweak/YMcensure.dylib
+            ios-tweak/build/guard-result.txt
+            ios-tweak/build/request-result.txt
+            ios-tweak/build/format-result.txt
+            ios-tweak/build/lrclib-result.txt
+            ios-tweak/build/now-lyrics-result.txt
+            ios-tweak/build/glass-before-result.txt
+            ios-tweak/build/glass-after-result.txt
+            ios-tweak/build/maple-result.txt
+          if-no-files-found: error
+          retention-days: 1
