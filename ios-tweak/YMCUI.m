@@ -3,6 +3,7 @@
 #import "YMCSheetFlick.h"
 #include <float.h>
 #import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import "YMCUI.h"
@@ -18,6 +19,7 @@
 #import "YMCAuraPanel.h"
 #import "YMCSanitizedLog.h"
 #import "YMCLyricsFormat.h"
+#import "YMCLRCLIBProvider.h"
 
 static NSString *const kEnabledKey = @"ymc_enabled";
 static NSString *const kReviveKey = @"ymc_revive";
@@ -239,6 +241,8 @@ static BOOL OpenSheetTargetCurrent(YMCWindow *window,YMCRoot *root,uint64_t gene
 @property(nonatomic) uint64_t lyricsPickerToken;
 @property(nonatomic) uint64_t lyricsPickerCancelPendingToken;
 - (void)restoreLyricsPickerWindow;
+- (void)customLyricsSource;
+- (void)customListSource;
 + (instancetype)shared;
 - (void)dialogButton:(UIButton *)b;
 - (void)pillTap;
@@ -1466,7 +1470,12 @@ static void ApplyMenuPreset(YMCMenuPreset p) {
     // every continuous native control movement.
     ApplyPanelTransparency(value);
 }
-- (void)nowLyricsChanged:(M3Switch *)s { YMCSetNowLyricsEnabled(s.on); s.on=YMCNowLyricsEnabled(); }
+- (void)nowLyricsChanged:(M3Switch *)s {
+    // The row discloses metadata-only LRCLIB before the first opt-in.
+    // Preserve every explicit Off/Custom/Auto decision across updates.
+    if(s.on&&[YMCLyricsPreset() isEqual:@"unset"])YMCSetLyricsPreset(@"auto");
+    YMCSetNowLyricsEnabled(s.on);s.on=YMCNowLyricsEnabled();
+}
 - (void)nativeCoverChanged:(M3Switch *)s { YMCSetNativeCoverEnabled(s.on); YMCNativeGlassRefreshPlayerMenu(); }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
 - (void)nativeGlassDiagnostics:(UIButton *)sender {
@@ -1746,7 +1755,17 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
 
 - (void)lyricsSource:(UIButton *)sender {
     RememberDialogReturnFocus(sender);
-    UITextField *source = Field(YMCLyricsSource(), @"HTTPS-источник", @"https://.../{id}.json", UIKeyboardTypeURL);
+    NSString *preset=YMCLyricsPreset();
+    NSString *current=[preset isEqual:@"auto"]?@"Авто · LRCLIB":([preset isEqual:@"custom"]?@"Свой источник":@"Только Яндекс и локальные");
+    ShowDialog(@"Источник текстов",[NSString stringWithFormat:@"Сейчас: %@. Авто использует LRCLIB для синхронных текстов, если штатных нет. Сервис получает название, исполнителя, альбом и длительность; видит IP. Аккаунт, токены и аудио не передаются. Свои тексты и импорт сохраняются.",current],nil,@[@"Закрыть",@"Авто · LRCLIB",@"Только Яндекс",@"Свой URL"],^(NSInteger i){
+        if(i==1||i==2){
+            YMCSetLyricsPreset(i==1?@"auto":@"off");
+            ShowDialog(@"Сохранено",i==1?@"Автоматический источник LRCLIB включён. Ничего вводить не нужно.":@"Внешний источник выключен; локальные и штатные тексты сохранены.",nil,@[@"OK"],nil);
+        }else if(i==3)[self customLyricsSource];
+    });
+}
+- (void)customLyricsSource {
+    UITextField *source = Field(YMCLyricsCustomURL(), @"HTTPS-источник", @"https://.../{id}.json", UIKeyboardTypeURL);
     ShowDialog(@"Источник текстов", @"Укажите HTTPS-источник, которым вам разрешено пользоваться. Используйте {id} для ID трека или {title}, {artist}, {duration_ms} для поиска по названию, исполнителю и длительности. Сервер видит запрос и IP-адрес, с которого он пришёл. Чтобы отключить источник, оставьте поле пустым.", FieldStack(@[source]), @[@"Отмена", @"Сохранить"], ^(NSInteger i) {
         if(i!=1)return;
         if(!YMCSetLyricsSource(source.text)){
@@ -1874,7 +1893,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
         [view.topAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.topAnchor],
         [view.bottomAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.bottomAnchor]
     ]];
-    vc.navigationItem.prompt = [NSString stringWithFormat:@"ID %@", track];
+    vc.navigationItem.prompt = ValidLyricsID(track)?[NSString stringWithFormat:@"ID %@",track]:@"Текущий трек";
     vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeLyricsPreview)];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [gRoot presentViewController:nav animated:YES completion:nil];
@@ -1883,6 +1902,37 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
 - (void)findLyrics:(UIButton *)sender {
     if(!NSThread.isMainThread)return;
     RememberDialogReturnFocus(sender);
+    NSDictionary *now=YMCNowLyricsOriginalInfo();
+    NSString *title=[now[MPMediaItemPropertyTitle] isKindOfClass:NSString.class]?now[MPMediaItemPropertyTitle]:nil;
+    NSString *artist=[now[MPMediaItemPropertyArtist] isKindOfClass:NSString.class]?now[MPMediaItemPropertyArtist]:nil;
+    NSString *album=[now[MPMediaItemPropertyAlbumTitle] isKindOfClass:NSString.class]?now[MPMediaItemPropertyAlbumTitle]:nil;
+    double seconds=[now[MPMediaItemPropertyPlaybackDuration] isKindOfClass:NSNumber.class]?[now[MPMediaItemPropertyPlaybackDuration] doubleValue]:0;
+    BOOL automatic=title.length&&artist.length&&isfinite(seconds)&&seconds>=1&&seconds<=86400;
+#ifdef YMC_GLASS_TESTING
+    if(gLyricsSearchTestDefer)automatic=NO; // preserve existing isolated deferred-dialog fixture
+#endif
+    if(automatic){
+        if(!gSheetOpen||gDlg||sender.window!=gWindow)return;
+        NSInteger duration=(NSInteger)llround(seconds*1000);
+        __weak YMCWindow *window=gWindow;__weak YMCRoot *root=gRoot;
+        uint64_t generation=gSheetTransitionGeneration,serial=gDialogPresentationSerial,intent=++gDeferredResultPresentationIntent;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            NSString *track=YMCSeenIdForMetadata(title,artist,duration);
+            NSDictionary *entry=track?YMCUserLyrics(track):nil;
+            if(!entry&&YMCLRCLIBEnabled())entry=YMCLRCLIBLookup(title,artist,album,duration);
+            if(!entry&&track&&!YMCLRCLIBEnabled())entry=YMCSourceLyrics(track);
+            dispatch_async(dispatch_get_main_queue(),^{
+                NSDictionary *current=YMCNowLyricsOriginalInfo();
+                if(intent!=gDeferredResultPresentationIntent||!OpenSheetTargetCurrent(window,root,generation,serial)||
+                    ![current[MPMediaItemPropertyTitle] isEqual:title]||![current[MPMediaItemPropertyArtist] isEqual:artist]||
+                    ![current[MPMediaItemPropertyPlaybackDuration] isEqual:now[MPMediaItemPropertyPlaybackDuration]]||
+                    !((![current[MPMediaItemPropertyAlbumTitle] isKindOfClass:NSString.class]&&!album)||[current[MPMediaItemPropertyAlbumTitle] isEqual:album]))return;
+                if(entry)[self showLyricsEntry:entry track:track];
+                else ShowDialog(@"Текст не найден",@"Для этой версии не найден синхронный текст. Проверьте автоматический источник в настройках.",nil,@[@"OK"],nil);
+            });
+        });
+        return;
+    }
     UITextField *identifier = Field(YMCSeenIdForNowPlaying() ?: gCurrentTid, @"ID трека", @"ID трека из ссылки", UIKeyboardTypeNumberPad);
     __weak YMCWindow *window=gWindow;
     __weak YMCRoot *root=gRoot;
@@ -1937,6 +1987,13 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
 
 - (void)listSource:(UIButton *)sender {
     RememberDialogReturnFocus(sender);
+    BOOL standard=[YMCListURL() isEqual:YMCDefaultListURL()]&&!YMCExtraListURL().length;
+    ShowDialog(@"Источники списка",standard?@"Стандартный источник проекта уже выбран автоматически. Ручной адрес не нужен.":@"Сейчас используется собственный список. Можно вернуться к стандартному источнику проекта; это отменит только собственные URL списка.",nil,@[@"Закрыть",@"Стандартный",@"Свой список"],^(NSInteger i){
+        if(i==1){YMCSetListURL(nil);YMCSetExtraListURL(nil);if(gRefresh)gRefresh();}
+        else if(i==2)[self customListSource];
+    });
+}
+- (void)customListSource {
     UITextField *main = Field(YMCListURL(), @"Основной список", @"https://…", UIKeyboardTypeURL);
     UITextField *extra = Field(YMCExtraListURL(), @"Дополнительный список (необязательно)", @"https://…", UIKeyboardTypeURL);
     ShowDialog(@"Источники списка", @"Основной заменяет стандартный. Дополнительный добавляется к нему: удобно для своей базы замен в таком же формате.", FieldStack(@[main, extra]), @[@"Отмена", @"Сбросить", @"Сохранить"], ^(NSInteger i) {
@@ -2449,9 +2506,9 @@ static void BuildUI(UIWindowScene *scene) {
     [copy addTarget:act action:@selector(copyTrack:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *own = [M3Button button:@"Свои тексты" style:M3ButtonOutlined symbol:@"text.alignleft"];
     [own addTarget:act action:@selector(ownLyrics:) forControlEvents:UIControlEventTouchUpInside];
-    M3Button *find = [M3Button button:@"Найти текст" style:M3ButtonOutlined symbol:@"magnifyingglass"];
+    M3Button *find = [M3Button button:@"Текст текущего трека" style:M3ButtonOutlined symbol:@"magnifyingglass"];
     [find addTarget:act action:@selector(findLyrics:) forControlEvents:UIControlEventTouchUpInside];
-    M3Button *lyrics = [M3Button button:@"Источник текстов" style:M3ButtonOutlined symbol:@"link"];
+    M3Button *lyrics = [M3Button button:@"Источники текстов · авто / свой" style:M3ButtonOutlined symbol:@"link"];
     [lyrics addTarget:act action:@selector(lyricsSource:) forControlEvents:UIControlEventTouchUpInside];
     M3Button *importLyrics = [M3Button button:@"Импорт базы текстов" style:M3ButtonOutlined symbol:@"square.and.arrow.down"];
     [importLyrics addTarget:act action:@selector(importLyricsDatabase:) forControlEvents:UIControlEventTouchUpInside];
@@ -2514,7 +2571,7 @@ static void BuildUI(UIWindowScene *scene) {
     [gSwNowLyrics addTarget:act action:@selector(nowLyricsChanged:) forControlEvents:UIControlEventValueChanged];
     gSwNowLyrics.accessibilityIdentifier=@"ymc.lockscreen.lyrics";
     UIStackView *nowLyricsRow=SwitchRow(@"Текст вместо артиста",
-        @"Экран блокировки и системный плеер · синхронные тексты из выбранного источника",gSwNowLyrics);
+        @"Экран блокировки. При первом включении автоисточник LRCLIB получает название, исполнителя, альбом и длительность; без токенов и аудио. Можно выключить в источниках.",gSwNowLyrics);
     [switchRows addObject:nowLyricsRow];
     NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[nowLyricsRow,HairlineDivider(),copy,find,own,lyrics,importLyrics,gLyricsImportStatus]];
     NSMutableArray *appearanceRows=[NSMutableArray arrayWithObject:transparencyControls];

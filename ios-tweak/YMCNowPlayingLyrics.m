@@ -1,6 +1,7 @@
 #import "YMCNowPlayingLyrics.h"
 #import "YMCNowLyricsCore.h"
 #import "YMCNowLyricsInputs.h"
+#import "YMCLRCLIBProvider.h"
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -10,17 +11,17 @@ typedef void (*SetInfoIMP)(MPNowPlayingInfoCenter *, SEL, NSDictionary *);
 static SetInfoIMP OriginalSet;
 static MPNowPlayingInfoCenter *Center;
 static NSObject *Gate;
-static NSDictionary *Raw, *Published;
+static NSDictionary *Raw, *Published, *Observed;
 static NSTimeInterval Anchor;
 static uint64_t Generation;
 static BOOL Active;
-static NSUInteger HostUpdates, ClockReady, Matches, LocalMatches, NativeMatches, SourceMatches, Writes, NativeCaptures;
+static NSUInteger HostUpdates, PassiveUpdates, ClockReady, Matches, LocalMatches, NativeMatches, SourceMatches, Writes, NativeCaptures, BuiltInAttempts;
 static void Count(NSUInteger *n){if(*n<NSUIntegerMax)(*n)++;}
 NSString *YMCNowLyricsDiagnostics(void){
     @synchronized(Gate){
-        return [NSString stringWithFormat:@"Текст на экране блокировки · %@ · публикаций хоста %lu · валидных часов %lu · совпадений %lu · локальных %lu · штатных %lu · источника %lu · записей %lu · штатных LRC %lu",
-            Active?@"вкл.":@"выкл.",(unsigned long)HostUpdates,(unsigned long)ClockReady,(unsigned long)Matches,
-            (unsigned long)LocalMatches,(unsigned long)NativeMatches,(unsigned long)SourceMatches,(unsigned long)Writes,(unsigned long)NativeCaptures];
+        return [NSString stringWithFormat:@"Текст на экране блокировки · %@ · публикаций хоста %lu · пассивных обновлений %lu · валидных часов %lu · совпадений %lu · локальных %lu · штатных %lu · источника %lu · записей %lu · штатных LRC %lu · LRCLIB попыток %lu",
+            Active?@"вкл.":@"выкл.",(unsigned long)HostUpdates,(unsigned long)PassiveUpdates,(unsigned long)ClockReady,(unsigned long)Matches,
+            (unsigned long)LocalMatches,(unsigned long)NativeMatches,(unsigned long)SourceMatches,(unsigned long)Writes,(unsigned long)NativeCaptures,(unsigned long)BuiltInAttempts];
     }
 }
 static NSMutableDictionary<NSString *,NSDictionary *> *NativeURLs;
@@ -28,6 +29,7 @@ static NSCache<NSString *,NSString *> *NativeTexts;
 // Main-queue only, invalidated on media change or switch off.
 static uint64_t LoadGeneration;
 static BOOL Loading, Loaded, TickQueued;
+static uint64_t TickToken;static NSTimeInterval TickDue;
 static dispatch_queue_t SourceQueue;
 static NSTimeInterval RetryAt;
 static NSData *LRC;
@@ -61,17 +63,26 @@ static BOOL Position(NSDictionary *info,NSTimeInterval anchor,double *p,double *
 static void Tick(void);
 static void QueueTick(NSTimeInterval delay) {
     // All callers other than the setter already are on the main queue.
-    if(TickQueued)return;
-    TickQueued=YES;
+    NSTimeInterval due=CACurrentMediaTime()+delay;
+    if(TickQueued&&due>=TickDue-.01)return;
+    TickQueued=YES;TickDue=due;uint64_t token=++TickToken;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if(token!=TickToken)return;
         TickQueued=NO;Tick();
     });
 }
 static void SetHook(MPNowPlayingInfoCenter *self,SEL cmd,NSDictionary *incoming) {
     if(self!=Center){OriginalSet(self,cmd,incoming);return;}
     @synchronized(Gate){
-        if(!Active){OriginalSet(self,cmd,incoming);return;}
         Count(&HostUpdates);
+        if(!Active){
+            // Remember only the host's current in-process snapshot and the
+            // actual publication time. No lookup/network or display change.
+            if(!SameTrack(Raw,incoming))Generation++;
+            Raw=[incoming copy];Observed=Raw;Anchor=CACurrentMediaTime();Published=nil;
+            double pos;if(Position(Raw,Anchor,&pos,NULL))Count(&ClockReady);
+            OriginalSet(self,cmd,incoming);return;
+        }
         // Hosts can read back our display dictionary before updating an unrelated
         // key. Restore the original artist only for the same identified item.
         NSDictionary *clean=incoming;
@@ -83,7 +94,7 @@ static void SetHook(MPNowPlayingInfoCenter *self,SEL cmd,NSDictionary *incoming)
             clean=m;
         }
         if(!SameTrack(Raw,clean))Generation++;
-        Raw=[clean copy];Anchor=CACurrentMediaTime();Published=nil;
+        Raw=[clean copy];Observed=Raw;Anchor=CACurrentMediaTime();Published=nil;
         double pos;if(Position(Raw,Anchor,&pos,NULL))Count(&ClockReady);
         OriginalSet(self,cmd,clean);
     }
@@ -135,7 +146,7 @@ void YMCSetNowLyricsEnabled(BOOL enabled){
     @synchronized(Gate){
         if(Active==enabled)return;
         if(!enabled)PublishLocked(nil);
-        Active=enabled;Generation++;Raw=nil;Published=nil;
+        Active=enabled;Generation++;Published=nil;
         [NativeURLs removeAllObjects];[NativeTexts removeAllObjects];
         [NSUserDefaults.standardUserDefaults setBool:enabled forKey:Pref];
     }
@@ -183,21 +194,28 @@ static void BeginLoad(NSDictionary *snapshot,uint64_t generation){
         double duration=0;
         NSString *tid=Number(snapshot[MPMediaItemPropertyPlaybackDuration],&duration)&&duration>0&&duration<=86400?
             YMCSeenIdForMetadata(title,artist,(NSInteger)llround(duration*1000)):nil;
-        // Exact local/user-authorized sources only. Never fetch music, query an
-        // unconfigured provider, transmit authentication, or generate lyrics.
-        NSString *text=nil;
+        // Local/host text first. The explicitly activated built-in preset
+        // matches public metadata without needing a Yandex track ID.
+        NSString *text=nil;BOOL attemptedBuiltIn=NO;
         if(tid.length){
             @synchronized(Gate){if(Active&&Generation==generation)Count(&Matches);}
             text=YMCUserLyrics(tid)[@"synced"];
             if(text.length){@synchronized(Gate){if(Active&&Generation==generation)Count(&LocalMatches);}}
             if(!text.length){@synchronized(Gate){text=[NativeTexts objectForKey:tid];if(text.length&&Active&&Generation==generation)Count(&NativeMatches);}}
             BOOL needsSource=!text.length;
-            if(needsSource)text=YMCSourceLyricsCached(tid)[@"synced"];
+            if(needsSource&&!YMCLRCLIBEnabled())text=YMCSourceLyricsCached(tid)[@"synced"];
             BOOL stillActive=NO;
             @synchronized(Gate){stillActive=Active&&Generation==generation;}
-            if(!text.length&&stillActive&&YMCLyricsSource().length)
+            if(!text.length&&stillActive&&YMCLyricsSource().length&&!YMCLRCLIBEnabled())
                 text=YMCSourceLyrics(tid)[@"synced"];
             if(needsSource&&text.length){@synchronized(Gate){if(Active&&Generation==generation)Count(&SourceMatches);}}
+        }
+        BOOL current=NO;@synchronized(Gate){current=Active&&Generation==generation;}
+        if(!text.length&&current&&YMCLRCLIBEnabled()&&duration>=1&&duration<=86400){
+            attemptedBuiltIn=YES;@synchronized(Gate){if(Active&&Generation==generation)Count(&BuiltInAttempts);}
+            NSString *album=String(snapshot[MPMediaItemPropertyAlbumTitle]);
+            text=YMCLRCLIBLookup(title,artist,album,(NSInteger)llround(duration*1000))[@"synced"];
+            if(text.length){@synchronized(Gate){if(Active&&Generation==generation)Count(&SourceMatches);}}
         }
         NSData *bytes=String(text).length?[text dataUsingEncoding:NSUTF8StringEncoding]:nil;
         NSMutableData *cues=nil;
@@ -209,7 +227,7 @@ static void BeginLoad(NSDictionary *snapshot,uint64_t generation){
         dispatch_async(dispatch_get_main_queue(),^{
             @synchronized(Gate){if(!Active||Generation!=generation)return;}
             if(LoadGeneration!=generation)return;
-            Loading=NO;Loaded=tid.length>0;
+            Loading=NO;Loaded=tid.length>0||attemptedBuiltIn;
             RetryAt=CACurrentMediaTime()+3;
             LRC=cues.length?bytes:nil;CueBytes=[cues copy];
             QueueTick(0);
@@ -217,18 +235,54 @@ static void BeginLoad(NSDictionary *snapshot,uint64_t generation){
     });
 }
 
+// Some iOS hosts publish through automatic Now Playing sessions instead
+// of repeatedly calling the setter. Observe a changed clock/track, never
+// guess the age of a preexisting positive-rate snapshot.
+static BOOL SameClock(NSDictionary *a,NSDictionary *b){
+    return SameValue(a[MPNowPlayingInfoPropertyElapsedPlaybackTime],b[MPNowPlayingInfoPropertyElapsedPlaybackTime])&&
+           SameValue(a[MPNowPlayingInfoPropertyPlaybackRate],b[MPNowPlayingInfoPropertyPlaybackRate]);
+}
+static void ObserveHostLocked(void){
+    NSDictionary *actual=Center.nowPlayingInfo;
+    if(!String(actual[MPMediaItemPropertyTitle]).length){
+        if(Raw){Raw=nil;Published=nil;Generation++;}
+        Observed=nil;return;
+    }
+    if(Published&&SameTrack(actual,Published)){
+        // Preserve our original artist; only accept independently changed
+        // real timing, keeping the display snapshot for safe restoration.
+        if(!SameClock(actual,Published)){
+            double p,r;NSTimeInterval now=CACurrentMediaTime();
+            if(Position(actual,now,&p,&r)){
+                NSMutableDictionary *m=[actual mutableCopy];if(Raw[MPMediaItemPropertyArtist])m[MPMediaItemPropertyArtist]=Raw[MPMediaItemPropertyArtist];
+                Raw=[m copy];Anchor=now;Published=[actual copy];Count(&PassiveUpdates);Count(&ClockReady);
+            }
+        }
+        Observed=[actual copy];return;
+    }
+    if(Published)Published=nil; // overwritten by the host; not ours anymore
+    if(Raw&&SameTrack(actual,Raw)&&SameClock(actual,Raw)){Observed=[actual copy];return;}
+    BOOL changed=Observed&&(!SameTrack(actual,Observed)||!SameClock(actual,Observed));
+    double p,r;NSTimeInterval now=CACurrentMediaTime();
+    if(Position(actual,now,&p,&r)&&(changed||r==0||(Raw&&!SameTrack(actual,Raw)))){
+        if(!SameTrack(Raw,actual))Generation++;
+        Raw=[actual copy];Anchor=now;Count(&PassiveUpdates);Count(&ClockReady);
+    }
+    Observed=[actual copy];
+}
 static void Tick(void){
     NSDictionary *snapshot;uint64_t generation;NSTimeInterval anchor;
     @synchronized(Gate){
         if(!Active){LRC=nil;CueBytes=nil;Loaded=Loading=NO;LoadGeneration=0;return;}
+        ObserveHostLocked();
         snapshot=Raw;generation=Generation;anchor=Anchor;
     }
-    if(!snapshot)return;
+    if(!snapshot){QueueTick(2);return;}
     if(LoadGeneration!=generation){
         LoadGeneration=generation;LRC=nil;CueBytes=nil;Loaded=Loading=NO;RetryAt=0;
     }
     double position,rate;
-    if(!String(snapshot[MPMediaItemPropertyArtist]).length||!Position(snapshot,anchor,&position,&rate))return;
+    if(!String(snapshot[MPMediaItemPropertyArtist]).length||!Position(snapshot,anchor,&position,&rate)){QueueTick(2);return;}
     BeginLoad(snapshot,generation);
     NSString *line=nil;
     if(position<[snapshot[MPMediaItemPropertyPlaybackDuration] doubleValue]&&CueBytes.length&&LRC.length){
@@ -248,6 +302,7 @@ static void Tick(void){
     // metadata doesn't exist. Retry unresolved track IDs only while playing.
     if(rate>0&&position<[snapshot[MPMediaItemPropertyPlaybackDuration] doubleValue])
         QueueTick(CueBytes.length?0.25:1.0);
+    else QueueTick(2); // detect a pause/resume published by automatic sessions
 }
 
 static NSString *NativeLrcTrack(NSURL *url){

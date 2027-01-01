@@ -22,3 +22,22 @@ ID records match only that exact track ID; records without an ID require normali
 Settings -> Источник текстов: existing `https://my-authorized-host.example/lyrics/{id}.json` continues to work. A metadata template may be: `https://my-authorized-host.example/lyrics?title={title}&artist={artist}&duration_ms={duration_ms}`. The user chooses the origin, no embedded credential or default network source. Response for the exact ID can be `{"plain":"Example user-owned text","synced":"[00:00.00] Example user-owned text"}`. For metadata-based requests response must echo matched `title`, `artist`, and integer `durationMs`, within the same matching tolerance, along with text or synced fields. Aliases plainLyrics/syncedLyrics/lrc supported. No credential forwarding or cross-origin redirect. Use an appropriately authorized provider adapter with provider-required licensing, display/attribution, and limited caching; never publish unauthorized lyric data.
 
 Precedence: manually saved text, imported text, the original app (including pre-existing revive behavior), then configured source only on missing original lyrics. Positive manual searches are cached for ten minutes and can make the original lyrics button available on a refreshed track response. No bulk network prefetch of the user's collection. If the original button is hidden, use the existing "Найти текст" action. Actual host behavior needs iPhone verification.
+
+
+## Automatic preset (experimental)
+A new user toggling lock-screen lyrics sees disclosure and activates the
+preconfigured LRCLIB fallback without entering a URL. An existing explicit
+custom/Off choice is preserved; a legacy absent/empty setting stays local-only
+until the user chooses the Auto preset. Source settings offer Auto, Off and
+Advanced custom URL. The first-party list already has its existing default;
+the advanced list URL remains optional.
+
+LRCLIB metadata-only v2 search is used with the current title, artist and
+album (if known). A unique exact normalized match with duration in seconds
+within ±2s is required; only that existing record ID is retrieved, and the
+returned metadata/ID is checked again. The provider receives only track
+metadata and request IP, never account credentials or audio. A bounded JSON
+response, in-memory hit/miss cache, no redirects/auth/cookies, rate spacing and
+429 backoff are enforced. No catalog scraping, no lyric files distributed,
+no audio download, and no fabricated timestamps. Source documentation:
+https://lrclib.net/docs . Respect rights and provider requirements.

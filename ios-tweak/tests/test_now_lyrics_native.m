@@ -24,6 +24,9 @@ NSDictionary *YMCUserLyrics(NSString *tid){
 NSDictionary *YMCSourceLyricsCached(NSString *tid){(void)tid;return nil;}
 NSDictionary *YMCSourceLyrics(NSString *tid){(void)tid;assert(0);return nil;}
 NSString *YMCLyricsSource(void){return @"";}
+BOOL YMCLRCLIBEnabled(void){return NO;}
+NSDictionary *YMCLRCLIBLookup(NSString *t,NSString *a,NSString *album,NSInteger d){(void)t;(void)a;(void)album;(void)d;assert(0);return nil;}
+
 static NSDictionary *Track(NSString *title,double t,double rate){
     return @{MPMediaItemPropertyTitle:title,MPMediaItemPropertyArtist:@"Тестовый автор",
         MPMediaItemPropertyPlaybackDuration:@30,MPNowPlayingInfoPropertyElapsedPlaybackTime:@(t),
@@ -44,7 +47,8 @@ int main(void){@autoreleasepool{
     assert(YMCNowLyricsAvailable()&&!YMCNowLyricsEnabled());
     c.nowPlayingInfo=Track(@"Тест A",2.5,0);
     WaitFor(c,@"Тестовый автор");YMCSetNowLyricsEnabled(YES);
-    c.nowPlayingInfo=Track(@"Тест A",2.5,0);
+    // Enable during an already playing track: the pre-enable host snapshot
+    // should be used, rather than requiring users to skip once manually.
     WaitFor(c,@"Синтетическая строка A");
     assert([YMCNowLyricsOriginalInfo()[MPMediaItemPropertyArtist] isEqual:@"Тестовый автор"]);
     assert([c.nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackQueueIndex] isEqual:@3]);

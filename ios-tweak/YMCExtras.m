@@ -1,5 +1,7 @@
 #import "YMCExtras.h"
 #import "YMCLyricsFormat.h"
+#import "YMCLRCLIBFormat.h"
+#import "YMCLRCLIBProvider.h"
 #import "YMCNowPlayingLyrics.h"
 #import "YMCUI.h"
 #import "YMCRevive.h"
@@ -425,14 +427,29 @@ BOOL YMCSetUserLyrics(NSString *tid, NSString *text) {
     }
 }
 
-NSString *YMCLyricsSource(void) { return [UD() stringForKey:@"ymc_lyrics_source"] ?: @""; }
-
+NSString *YMCLyricsCustomURL(void){return [UD() stringForKey:@"ymc_lyrics_source"]?:@"";}
+NSString *YMCLyricsPreset(void){return YMCLyricsPresetForValues([UD() objectForKey:@"ymc_lyrics_mode_v2"],YMCLyricsCustomURL());}
+BOOL YMCLRCLIBEnabled(void){return [YMCLyricsPreset() isEqual:@"auto"];}
+NSString *YMCLyricsSource(void){
+    NSString *preset=YMCLyricsPreset();
+    if([preset isEqual:@"auto"])return @"lrclib:auto"; // internal sentinel, never used as URL
+    if([preset isEqual:@"custom"])return YMCLyricsCustomURL();
+    return @"";
+}
+BOOL YMCSetLyricsPreset(NSString *preset){
+    if(![@[@"auto",@"off",@"custom"] containsObject:preset?:@""])return NO;
+    if([preset isEqual:@"custom"]&&!LyricsSourceURLWithMetadata(YMCLyricsCustomURL(),@"1",@"Тест",@"Автор",180000))return NO;
+    [UD() setObject:preset forKey:@"ymc_lyrics_mode_v2"];
+    YMCLRCLIBClear();YMCNowLyricsInvalidate();Notify();return YES;
+}
 BOOL YMCSetLyricsSource(NSString *source) {
     NSString *clean = [source stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (clean.length && !LyricsSourceURLWithMetadata(clean, @"1", @"Тестовая запись", @"Тестовый исполнитель", 180000)) return NO;
-    if (clean.length) [UD() setObject:clean forKey:@"ymc_lyrics_source"];
-    else [UD() removeObjectForKey:@"ymc_lyrics_source"];
-    YMCNowLyricsInvalidate();return YES;
+    if(clean.length){
+        [UD() setObject:clean forKey:@"ymc_lyrics_source"];return YMCSetLyricsPreset(@"custom");
+    }
+    // A deliberate off is persisted, even for an originally empty preference.
+    [UD() removeObjectForKey:@"ymc_lyrics_source"];return YMCSetLyricsPreset(@"off");
 }
 
 // Do not forward track metadata, session cookies or credentials to a redirect
@@ -487,6 +504,7 @@ static NSURL *SourceForTrack(NSString *tid,NSString *source,NSDictionary **meta)
 }
 NSDictionary *YMCSourceLyricsCached(NSString *tid){
     NSString *source=YMCLyricsSource();if(!source.length)return nil;
+    if(YMCLRCLIBEnabled()){NSDictionary *seen=YMCSeenInfo(tid);return YMCLRCLIBCached(seen[@"t"],seen[@"a"],nil,[seen[@"d"] integerValue]);}
     NSURL *url=SourceForTrack(tid,source,NULL);
     if(!url)return nil;
     NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
@@ -494,6 +512,7 @@ NSDictionary *YMCSourceLyricsCached(NSString *tid){
 }
 NSDictionary *YMCSourceLyrics(NSString *tid) {
     NSString *source=YMCLyricsSource();NSDictionary *seen=nil;
+    if(YMCLRCLIBEnabled()){seen=YMCSeenInfo(tid);return YMCLRCLIBLookup(seen[@"t"],seen[@"a"],nil,[seen[@"d"] integerValue]);}
     NSURL *url=SourceForTrack(tid,source,&seen);
     if(!url)return nil;
     NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
