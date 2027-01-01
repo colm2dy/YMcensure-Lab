@@ -122,4 +122,12 @@ static inline bool YMCAuraSearchURL(const uint8_t *query, size_t length, char *o
     out[pos] = 0;
     return true;
 }
+// A missing rate permits a static palette only. No inferred playback.
+typedef enum { YMCWashNone, YMCWashStill, YMCWashMoving } YMCAuraPlaybackMode;
+static inline YMCAuraPlaybackMode YMCAuraPlayback(YMCAuraMotionState state, double rate) {
+    if (!state.consent || !state.visible || !state.foreground || !state.hasArtwork) return YMCWashNone;
+    state.active = isfinite(rate) && rate > 0;
+    return YMCAuraShouldMove(state) ? YMCWashMoving : YMCWashStill;
+}
+
 #endif

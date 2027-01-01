@@ -1,4 +1,7 @@
 #import "YMCNativeGlass.h"
+#import "YMCPlayerMenuRow.h"
+#import "YMCAuraArtwork.h"
+#import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -494,6 +497,11 @@ BOOL YMCNativeGlassDiagnosticsBegin(void){
 }
 static NSString *PlayerRowKind(NSDictionary<NSString *,NSArray<UIView *> *> *found){
     NSArray *repeat=found[@"setting_buttons_component_repeat_button"],*lyrics=found[@"setting_buttons_component_lyrics_button"],*shuffle=found[@"setting_buttons_component_shuffle_button"];
+    if(repeat.count==1&&lyrics.count==1){
+        UIView *r=repeat.firstObject,*l=lyrics.firstObject;
+        UIView *dock=YMCNativeGlassPlayerMenuButton(r.window.windowScene);
+        if(dock&&dock.superview==r.superview&&dock.superview==l.superview)return @"ymc-row-native-verified";
+    }
     if(!repeat.count||!lyrics.count||!shuffle.count)return @"missing-UIView";
     if(repeat.count!=1||lyrics.count!=1||shuffle.count!=1)return @"duplicate";
     UIView *r=repeat.firstObject,*l=lyrics.firstObject,*s=shuffle.firstObject,*parent=r.superview;
@@ -748,6 +756,119 @@ static void Record(UIView *v,YMCGlassState *s,NSString *identifier,NSString *str
     NSString *entry=[NSString stringWithFormat:@"%@ · %@",identifier,strategy];
     if(![Logged containsObject:entry]){[Logged addObject:entry];if(Log)Log([@"native glass: " stringByAppendingString:entry]);}
 }
+// Only inside our passive glass. No host image, player delegate or audio mutation.
+// Concept credit: Aura for Spotify, © 2026 fuckmmw. Independent MIT implementation.
+// https://github.com/fuckmmw-afk/aura-spotify
+@interface YMCPlaybackWash : UIView
+@property(nonatomic,weak) UIView *owner;
+@property(nonatomic,strong) UIColor *painted;
+@property(nonatomic) BOOL flowing;
+@end
+
+static NSHashTable<YMCPlaybackWash *> *Washes;
+static NSTimer *WashTimer;
+static __weak MPMediaItemArtwork *LastArtwork;
+static UIColor *LastAccent;
+static BOOL DidSampleArtwork;
+
+@implementation YMCPlaybackWash
++ (Class)layerClass { return CAGradientLayer.class; }
+- (BOOL)eligible {
+    UIView *v=self.owner;
+    if(!self.window || !v || ![self isDescendantOfView:v] ||
+       self.window.windowScene.activationState!=UISceneActivationStateForegroundActive ||
+       !NativeGlassAllowed() || UIAccessibilityDarkerSystemColorsEnabled()) return NO;
+    NSString *key=Target(v);
+    if(![key isEqual:@"native_mini_player_capsule"] && ![PlayerSettingIDs() containsObject:key ?: @""])return NO;
+    for(UIView *a=self; a; a=a.superview) if(a.hidden || a.alpha<.05)return NO;
+    return CGRectIntersectsRect([v convertRect:v.bounds toView:self.window], self.window.bounds);
+}
+- (void)paint:(UIColor *)accent moving:(BOOL)moving {
+    moving=accent && moving;
+    if(self.painted==accent && self.flowing==moving && (!moving || [self.layer animationForKey:@"ymc.flow"]))return;
+    self.painted=accent; self.flowing=moving;
+    CAGradientLayer *g=(CAGradientLayer *)self.layer;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if(!accent){
+        g.colors=nil;
+    } else {
+        g.startPoint=CGPointMake(0,.2); g.endPoint=CGPointMake(1,.8);
+        g.colors=@[(id)[accent colorWithAlphaComponent:.17].CGColor,
+                   (id)[accent colorWithAlphaComponent:.025].CGColor,
+                   (id)[accent colorWithAlphaComponent:.12].CGColor];
+        g.locations=@[@0,@0.5,@1];
+    }
+    if(!accent || !moving) [g removeAnimationForKey:@"ymc.flow"];
+    else if(![g animationForKey:@"ymc.flow"]){
+        CABasicAnimation *a=[CABasicAnimation animationWithKeyPath:@"locations"];
+        a.fromValue=@[@0,@0.22,@1]; a.toValue=@[@0,@0.78,@1];
+        a.duration=6; a.autoreverses=YES; a.repeatCount=HUGE_VALF;
+        a.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [g addAnimation:a forKey:@"ymc.flow"];
+    }
+    [CATransaction commit];
+}
++ (void)tick {
+    NSArray<YMCPlaybackWash *> *views=Washes.allObjects;
+    BOOL visible=NO;
+    for(YMCPlaybackWash *w in views) if(w.eligible){visible=YES;break;}
+    NSDictionary *info=visible ? MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo : nil;
+    MPMediaItemArtwork *art=info[MPMediaItemPropertyArtwork];
+    if(![art isKindOfClass:MPMediaItemArtwork.class])art=nil;
+    if(!art || art!=LastArtwork || !DidSampleArtwork){
+        LastArtwork=art; LastAccent=nil; DidSampleArtwork=NO;
+        if(art){
+            UIImage *image=[art imageWithSize:CGSizeMake(48,48)];
+            if(image.CGImage){
+                DidSampleArtwork=YES;
+                YMCAuraPalette palette=YMCAuraColors(image);
+                if(palette.chromatic)LastAccent=YMCAuraColor(palette.accent);
+            }
+        }
+    }
+    NSNumber *rate=info[MPNowPlayingInfoPropertyPlaybackRate];
+    NSProcessInfo *p=NSProcessInfo.processInfo;
+    YMCAuraPlaybackMode mode=YMCAuraPlayback((YMCAuraMotionState){
+        .consent=NativeGlassAllowed(), .hasArtwork=LastAccent!=nil, .visible=visible,
+        .foreground=visible, .active=NO,
+        .reduceMotion=UIAccessibilityIsReduceMotionEnabled(), .lowPower=p.lowPowerModeEnabled,
+        .seriousThermalState=p.thermalState>=NSProcessInfoThermalStateSerious}, [rate isKindOfClass:NSNumber.class] ? rate.doubleValue : 0);
+    for(YMCPlaybackWash *w in views)[w paint:(mode!=YMCWashNone && w.eligible) ? LastAccent : nil moving:mode==YMCWashMoving];
+    if(!views.count){[WashTimer invalidate]; WashTimer=nil;}
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if(!self.window){
+        [Washes removeObject:self]; [self paint:nil moving:NO];
+        if(!Washes.count){[WashTimer invalidate]; WashTimer=nil; LastAccent=nil; LastArtwork=nil;}
+        return;
+    }
+    if(!Washes){
+        Washes=[NSHashTable weakObjectsHashTable];
+        for(NSNotificationName name in @[UIAccessibilityReduceMotionStatusDidChangeNotification,
+                UIAccessibilityDarkerSystemColorsStatusDidChangeNotification,
+                NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification,
+                UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification]){
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *event){ if(Washes.count)[YMCPlaybackWash tick]; }];
+        }
+        [NSNotificationCenter.defaultCenter addObserverForName:UISceneWillDeactivateNotification object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
+                for(YMCPlaybackWash *w in Washes.allObjects)
+                    if(w.window.windowScene==event.object)[w paint:nil moving:NO];
+            }];
+    }
+    [Washes addObject:self];
+    if(!WashTimer){
+        WashTimer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *t){
+            [YMCPlaybackWash tick];
+        }];
+        WashTimer.tolerance=.15;
+        dispatch_async(dispatch_get_main_queue(), ^{ [YMCPlaybackWash tick]; });
+    }
+}
+@end
+
 static UIVisualEffectView *MaterialFor(UIView *v,UIGlassEffect *glass,CGFloat radius,BOOL capsule) API_AVAILABLE(ios(26.0)){
     UIVisualEffectView *material=[[UIVisualEffectView alloc]initWithEffect:glass];
     material.frame=v.bounds;
@@ -755,6 +876,13 @@ static UIVisualEffectView *MaterialFor(UIView *v,UIGlassEffect *glass,CGFloat ra
     material.layer.cornerRadius=MAX(0,MIN(radius,MIN(v.bounds.size.width,v.bounds.size.height)/2));
     material.layer.cornerCurve=capsule?kCACornerCurveCircular:kCACornerCurveContinuous;
     material.clipsToBounds=YES;material.userInteractionEnabled=NO;material.accessibilityElementsHidden=YES;
+    NSString *scope=Target(v);
+    if([scope isEqual:@"native_mini_player_capsule"] || [PlayerSettingIDs() containsObject:scope ?: @""]){
+        YMCPlaybackWash *wash=[[YMCPlaybackWash alloc] initWithFrame:material.contentView.bounds];
+        wash.owner=v; wash.userInteractionEnabled=NO; wash.accessibilityElementsHidden=YES;
+        wash.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        [material.contentView addSubview:wash];
+    }
     return material;
 }
 static void YMCStyleNativeControl(UIView *v){
@@ -765,6 +893,12 @@ static void YMCStyleNativeControl(UIView *v){
             if(YMCNativeGlassDiagnosticsRunning()&&[PlayerSettingIDs() containsObject:v.accessibilityIdentifier?:@""])
                 NoteOutcome(v.accessibilityIdentifier,YMCGlassOutcomeOutsideScope);
             Restore(v);return;
+        }
+        // Preserve the original player controls when Increase Contrast is on.
+        // Use only the existing scoped player allowlist and the owned style state.
+        if ([PlayerSettingIDs() containsObject:identifier] && UIAccessibilityDarkerSystemColorsEnabled()) {
+            Restore(v);
+            return;
         }
         if(!Fits(v,identifier)){NoteOutcome(identifier,YMCGlassOutcomeSize);Restore(v);return;}
         if([v isKindOfClass:UIControl.class]&&!((UIControl *)v).enabled){NoteOutcome(identifier,YMCGlassOutcomeDisabled);Restore(v);return;}
@@ -878,9 +1012,11 @@ static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictiona
     YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
     for(UIView *child in v.subviews.copy){if(!*budget)break;if(child!=state.added)Scan(child,depth+1,budget,rowViews,contentViews);}
 }
+static void PlayerMenuReconcile(UIView *root);
 void YMCNativeGlassStyleTree(UIView *root){
     if(!NSThread.isMainThread)return;
     RememberRoot(root);
+    PlayerMenuReconcile(root);
     if(!NativeGlassAllowed())return;
     BOOL diagnostic=YMCNativeGlassDiagnosticsRunning();
     BOOL player=diagnostic&&[KnownPlayerRoots containsObject:root];
@@ -945,10 +1081,167 @@ NSUInteger YMCNativeGlassTestCountExplicitAX(id root){
     return 100-budget;
 }
 #endif
+// A real native row only. Never cover the host with an imitation, replace its
+// controls, or guess what its third control does (it can be download or shuffle).
+// The separate overlay supplies only the existing YMC menu action.
+static __weak UIView *PlayerMenuRoot;
+static NSHashTable<UIStackView *> *PlayerMenuRejectedRows;
+static CFTimeInterval PlayerMenuLastAttempt;
+static BOOL (^PlayerMenuReady)(UIWindowScene *);
+static void (^PlayerMenuOpen)(UIWindowScene *);
+static void (^PlayerMenuChanged)(void);
+@interface YMCPlayerMenuMount : NSObject
+@property(nonatomic,weak) UIView *root;
+@property(nonatomic,weak) UIStackView *stack;
+@property(nonatomic,weak) UIControl *repeatControl;
+@property(nonatomic,weak) UIControl *lyricsControl;
+@property(nonatomic,weak) UIControl *thirdControl;
+@property(nonatomic,strong) UIButton *button;
+@property(nonatomic) BOOL verified;
+@property(nonatomic) CGFloat oldSpacing,appliedSpacing;
+@property(nonatomic) BOOL spacingChanged;
+@end
+@implementation YMCPlayerMenuMount
+@end
+static YMCPlayerMenuMount *PlayerMenuMount;
+static YMCMenuRect PlayerMenuRect(CGRect f){return (YMCMenuRect){f.origin.x,f.origin.y,f.size.width,f.size.height};}
+static BOOL PlayerMenuVisible(UIView *v,UIView *root){
+    if(!v||!root||!v.window||v.window!=root.window||v.window.hidden||v.window.windowScene.activationState!=UISceneActivationStateForegroundActive)return NO;
+    BOOL within=NO;
+    for(UIView *a=v;a;a=a.superview){
+        if(a.hidden||a.alpha<.05||(a!=v&&!a.userInteractionEnabled))return NO;
+        if(a==root)within=YES;
+    }
+    if(!within)return NO;
+    CGRect frame=[v convertRect:v.bounds toView:v.window];
+    if(CGRectIsEmpty(frame)||!CGRectContainsRect(CGRectInset(v.window.bounds,-1,-1),frame))return NO;
+    for(UIView *a=v.superview;a;a=a.superview){
+        if(a.clipsToBounds&&!CGRectContainsRect(CGRectInset([a convertRect:a.bounds toView:v.window],-1,-1),frame))return NO;
+    }
+    return YES;
+}
+static BOOL PlayerMenuRootVisible(UIView *root){
+    if(!PlayerMenuVisible(root,root))return NO;
+    CGRect b=root.window.bounds, r=[root convertRect:root.bounds toView:root.window];
+    return b.size.width>0&&b.size.height>0&&r.size.width>=.85*b.size.width&&r.size.height>=.70*b.size.height;
+}
+static BOOL PlayerMenuMountGeometry(YMCPlayerMenuMount *m){
+    UIStackView *s=m.stack; UIButton *b=m.button;
+    if(!s||!b||m.root!=PlayerMenuRoot||!PlayerMenuRootVisible(m.root))return NO;
+    if(!m.repeatControl||!m.lyricsControl||!m.thirdControl)return NO;
+    NSArray<UIView *> *a=s.arrangedSubviews;
+    if(a.count!=4||a[0]!=m.repeatControl||a[1]!=b||a[2]!=m.lyricsControl||a[3]!=m.thirdControl)return NO;
+    YMCMenuRect rects[4];
+    for(NSUInteger i=0;i<4;i++){
+        UIView *v=a[i];if(v.superview!=s||!PlayerMenuVisible(v,m.root)||!CGRectContainsRect(CGRectInset(s.bounds,-1,-1),v.frame))return NO;
+        rects[i]=PlayerMenuRect(v.frame);
+    }
+    return YMCMenuRowSymmetric(rects);
+}
+UIView *YMCNativeGlassPlayerMenuButton(UIWindowScene *scene){
+    if(!NSThread.isMainThread||!scene||!PlayerMenuReady||!PlayerMenuReady(scene))return nil;
+    YMCPlayerMenuMount *m=PlayerMenuMount;
+    return m.verified&&m.button.userInteractionEnabled&&m.button.enabled&&m.button.window.windowScene==scene&&PlayerMenuMountGeometry(m)?m.button:nil;
+}
+static void PlayerMenuUnmount(BOOL reject){
+    YMCPlayerMenuMount *m=PlayerMenuMount;if(!m)return;
+    PlayerMenuMount=nil;
+    if(reject&&m.stack)[PlayerMenuRejectedRows addObject:m.stack];
+    m.button.userInteractionEnabled=NO;
+    [m.stack removeArrangedSubview:m.button];[m.button removeFromSuperview];
+    // Restore only the value we applied; never overwrite a later host change.
+    if(m.spacingChanged&&m.stack&&fabs(m.stack.spacing-m.appliedSpacing)<.01)m.stack.spacing=m.oldSpacing;
+    if(PlayerMenuChanged)PlayerMenuChanged();
+}
+static void PlayerMenuFindAnchors(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableArray<UIView *> *repeat,NSMutableArray<UIView *> *lyrics){
+    if(!v||!*budget||depth>14||v.hidden||v.alpha<.05)return;--*budget;
+    NSString *identifier=v.accessibilityIdentifier;
+    if([identifier isEqualToString:@"setting_buttons_component_repeat_button"]&&repeat.count<2)[repeat addObject:v];
+    if([identifier isEqualToString:@"setting_buttons_component_lyrics_button"]&&lyrics.count<2)[lyrics addObject:v];
+    for(UIView *child in v.subviews.copy){if(!*budget)break;PlayerMenuFindAnchors(child,depth+1,budget,repeat,lyrics);}
+}
+static void PlayerMenuReconcile(UIView *root){
+    if(!PlayerMenuReady||!PlayerMenuOpen||root!=PlayerMenuRoot)return;
+    UIWindowScene *scene=root.window.windowScene;
+    if(!scene||!PlayerMenuReady(scene)||!PlayerMenuRootVisible(root)){PlayerMenuUnmount(NO);return;}
+    if(PlayerMenuMount){
+        if(PlayerMenuMount.verified&&!PlayerMenuMountGeometry(PlayerMenuMount))PlayerMenuUnmount(YES);
+        else return;
+    }
+    CFTimeInterval now=CACurrentMediaTime();if(now-PlayerMenuLastAttempt<.75)return;PlayerMenuLastAttempt=now;
+    NSMutableArray<UIView *> *repeat=[NSMutableArray new],*lyrics=[NSMutableArray new];NSUInteger budget=900;
+    PlayerMenuFindAnchors(root,0,&budget,repeat,lyrics);
+    if(!budget||repeat.count!=1||lyrics.count!=1)return;
+    UIView *r=repeat.firstObject,*l=lyrics.firstObject;
+    if(r.superview!=l.superview||![r.superview isKindOfClass:UIStackView.class])return;
+    UIStackView *s=(UIStackView *)r.superview;
+    if([PlayerMenuRejectedRows containsObject:s]||s.axis!=UILayoutConstraintAxisHorizontal)return;
+    NSArray<UIView *> *a=s.arrangedSubviews;if(a.count!=3||a[0]!=r||a[1]!=l)return;
+    UIView *third=a[2];if(third.superview!=s)return;
+    YMCMenuRect rects[3];
+    for(NSUInteger i=0;i<3;i++){
+        if(![a[i] isKindOfClass:UIControl.class]||!PlayerMenuVisible(a[i],root))return;
+        rects[i]=PlayerMenuRect(a[i].frame);
+    }
+    BOOL fill=s.distribution==UIStackViewDistributionFillEqually;
+    if(!fill&&s.distribution!=UIStackViewDistributionEqualSpacing&&s.distribution!=UIStackViewDistributionEqualCentering)return;
+    CGFloat width=s.bounds.size.width-(s.layoutMarginsRelativeArrangement?s.layoutMargins.left+s.layoutMargins.right:0);
+    CGFloat spacing=YMCMenuRowSpacing(width,s.spacing,rects,fill);if(spacing<0)return;
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints=NO;button.accessibilityIdentifier=@"ymc_fixed_player_menu_button";
+    button.accessibilityLabel=@"Меню YMcensure";button.accessibilityHint=@"Открыть настройки мода";
+    button.accessibilityElementsHidden=YES;button.userInteractionEnabled=NO;
+    [button setTitle:@"YMC" forState:UIControlStateNormal];
+    button.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    button.titleLabel.adjustsFontForContentSizeCategory=YES;
+    button.titleLabel.adjustsFontSizeToFitWidth=YES;button.titleLabel.minimumScaleFactor=.65;
+    button.tintColor=r.tintColor?:UIColor.labelColor;
+    UIColor *nativeBackground=r.backgroundColor;
+    button.backgroundColor=nativeBackground&&CGColorGetAlpha(nativeBackground.CGColor)>.02?nativeBackground:[button.tintColor colorWithAlphaComponent:.12];
+    button.layer.cornerRadius=r.bounds.size.height/2;button.clipsToBounds=YES;
+    YMCPlayerMenuMount *m=[YMCPlayerMenuMount new];m.root=root;m.stack=s;
+    m.repeatControl=(UIControl *)r;m.lyricsControl=(UIControl *)l;m.thirdControl=(UIControl *)third;m.button=button;
+    __weak UIButton *weakButton=button;
+    [button addAction:[UIAction actionWithHandler:^(__unused UIAction *action){
+        UIButton *a=weakButton;UIWindowScene *scene=a.window.windowScene;
+        if(a&&YMCNativeGlassPlayerMenuButton(scene)==a&&PlayerMenuOpen)PlayerMenuOpen(scene);
+    }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    PlayerMenuMount=m;
+    m.oldSpacing=s.spacing;m.appliedSpacing=spacing;
+    if(fabs(spacing-s.spacing)>.01){m.spacingChanged=YES;s.spacing=spacing;}
+    [s insertArrangedSubview:button atIndex:1];
+    // Constraints belong only to our button; never touch the host's constraints.
+    if(!fill){NSLayoutConstraint *w=[button.widthAnchor constraintEqualToConstant:r.bounds.size.width];w.priority=UILayoutPriorityDefaultHigh;w.active=YES;}
+    if(s.alignment!=UIStackViewAlignmentFill){NSLayoutConstraint *h=[button.heightAnchor constraintEqualToConstant:r.bounds.size.height];h.priority=UILayoutPriorityDefaultHigh;h.active=YES;}
+    [s setNeedsLayout];
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(PlayerMenuMount!=m)return;
+        [m.stack layoutIfNeeded];
+        if(!PlayerMenuMountGeometry(m)||!PlayerMenuReady(m.button.window.windowScene)){PlayerMenuUnmount(YES);return;}
+        m.verified=YES;m.button.layer.cornerRadius=m.button.bounds.size.height/2;
+        m.button.accessibilityElementsHidden=NO;m.button.userInteractionEnabled=YES;
+        if(PlayerMenuChanged)PlayerMenuChanged();
+    });
+}
+static void PlayerMenuAppeared(UIView *root){
+    if(PlayerMenuRoot==root)return;
+    PlayerMenuUnmount(NO);PlayerMenuRoot=root;PlayerMenuLastAttempt=0;PlayerMenuRejectedRows=[NSHashTable weakObjectsHashTable];
+}
+static void PlayerMenuDisappeared(UIView *root){
+    if(root!=PlayerMenuRoot)return;
+    PlayerMenuRoot=nil;PlayerMenuUnmount(NO);PlayerMenuRejectedRows=nil;
+}
+void YMCNativeGlassSetPlayerMenuHandlers(BOOL (^ready)(UIWindowScene *),void (^open)(UIWindowScene *),void (^changed)(void)){
+    PlayerMenuReady=[ready copy];PlayerMenuOpen=[open copy];PlayerMenuChanged=[changed copy];
+}
+void YMCNativeGlassRefreshPlayerMenu(void){
+    UIView *root=PlayerMenuRoot;if(root&&NSThread.isMainThread)PlayerMenuReconcile(root);
+}
+
 static void Schedule(UIView *root) {
     if(!root.window)return;
     RememberRoot(root);
-    if(!NativeGlassAllowed())return;
+    if(!NativeGlassAllowed()&&root!=PlayerMenuRoot)return;
     YMCGlassScan *s=objc_getAssociatedObject(root,&kScanState);
     if(!s){s=[YMCGlassScan new];objc_setAssociatedObject(root,&kScanState,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
     if(s.pending)return;s.pending=YES;__weak UIView *weakRoot=root;
@@ -968,25 +1261,30 @@ static void HookController(NSString *name) {
         ((void(*)(id,SEL,BOOL))previous)(vc,appear,animated);
         if([vc isMemberOfClass:cls]){
             NoteScope(name);
-            if(IsPlayerScopeName(name))RememberPlayerRoot(vc.view);
+            if(IsPlayerScopeName(name)){RememberPlayerRoot(vc.view);PlayerMenuAppeared(vc.view);}
             if(IsBackgroundProbeControllerName(name)&&BackgroundProbeLifecycleInstalled)BackgroundProbeAppeared(vc);
             Schedule(vc.view);__weak UIViewController *weak=vc;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(weak.viewIfLoaded.window)Schedule(weak.view);});
         }
     });
     if(!class_addMethod(cls,appear,a,method_getTypeEncoding(am)))class_replaceMethod(cls,appear,a,method_getTypeEncoding(am));
-    // Exact, previously observed controller only, and only the diagnostic
-    // build. No new hook in the ordinary public/personal IPA.
-    if(IsBackgroundProbeControllerName(name)&&YMCNativeGlassDiagnosticsAvailable()){
+    // Share the existing scoped appearance lifecycle. The dock uses the
+    // exact known player root; the experimental backdrop still needs opt-in.
+    BOOL playerScope=IsPlayerScopeName(name);
+    BOOL probeScope=IsBackgroundProbeControllerName(name)&&YMCNativeGlassDiagnosticsAvailable();
+    if(playerScope||probeScope){
         SEL leave=@selector(viewWillDisappear:);Method lm=class_getInstanceMethod(cls,leave);
         if(lm){
             IMP before=method_getImplementation(lm);
             IMP cleanup=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc,BOOL animated){
-                if([vc isMemberOfClass:cls])BackgroundProbeWillDisappear(vc);
+                if([vc isMemberOfClass:cls]){
+                    if(playerScope)PlayerMenuDisappeared(vc.viewIfLoaded);
+                    if(probeScope)BackgroundProbeWillDisappear(vc);
+                }
                 ((void(*)(id,SEL,BOOL))before)(vc,leave,animated);
             });
             if(!class_addMethod(cls,leave,cleanup,method_getTypeEncoding(lm)))class_replaceMethod(cls,leave,cleanup,method_getTypeEncoding(lm));
-            BackgroundProbeLifecycleInstalled=YES;
+            if(probeScope)BackgroundProbeLifecycleInstalled=YES;
         }
     }
     NoteInstalled(name);
@@ -1004,7 +1302,18 @@ static void HookView(NSString *name){
 void YMCNativeGlassInstall(void (^logger)(NSString *)){
     if(Installed)return;Installed=YES;Log=[logger copy];
     [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){ RefreshNativeGlass(); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIAccessibilityDarkerSystemColorsStatusDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *event) {
+            RefreshNativeGlass();
+        }];
     if(@available(iOS 26.0,*)){
+        NSNotificationCenter *menuNC=NSNotificationCenter.defaultCenter;
+        [menuNC addObserverForName:UISceneWillDeactivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
+            if(PlayerMenuRoot.window.windowScene==event.object)PlayerMenuUnmount(NO);
+        }];
+        [menuNC addObserverForName:UISceneDidActivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
+            if(PlayerMenuRoot.window.windowScene==event.object)YMCNativeGlassRefreshPlayerMenu();
+        }];
         HookController(@"MusicPlayerLandingMaple.PlayerViewController");
         if(BackgroundProbeLifecycleInstalled){
             NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;

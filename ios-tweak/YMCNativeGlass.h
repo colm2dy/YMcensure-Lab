@@ -1,7 +1,12 @@
 #import <UIKit/UIKit.h>
-// Additive styling only: no navigation, playback or touch interception.
+// Additive styling and optional owned menu button; no playback interception.
 void YMCNativeGlassInstall(void (^logger)(NSString *message));
 BOOL YMCNativeGlassEnabled(void);
+// An optional native menu button, reported only after verified layout. The
+// existing overlay supplies the scoped action and remains a fallback.
+void YMCNativeGlassSetPlayerMenuHandlers(BOOL (^ready)(UIWindowScene *),void (^open)(UIWindowScene *),void (^changed)(void));
+UIView *YMCNativeGlassPlayerMenuButton(UIWindowScene *scene);
+void YMCNativeGlassRefreshPlayerMenu(void);
 void YMCSetNativeGlassEnabled(BOOL enabled);
 // Same implementation used by isolated simulator fixtures.
 void YMCNativeGlassStyleTree(UIView *root);

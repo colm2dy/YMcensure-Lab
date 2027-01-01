@@ -467,6 +467,7 @@ static void UpdatePillPulse(YMCSheetStatus k,BOOL compact) {
 
 static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
+    if(!gPillDragging)gPillHost.hidden=YMCNativeGlassPlayerMenuButton(gWindow.windowScene)!=nil;
     NSString *word; YMCSheetStatus k=StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
     UpdateCompactPillSymbol(k);
@@ -878,7 +879,11 @@ static UIView *UnderlyingFocusTarget(void) {
         if(visible)return visible;
         return VisibleSheetFocus(gSheetCloseButton)?gSheetCloseButton:nil;
     }
-    if(!gSheetOpen&&gSheet.hidden&&!gPillHost.accessibilityElementsHidden)return gPillHost;
+    if(!gSheetOpen&&gSheet.hidden){
+        UIView *native=YMCNativeGlassPlayerMenuButton(gWindow.windowScene);
+        if(native)return native;
+        if(!gPillHost.hidden&&!gPillHost.accessibilityElementsHidden)return gPillHost;
+    }
     return nil;
 }
 
@@ -2570,6 +2575,7 @@ static void BuildUI(UIWindowScene *scene) {
     ]];
 
     Redraw();
+    YMCNativeGlassRefreshPlayerMenu();
     YMCLogExt(@"интерфейс: плашка показана");
 }
 
@@ -2631,7 +2637,14 @@ static void InstallPlayerHook(void) {
 
 void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
-    if (!safeMode) { InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);}); }
+    if (!safeMode) {
+        YMCNativeGlassSetPlayerMenuHandlers(^BOOL(UIWindowScene *scene){
+            return scene&&!gSafeMode&&gWindow&&gWindow.windowScene==scene&&!gWindow.hidden&&gSheet&&gPillHost;
+        },^(UIWindowScene *scene){
+            if(scene&&gWindow.windowScene==scene&&gSheet&&!gDlg&&!gRoot.presentedViewController)SetSheetOpen(YES);
+        },^{ LayoutPill(); });
+        InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);});
+    }
     [[NSNotificationCenter defaultCenter] addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         // Allow UIKit to update the view's preferred-content-size traits first.
         dispatch_async(dispatch_get_main_queue(), ^{ [gRoot.view setNeedsLayout]; [gDlg.subviews.firstObject setNeedsLayout]; Redraw(); });
