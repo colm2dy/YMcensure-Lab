@@ -1214,6 +1214,10 @@ static NSString *PlayerMenuLastReason;
 static YMCSlotStability SlotStability;
 static YMCPlayerGlassRefresh PlayerRowRefresh;
 static NSTimer *PlayerMenuMonitor;
+static void (^PlayerSubtitleHandler)(UIView *);
+void YMCNativeGlassSetPlayerSubtitleHandler(void (^handler)(UIView *)){
+    PlayerSubtitleHandler=[handler copy];
+}
 static BOOL (^PlayerMenuReady)(UIWindowScene *);
 static void (^PlayerMenuOpen)(UIWindowScene *);
 static void (^PlayerMenuChanged)(void);
@@ -1309,6 +1313,7 @@ static void PlayerMenuUnmount(BOOL reject){
 static void PlayerMenuReconcile(UIView *root){
     if(!root || root!=PlayerMenuRoot)return;
     YMCNativeCoverReconcile(root);
+    if(PlayerSubtitleHandler)PlayerSubtitleHandler(ActivePlayerRootForView(root)==root?root:nil);
     if(PlayerMenuMount){
         if(PlayerMenuMount.verified&&!PlayerMenuMountGeometry(PlayerMenuMount,YES))PlayerMenuUnmount(YES);
         return;
@@ -1356,6 +1361,7 @@ static void PlayerMenuReconcile(UIView *root){
 static void PlayerMenuStopMonitor(void){
     PlayerRowRefresh.scanning=false;
     if(PlayerMenuRoot)RestorePlayerRowForRoot(PlayerMenuRoot);
+    if(PlayerSubtitleHandler)PlayerSubtitleHandler(nil);
     YMCNativeCoverStop();
     [PlayerMenuMonitor invalidate];PlayerMenuMonitor=nil;
 }

@@ -7,6 +7,8 @@ BOOL YMCNativeGlassEnabled(void);
 void YMCNativeGlassSetPlayerMenuHandlers(BOOL (^ready)(UIWindowScene *),void (^open)(UIWindowScene *),void (^changed)(void));
 UIView *YMCNativeGlassPlayerMenuButton(UIWindowScene *scene);
 void YMCNativeGlassRefreshPlayerMenu(void);
+// Only the active appearance-owned fullscreen root. Nil on exit or scene loss.
+void YMCNativeGlassSetPlayerSubtitleHandler(void (^handler)(UIView *root));
 void YMCSetNativeGlassEnabled(BOOL enabled);
 // Same implementation used by isolated simulator fixtures.
 void YMCNativeGlassStyleTree(UIView *root);

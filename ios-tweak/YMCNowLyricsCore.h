@@ -89,3 +89,29 @@ static inline bool YMCNLPosition(double elapsed,double rate,double duration,doub
     if(!isfinite(p))return false;
     *out=fmin(duration,fmax(0,p));return true;
 }
+
+// A missing field is different from an explicit zero or an invalid sample.
+// Pair fragments only after the caller proved that the media item is the same.
+typedef struct {
+    double elapsed, rate, anchor;
+    bool hasElapsed, hasRate;
+} YMCNLClock;
+static inline YMCNLClock YMCNLJoinClock(YMCNLClock old,YMCNLClock next,bool sameItem,double duration){
+    if(!sameItem)return next;
+    if(!next.hasRate&&old.hasRate){next.rate=old.rate;next.hasRate=true;}
+    if(!old.hasElapsed)return next;
+    if(next.hasElapsed){
+        // Repeated artwork/metadata writes must not freeze a running clock.
+        if(next.elapsed==old.elapsed&&next.hasRate&&old.hasRate&&next.rate==old.rate)
+            next.anchor=old.anchor;
+        return next;
+    }
+    if(old.hasRate&&next.hasRate&&old.rate!=next.rate){
+        // A pause or resume without a seek starts at the last proven position.
+        next.hasElapsed=YMCNLPosition(old.elapsed,old.rate,duration,old.anchor,next.anchor,&next.elapsed);
+        return next;
+    }
+    next.elapsed=old.elapsed;next.hasElapsed=true;
+    if(old.hasRate)next.anchor=old.anchor;
+    return next;
+}

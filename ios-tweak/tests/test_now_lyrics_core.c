@@ -19,6 +19,28 @@ int main(void){
     assert(YMCNLPosition(90,2,100,10,20,&p)&&p==100);
     assert(YMCNLPosition(3,1,100,25,26,&p)&&p==4); // rewind anchor
     assert(!YMCNLPosition(NAN,1,100,10,11,&p)&&!YMCNLPosition(3,-1,100,10,11,&p)&&!YMCNLPosition(3,1,0,10,11,&p)&&!YMCNLPosition(3,1,100,12,11,&p));
+    // Real integration of fragmented publications, the clock and cue lookup.
+    const char *demo="[00:02] first\n[00:04] second\n[00:06]";
+    n=YMCNLParse(demo,strlen(demo),lines,32);assert(n==3);
+    YMCNLClock t={.elapsed=2.5,.hasElapsed=true,.anchor=1};
+    t=YMCNLJoinClock(t,(YMCNLClock){.rate=1,.hasRate=true,.anchor=3},true,30);
+    assert(t.hasElapsed&&t.hasRate&&t.anchor==3);
+    assert(YMCNLPosition(t.elapsed,t.rate,30,t.anchor,3,&p)&&p==2.5);
+    eq(demo,lines[YMCNLIndex(lines,n,(int64_t)(p*1000))],"first");
+    YMCNLClock repeat=t;repeat.anchor=4.9;
+    t=YMCNLJoinClock(t,repeat,true,30);
+    assert(t.anchor==3&&YMCNLPosition(t.elapsed,t.rate,30,t.anchor,5,&p)&&p==4.5);
+    eq(demo,lines[YMCNLIndex(lines,n,(int64_t)(p*1000))],"second");
+    t=YMCNLJoinClock(t,(YMCNLClock){.rate=0,.hasRate=true,.anchor=5},true,30);
+    assert(YMCNLPosition(t.elapsed,t.rate,30,t.anchor,25,&p)&&p==4.5);
+    t=YMCNLJoinClock(t,(YMCNLClock){.elapsed=6,.hasElapsed=true,.anchor=26},true,30);
+    assert(t.hasRate&&t.rate==0&&YMCNLIndex(lines,n,(int64_t)(t.elapsed*1000))==2&&!lines[2].length);
+    t=YMCNLJoinClock(t,(YMCNLClock){.rate=1,.hasRate=true,.anchor=27},false,30);
+    assert(!t.hasElapsed&&t.hasRate); // first update of B must never borrow A
+    t=YMCNLJoinClock(t,(YMCNLClock){.elapsed=2,.hasElapsed=true,.anchor=28},true,30);
+    assert(t.hasRate&&t.hasElapsed&&t.rate==1&&t.anchor==28);
+    t=YMCNLJoinClock(t,(YMCNLClock){.elapsed=NAN,.hasElapsed=true,.anchor=29},true,30);
+    assert(!YMCNLPosition(t.elapsed,t.rate,30,t.anchor,30,&p));
     // Deterministic malformed input corpus: any accepted slice must stay in bounds.
     uint32_t seed=0x5bad5eed;char buf[256];const char alphabet[]="[0123456789:.]\r\nabcdef +-=xyz";
     for(unsigned round=0;round<5000;round++){
@@ -27,5 +49,5 @@ int main(void){
         size_t count=YMCNLParse(buf,len,lines,32);assert(count<=32);
         for(size_t j=0;j<count;j++){assert(lines[j].start<=len&&lines[j].length<=len-lines[j].start&&lines[j].ms>=0);if(j)assert(lines[j-1].ms<=lines[j].ms);}
     }
-    puts("PASS: LRC timestamps/offsets, UTF-8, blank cues, 14000 seek positions, 5000 malformed cases, pause/rewind/rate/unknown clock");
+    puts("PASS: LRC timestamps/offsets, UTF-8, blank cues, 14000 seek positions, 5000 malformed cases, pause/rewind/rate/unknown clock, split publications, duplicate clock and new track isolation");
 }

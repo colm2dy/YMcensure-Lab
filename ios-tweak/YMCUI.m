@@ -14,6 +14,7 @@
 #import "YMCNativeCover.h"
 #import "YMCExtras.h"
 #import "YMCNowPlayingLyrics.h"
+#import "YMCPlayerSubtitle.h"
 #import "YMCCapsuleGeometry.h"
 #import "YMCMenuPreset.h"
 #import "YMCAuraPanel.h"
@@ -1475,6 +1476,7 @@ static void ApplyMenuPreset(YMCMenuPreset p) {
     // Preserve every explicit Off/Custom/Auto decision across updates.
     if(s.on&&[YMCLyricsPreset() isEqual:@"unset"])YMCSetLyricsPreset(@"auto");
     YMCSetNowLyricsEnabled(s.on);s.on=YMCNowLyricsEnabled();
+    YMCNativeGlassRefreshPlayerMenu();
 }
 - (void)nativeCoverChanged:(M3Switch *)s { YMCSetNativeCoverEnabled(s.on); YMCNativeGlassRefreshPlayerMenu(); }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
@@ -1482,7 +1484,9 @@ static void ApplyMenuPreset(YMCMenuPreset p) {
     RememberDialogReturnFocus(sender);
     if(!YMCNativeGlassDiagnosticsAvailable())return;
     NSString *report=YMCNativeGlassDiagnosticsReport();
-    if(report.length)report=[report stringByAppendingFormat:@"\n\n%@\n%@",YMCNowLyricsDiagnostics(),YMCNativeCoverDiagnostics()];
+    if(report.length)report=[report stringByAppendingFormat:@"\n\n%@ · режим %@ · перехват API %@\n%@\n%@",
+        YMCNowLyricsDiagnostics(),YMCLyricsPreset(),YMCEnabled()?@"вкл.":@"выкл.",
+        YMCPlayerSubtitleDiagnostics(),YMCNativeCoverDiagnostics()];
     __weak YMCWindow *window=gWindow;
     uint64_t generation=gSheetTransitionGeneration;
     __block uint64_t serial=0;
@@ -1496,7 +1500,7 @@ static void ApplyMenuPreset(YMCMenuPreset p) {
             if(i==3)ShowBackgroundProbeDialog();
         });
     }else ShowDialog(@"Диагностика плеера",
-        @"Нажмите «Начать» и в течение 15 секунд откройте полноэкранный плеер. Затем вернитесь сюда. Отчёт покажет причину отказа фиксированной кнопки, видимые контейнеры плеера и наличие системной обложки. Названия треков, тексты и изображения не собираются. Отчёт не отправляется автоматически. «Копировать» сохраняет его в буфер обмена. «Фон A/B» — отдельная визуальная проверка.",
+        @"Нажмите «Начать» и в течение 15 секунд откройте полноэкранный плеер. Затем вернитесь сюда. Отчёт покажет состояние кнопки, обложки и строки артиста, режим источника, загрузку текста и наличие времени воспроизведения. Названия треков, тексты и изображения не собираются. Отчёт не отправляется автоматически. «Копировать» сохраняет его в буфер обмена. «Фон A/B» — отдельная визуальная проверка.",
         nil,@[@"Отмена",@"Начать",@"Фон A/B"],^(NSInteger i){
             if(consumed)return;consumed=YES;
             if(!OwnSubActionCurrent(window,generation,serial)||!YMCNativeGlassDiagnosticsAvailable())return;
@@ -2571,7 +2575,7 @@ static void BuildUI(UIWindowScene *scene) {
     [gSwNowLyrics addTarget:act action:@selector(nowLyricsChanged:) forControlEvents:UIControlEventValueChanged];
     gSwNowLyrics.accessibilityIdentifier=@"ymc.lockscreen.lyrics";
     UIStackView *nowLyricsRow=SwitchRow(@"Текст вместо артиста",
-        @"Экран блокировки. При первом включении автоисточник LRCLIB получает название, исполнителя, альбом и длительность; без токенов и аудио. Можно выключить в источниках.",gSwNowLyrics);
+        @"На экране блокировки и в плеере, если доступна строка артиста. При первом включении LRCLIB получает название, исполнителя, альбом и длительность без токенов и аудио. Источник можно отключить.",gSwNowLyrics);
     [switchRows addObject:nowLyricsRow];
     NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[nowLyricsRow,HairlineDivider(),copy,find,own,lyrics,importLyrics,gLyricsImportStatus]];
     NSMutableArray *appearanceRows=[NSMutableArray arrayWithObject:transparencyControls];
@@ -2715,7 +2719,7 @@ void YMCUIStart(BOOL safeMode) {
         },^(UIWindowScene *scene){
             if(scene&&gWindow.windowScene==scene&&gSheet&&!gDlg&&!gRoot.presentedViewController)SetSheetOpen(YES);
         },^{ LayoutPill(); });
-        InstallPlayerHook(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);});
+        InstallPlayerHook(); YMCPlayerSubtitleInstall(); YMCNativeGlassInstall(^(NSString *message){YMCLogExt(message);});
     }
     [[NSNotificationCenter defaultCenter] addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         // Allow UIKit to update the view's preferred-content-size traits first.

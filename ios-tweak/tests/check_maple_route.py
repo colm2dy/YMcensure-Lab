@@ -29,3 +29,14 @@ assert 'native_mini_player_capsule' not in material
 for marker in ['wash.badge=YES','UIAccessibilityDarkerSystemColorsEnabled()', 'UIAccessibilityIsReduceMotionEnabled()', 'NSProcessInfoThermalStateSerious','MPMediaItemPropertyArtwork']:
     assert marker in g,marker
 print('PASS static Maple appearance -> scoped root -> 9 hits -> menu action -> floating fallback, native mini capsule host ownership and accessibility gates')
+# Verify the real boot and fullscreen route in addition to the simulator scene.
+sub=(root/'YMCPlayerSubtitle.m').read_text()
+ordered(ui,'YMCPlayerSubtitleInstall();','YMCNativeGlassInstall(')
+ordered(dock,'static void PlayerMenuReconcile(UIView *root){',
+        'PlayerSubtitleHandler(ActivePlayerRootForView(root)==root?root:nil)',
+        'static void PlayerMenuStopMonitor(void){','PlayerSubtitleHandler(nil)')
+ordered(sub,'@"big_player_component_subtitle"','YMCNowLyricsPlayerLine()','!Usable(root,&s)',
+        'Projection.userInteractionEnabled=NO','[s.owner addSubview:Projection]')
+assert all(k not in sub for k in ('accessibilityLabel','accessibilityValue','attributedText','hitTest:', 'MPNowPlayingInfoCenter'))
+assert 'YMCPlayerSubtitle.m' in (root/'build.sh').read_text()
+print('PASS static subtitle wiring: active fullscreen root, verified identifier, shared line, no host label reads or touch handling')
