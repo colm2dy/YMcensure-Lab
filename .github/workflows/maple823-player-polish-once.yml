@@ -1,0 +1,76 @@
+name: Maple823 four player fixes (one time)
+on:
+  push:
+    branches: [bro/maple823-player-polish-20270101]
+    paths: ['.github/workflows/maple823-player-polish-once.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            ios-tweak
+            glass-preview
+            maple-native-fixture
+      - name: Validate source identity and native lyrics fixtures
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "3571067131b8446c0e23ba505a169399a4af99d8"
+          test "$(git rev-parse HEAD^{tree}:ios-tweak)" = "5598da4fa928419c952e6c45bb083df5b6939623"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/maple823-player-polish-once.yml"
+          test "$(git rev-parse HEAD^{tree}:maple-native-fixture)" = "7e9627b68d13a14b27470e671bdb11c65f1e6641"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list devices available
+          mkdir -p ios-tweak/build
+          cc -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_lyrics_guard.c -o /tmp/ymc-guard
+          /tmp/ymc-guard | tee ios-tweak/build/guard-result.txt
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pthread ios-tweak/tests/test-native-lyrics-request.c -o /tmp/ymc-request
+          /tmp/ymc-request | tee ios-tweak/build/request-result.txt
+          bash ios-tweak/tests/test-lyrics-format.sh | tee ios-tweak/build/format-result.txt
+          bash ios-tweak/tests/test-lrclib.sh | tee ios-tweak/build/lrclib-result.txt
+          bash ios-tweak/tests/test-now-lyrics.sh --native-only | tee ios-tweak/build/now-lyrics-result.txt
+          grep -F 'simultaneous identical requests share successful result' ios-tweak/build/lrclib-result.txt
+          grep -F 'lookup before timing' ios-tweak/build/now-lyrics-result.txt
+      - name: Compile ARM64 dylib and verify platform
+        run: |
+          set -euo pipefail
+          bash ios-tweak/build.sh
+          file ios-tweak/YMcensure.dylib
+          test "$(lipo -archs ios-tweak/YMcensure.dylib)" = arm64
+          otool -D ios-tweak/YMcensure.dylib | grep -Fx '@executable_path/YMcensure.dylib'
+          shasum -a 256 ios-tweak/YMcensure.dylib
+      - name: Synthetic UIKit fixtures for native cover and glass
+        run: |
+          set -euo pipefail
+          bash glass-preview/run.sh
+          bash maple-native-fixture/run.sh
+          cp glass-preview/build/screens/before.txt ios-tweak/build/glass-before-result.txt
+          cp glass-preview/build/screens/after.txt ios-tweak/build/glass-after-result.txt
+          cp maple-native-fixture/build/result.txt ios-tweak/build/maple-result.txt
+          grep -F 'PASS real UIKit fixture' ios-tweak/build/maple-result.txt
+          grep -F 'native mini carousel no duplicate rim' ios-tweak/build/maple-result.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Maple823-PlayerPolish-own-code
+          path: |
+            ios-tweak/YMcensure.dylib
+            ios-tweak/build/guard-result.txt
+            ios-tweak/build/request-result.txt
+            ios-tweak/build/format-result.txt
+            ios-tweak/build/lrclib-result.txt
+            ios-tweak/build/now-lyrics-result.txt
+            ios-tweak/build/glass-before-result.txt
+            ios-tweak/build/glass-after-result.txt
+            ios-tweak/build/maple-result.txt
+          if-no-files-found: error
+          retention-days: 1
