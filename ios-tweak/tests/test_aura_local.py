@@ -18,11 +18,10 @@ def check_routes():
     art = (IOS / "YMCAuraArtwork.m").read_text()
     state = (IOS / "YMCLabState.m").read_text()
     assert '@[@"Обзор",@"Вид",@"Тексты",@"Данные"]' in menu
-    assert "gAuraButtons = @[artButton,eqButton,cloudButton]" in menu
+    assert "gAuraButtons = @[artButton,cloudButton]" in menu
     for route, key, button, card, action in (
         ("Обзор", "soundcloud", "cloudButton", "quickCard", "YMCAuraSearchURL("),
-        ("Вид", "cover", "artButton", "appearanceCard", "YMCOpenCoverSettings(gRoot, done)"),
-        ("Данные", "eq", "eqButton", "dataCard", "YMCOpenFileEqualizer(gRoot, nil, nil, done)")):
+        ("Вид", "cover", "artButton", "appearanceCard", "YMCOpenCoverSettings(gRoot, done)")):
         assert f'{button}.accessibilityIdentifier = @"ymc.menu.{key}"' in menu
         pages = menu.split("gMenuSections=@[", 1)[1].split("];", 1)[0].strip().splitlines()
         assert card in pages[["Обзор", "Вид", "Тексты", "Данные"].index(route)]
@@ -33,6 +32,8 @@ def check_routes():
             assert button in definition
         assert action in menu.split("- (void)openAura:", 1)[1].split("- (void)lyricsSource:", 1)[0]
         print(f"PASS static route: {route} -> {key}")
+    assert "Своя обложка меню" in menu and "Живая обложка" not in menu
+    assert "ymc.menu.eq" not in menu and "YMCOpenFileEqualizer(gRoot" not in menu
     assert "action:@selector(openAura:)" in menu and "gAuraObserver=nil" in menu
     assert "choice != 1" in menu and "gDialogActionSerial != serial" in menu
     assert "YSMusic-HeadlineBold" in menu and "Экспериментально: работа на iOS не подтверждена" in menu

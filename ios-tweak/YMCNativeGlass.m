@@ -1155,14 +1155,14 @@ NSUInteger YMCNativeGlassTestCountExplicitAX(id root){
 // Exact fullscreen player only. Never rearrange host controls.
 static __weak UIView *PlayerMenuRoot;
 static NSString *PlayerMenuLastReason;
-static CFTimeInterval SlotNextAttempt;
+static YMCSlotStability SlotStability;
+static NSTimer *PlayerMenuMonitor;
 static BOOL (^PlayerMenuReady)(UIWindowScene *);
 static void (^PlayerMenuOpen)(UIWindowScene *);
 static void (^PlayerMenuChanged)(void);
 @interface YMCPlayerMenuMount : NSObject
 @property(nonatomic,weak) UIView *root;
 @property(nonatomic,strong) UIButton *button;
-@property(nonatomic,strong) NSTimer *monitor;
 @property(nonatomic) BOOL verified;
 @end
 @implementation YMCPlayerMenuMount
@@ -1200,30 +1200,51 @@ static unsigned PlayerMenuHits(UIView *root,CGRect f,UIButton *button){
         UIView *hit=[w hitTest:[root convertPoint:p toView:w] withEvent:nil];
         if(button){if(hit==button)hits++;continue;}
         if(!hit || (hit!=root && ![hit isDescendantOfView:root]))return 0;
-        for(UIView *v=hit;v&&v!=root;v=v.superview)
+        for(UIView *v=hit;v&&v!=root;v=v.superview){
+            if([v isKindOfClass:UIScrollView.class]){
+                UIScrollView *scroll=(UIScrollView *)v;
+                if(scroll.dragging||scroll.decelerating)return 0;
+            }
             if([v isKindOfClass:UIControl.class]||v.bounds.size.height<90||
                (v.accessibilityTraits&UIAccessibilityTraitButton))return 0;
+        }
         hits++;
     }
     return hits;
 }
-static BOOL PlayerMenuMountGeometry(YMCPlayerMenuMount *m){
+// A host artwork transition can add a harmless sibling above our button.
+ // Do not tear down the owned control just because it is not lastObject:
+ // verify the underlying slot with the button temporarily disabled, then
+ // restore z-order only when the slot is genuinely free.
+static BOOL PlayerMenuMountGeometry(YMCPlayerMenuMount *m,BOOL canRaise){
     UIButton *b=m.button; UIView *root=m.root; CGRect f;
-    if(!b||!PlayerMenuFrame(root,&f)||fabs(CGRectGetMidX(b.frame)-CGRectGetMidX(f))>.5 || fabs(CGRectGetMidY(b.frame)-CGRectGetMidY(f))>.5 || !CGSizeEqualToSize(b.frame.size,f.size))return NO;
-    return YMCSlotReady(b.superview==root && root.subviews.lastObject==b,
-        b.window==root.window,!b.hidden && b.alpha>.98 && !b.accessibilityElementsHidden,
-        b.enabled && b.userInteractionEnabled,PlayerMenuHits(root,b.frame,b));
+    if(!b||!PlayerMenuFrame(root,&f)||fabs(CGRectGetMidX(b.frame)-CGRectGetMidX(f))>.5 || fabs(CGRectGetMidY(b.frame)-CGRectGetMidY(f))>.5 || !CGSizeEqualToSize(b.frame.size,f.size)||
+       b.superview!=root||b.window!=root.window||b.hidden||b.alpha<=.98||b.accessibilityElementsHidden||!b.enabled||!b.userInteractionEnabled)return NO;
+    b.userInteractionEnabled=NO;
+    unsigned underlying=PlayerMenuHits(root,b.frame,nil);
+    b.userInteractionEnabled=YES;
+    if(underlying!=9)return NO;
+    unsigned hits=PlayerMenuHits(root,b.frame,b);
+    if(hits!=9&&canRaise){
+        [root bringSubviewToFront:b];
+        hits=PlayerMenuHits(root,b.frame,b);
+    }
+    return YMCSlotReady(b.superview==root,b.window==root.window,!b.hidden&&b.alpha>.98&&!b.accessibilityElementsHidden,b.enabled&&b.userInteractionEnabled,hits);
 }
 UIView *YMCNativeGlassPlayerMenuButton(UIWindowScene *scene){
     if(!NSThread.isMainThread||!scene)return nil;
     YMCPlayerMenuMount *m=PlayerMenuMount;
-    return m.verified && m.button.window.windowScene==scene && PlayerMenuMountGeometry(m) ? m.button : nil;
+    UIButton *b=m.button;
+    // Visibility is published only on reconciliation, never changed by an
+    // unrelated status redraw in the overlay. Taps still revalidate.
+    return m.verified && m.root==PlayerMenuRoot && b.superview==m.root &&
+        b.window.windowScene==scene && !b.hidden && b.enabled && b.userInteractionEnabled ? b : nil;
 }
 static void PlayerMenuUnmount(BOOL reject){
+    SlotStability.observing=false;
     YMCPlayerMenuMount *m=PlayerMenuMount;if(!m)return;
     PlayerMenuMount=nil;
-    [m.monitor invalidate];
-    if(reject){PlayerMenuLastReason=@"slot-hit-or-layout-rejected";SlotNextAttempt=CACurrentMediaTime()+.65;}
+    if(reject)PlayerMenuLastReason=@"slot-hit-or-layout-rejected";
     m.button.userInteractionEnabled=NO;
     [m.button removeFromSuperview];
     if(m.verified && PlayerMenuChanged)PlayerMenuChanged();
@@ -1231,13 +1252,16 @@ static void PlayerMenuUnmount(BOOL reject){
 static void PlayerMenuReconcile(UIView *root){
     if(!root || root!=PlayerMenuRoot)return;
     if(PlayerMenuMount){
-        if(PlayerMenuMount.verified&&!PlayerMenuMountGeometry(PlayerMenuMount))PlayerMenuUnmount(YES);
+        if(PlayerMenuMount.verified&&!PlayerMenuMountGeometry(PlayerMenuMount,YES))PlayerMenuUnmount(YES);
         return;
     }
-    if(CACurrentMediaTime()<SlotNextAttempt)return;
     CGRect frame;
-    if(!PlayerMenuFrame(root,&frame)){PlayerMenuLastReason=@"slot-unsupported-or-inactive";return;}
-    if(PlayerMenuHits(root,frame,nil)!=9){PlayerMenuLastReason=@"slot-occupied";return;}
+    BOOL valid=PlayerMenuFrame(root,&frame);
+    BOOL clear=valid && PlayerMenuHits(root,frame,nil)==9;
+    if(!YMCSlotClearForMount(&SlotStability,CACurrentMediaTime(),clear)){
+        PlayerMenuLastReason=!valid?@"slot-unsupported-or-inactive":(!clear?@"slot-occupied":@"slot-stabilizing");
+        return;
+    }
     UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];
     button.frame=frame;
     button.accessibilityIdentifier=@"ymc.player.fixed";
@@ -1256,36 +1280,52 @@ static void PlayerMenuReconcile(UIView *root){
     __weak UIButton *weakButton=button;
     [button addAction:[UIAction actionWithHandler:^(__unused UIAction *action){
         UIButton *a=weakButton;UIWindowScene *scene=a.window.windowScene;
-        if(a && YMCNativeGlassPlayerMenuButton(scene)==a && PlayerMenuOpen)PlayerMenuOpen(scene);
+        if(a && YMCNativeGlassPlayerMenuButton(scene)==a && PlayerMenuOpen){
+            if(!PlayerMenuMountGeometry(PlayerMenuMount,YES)){PlayerMenuUnmount(YES);return;}
+            PlayerMenuOpen(scene);
+        }
     }] forControlEvents:UIControlEventPrimaryActionTriggered];
     YMCPlayerMenuMount *m=[YMCPlayerMenuMount new];m.root=root;m.button=button;
     PlayerMenuMount=m;PlayerMenuLastReason=@"slot-checking";
     [root addSubview:button];
     dispatch_async(dispatch_get_main_queue(),^{
         if(PlayerMenuMount!=m)return;
-        if(!PlayerMenuMountGeometry(m)){PlayerMenuUnmount(YES);return;}
+        if(!PlayerMenuMountGeometry(m,YES)){PlayerMenuUnmount(YES);return;}
         m.verified=YES; PlayerMenuLastReason=@"slot-verified-9";
         if(PlayerMenuChanged)PlayerMenuChanged();
-        if(PlayerMenuMount!=m)return;
-        m.monitor=[NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer *timer){
-            if(timer!=PlayerMenuMount.monitor){[timer invalidate];return;}
-            if(!PlayerMenuMountGeometry(PlayerMenuMount))PlayerMenuUnmount(YES);
-        }];
     });
 }
+static void PlayerMenuStopMonitor(void){
+    [PlayerMenuMonitor invalidate];PlayerMenuMonitor=nil;
+}
+static void PlayerMenuStartMonitor(void){
+    if(PlayerMenuMonitor||!PlayerMenuRoot.window||!PlayerMenuRoot.window.isKeyWindow||
+       PlayerMenuRoot.window.windowScene.activationState!=UISceneActivationStateForegroundActive)return;
+    PlayerMenuMonitor=[NSTimer timerWithTimeInterval:.4 repeats:YES block:^(NSTimer *timer){
+        UIView *root=PlayerMenuRoot;
+        if(!root.window||!root.window.isKeyWindow||root.window.windowScene.activationState!=UISceneActivationStateForegroundActive){
+            PlayerMenuUnmount(NO);PlayerMenuStopMonitor();return;
+        }
+        PlayerMenuReconcile(root);
+    }];
+    PlayerMenuMonitor.tolerance=.05;
+    [NSRunLoop.mainRunLoop addTimer:PlayerMenuMonitor forMode:NSRunLoopCommonModes];
+}
 static void PlayerMenuAppeared(UIView *root){
-    if(PlayerMenuRoot==root)return;
-    PlayerMenuUnmount(NO);PlayerMenuRoot=root;SlotNextAttempt=0;
+    if(PlayerMenuRoot!=root){
+        PlayerMenuUnmount(NO);PlayerMenuStopMonitor();PlayerMenuRoot=root;
+    }
+    PlayerMenuStartMonitor();
 }
 static void PlayerMenuDisappeared(UIView *root){
     if(root!=PlayerMenuRoot)return;
-    PlayerMenuRoot=nil;PlayerMenuLastReason=@"player-disappeared";PlayerMenuUnmount(NO);
+    PlayerMenuRoot=nil;PlayerMenuLastReason=@"player-disappeared";PlayerMenuUnmount(NO);PlayerMenuStopMonitor();
 }
 void YMCNativeGlassSetPlayerMenuHandlers(BOOL (^ready)(UIWindowScene *),void (^open)(UIWindowScene *),void (^changed)(void)){
     PlayerMenuReady=[ready copy];PlayerMenuOpen=[open copy];PlayerMenuChanged=[changed copy];
 }
 void YMCNativeGlassRefreshPlayerMenu(void){
-    UIView *root=PlayerMenuRoot;if(root&&NSThread.isMainThread)PlayerMenuReconcile(root);
+    UIView *root=PlayerMenuRoot;if(root&&NSThread.isMainThread){PlayerMenuStartMonitor();PlayerMenuReconcile(root);}
 }
 
 // Manual 15-second diagnostic only. Reads the selected app's own visible
@@ -1361,7 +1401,7 @@ static void PlayerMenuDiagnosticCapture(void){
         if(wash.badge)badge=state;
         if(wash.rim)rim=state;
     }
-    [line appendFormat:@"slot=%@ badge=%@ miniRim=%@\n",PlayerMenuMountGeometry(PlayerMenuMount)?@"hit-9":@"fallback",badge,rim];
+    [line appendFormat:@"slot=%@ badge=%@ miniRim=%@\n",PlayerMenuMountGeometry(PlayerMenuMount,NO)?@"hit-9":@"fallback",badge,rim];
     if(!w){[line appendString:@"normal app window unavailable\n"];[PlayerMenuSnapshots addObject:line];return;}
     NSMutableOrderedSet<NSString *> *controllers=[NSMutableOrderedSet new],*known=[NSMutableOrderedSet new],*lower=[NSMutableOrderedSet new];
     NSUInteger cv=32,vb=700,hosting=0;
@@ -1455,10 +1495,10 @@ void YMCNativeGlassInstall(void (^logger)(NSString *)){
             if(PlayerMenuRoot.window==event.object)YMCNativeGlassRefreshPlayerMenu();
         }];
         [menuNC addObserverForName:UIWindowDidResignKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
-            if(PlayerMenuRoot.window==event.object)PlayerMenuUnmount(NO);
+            if(PlayerMenuRoot.window==event.object){PlayerMenuUnmount(NO);PlayerMenuStopMonitor();}
         }];
         [menuNC addObserverForName:UISceneWillDeactivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
-            if(PlayerMenuRoot.window.windowScene==event.object)PlayerMenuUnmount(NO);
+            if(PlayerMenuRoot.window.windowScene==event.object){PlayerMenuUnmount(NO);PlayerMenuStopMonitor();}
         }];
         [menuNC addObserverForName:UISceneDidActivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event){
             if(PlayerMenuRoot.window.windowScene==event.object)YMCNativeGlassRefreshPlayerMenu();

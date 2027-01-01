@@ -467,7 +467,7 @@ static void UpdatePillPulse(YMCSheetStatus k,BOOL compact) {
 
 static void LayoutPill(void) {
     if (!gPill || !gRoot) return;
-    if(!gPillDragging)gPillHost.hidden=YMCNativeGlassPlayerMenuButton(gWindow.windowScene)!=nil;
+    if(!gPillDragging)gPillHost.hidden=gSheetOpen||gSheetTransitionPending||YMCNativeGlassPlayerMenuButton(gWindow.windowScene)!=nil;
     NSString *word; YMCSheetStatus k=StatusKind(&word);
     gDot.backgroundColor = KindDot(k);
     UpdateCompactPillSymbol(k);
@@ -904,6 +904,7 @@ static BOOL FinishSheetTransition(uint64_t generation,BOOL open,BOOL finished) {
         SchedulePillCollapse();
     }
     UpdateAuraAppearance();
+    YMCNativeGlassRefreshPlayerMenu();LayoutPill();
     UIView *focus=UnderlyingFocusTarget();
     if(focus&&UIAccessibilityIsVoiceOverRunning())UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,focus);
     return YES;
@@ -933,6 +934,7 @@ static void SetSheetOpen(BOOL open) {
         gPillHost.accessibilityElementsHidden=YES;
         gSheet.accessibilityViewIsModal=YES;
         gSheetOpen=YES;
+        LayoutPill();YMCNativeGlassRefreshPlayerMenu();
         void (^show)(void)=^{gScrim.alpha=1;LayoutSheet();};
         void (^done)(BOOL)=^(BOOL finished){FinishSheetTransition(generation,YES,finished);};
         if(reduce){show();done(YES);}
@@ -1697,7 +1699,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
     __weak YMCRoot *root = gRoot;
     __weak UIButton *origin = sender;
     uint64_t generation = gSheetTransitionGeneration;
-    if (sender == gAuraButtons[2]) {
+    if ([sender.accessibilityIdentifier isEqualToString:@"ymc.menu.soundcloud"]) {
         UITextField *query = Field(@"", @"Запрос для SoundCloud", @"Название или исполнитель", UIKeyboardTypeDefault);
         __block uint64_t serial = 0;
         __block BOOL used = NO;
@@ -1734,8 +1736,7 @@ static UIStackView *FieldStack(NSArray<UITextField *> *fields) {
             UIAccessibilityIsVoiceOverRunning() && VisibleSheetFocus(origin))
             UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, origin);
     };
-    if (sender == gAuraButtons[0]) YMCOpenCoverSettings(gRoot, done);
-    else YMCOpenFileEqualizer(gRoot, nil, nil, done);
+    YMCOpenCoverSettings(gRoot, done);
 }
 
 - (void)lyricsSource:(UIButton *)sender {
@@ -2525,23 +2526,20 @@ static void BuildUI(UIWindowScene *scene) {
     for(UIStackView *pair in gSettingsPairs)
         for(UIView *button in pair.arrangedSubviews)button.isAccessibilityElement=YES;
     gSettingsAuthor.isAccessibilityElement=YES;gSettingsChannel.isAccessibilityElement=YES;
-    M3Button *artButton = [M3Button button:@"Живая обложка" style:M3ButtonTonal symbol:@"photo"];
-    M3Button *eqButton = [M3Button button:@"Эквалайзер файла" style:M3ButtonTonal symbol:@"slider.horizontal.3"];
+    M3Button *artButton = [M3Button button:@"Своя обложка меню" style:M3ButtonTonal symbol:@"photo"];
     M3Button *cloudButton = [M3Button button:@"Поиск в SoundCloud" style:M3ButtonOutlined symbol:@"arrow.up.right"];
     artButton.accessibilityIdentifier = @"ymc.menu.cover";
-    eqButton.accessibilityIdentifier = @"ymc.menu.eq";
     cloudButton.accessibilityIdentifier = @"ymc.menu.soundcloud";
     artButton.accessibilityHint = @"Выбрать своё изображение, движение и акценты меню";
-    eqButton.accessibilityHint = @"Создать отдельную WAV-копию своего аудиофайла";
     cloudButton.accessibilityHint = @"Запрос отправится только после подтверждения";
-    gAuraButtons = @[artButton,eqButton,cloudButton];
+    gAuraButtons = @[artButton,cloudButton];
     for (M3Button *button in gAuraButtons) {
         button.isAccessibilityElement = YES;
         [button addTarget:act action:@selector(openAura:) forControlEvents:UIControlEventTouchUpInside];
     }
     [appearanceRows insertObject:artButton atIndex:0];
     UIView *playerCard=GlassGroup(playerRows);
-    UIView *dataCard=GlassGroup(@[eqButton,hist,rowPair2,rowPair3,logb]);
+    UIView *dataCard=GlassGroup(@[hist,rowPair2,rowPair3,logb]);
     UIView *quickCard=GlassGroup(@[rowPair1,gRefreshNotice,cloudButton]);
     UIView *appearanceCard=GlassGroup(appearanceRows);
     UILabel *backupHint=M3SettingsLabel(@"bodySmall",@"onSurfaceVariant",@"Код хранит только прозрачность и положение капсулы. Подходит для переноса между устройствами.");
@@ -2639,7 +2637,7 @@ void YMCUIStart(BOOL safeMode) {
     gSafeMode = safeMode;
     if (!safeMode) {
         YMCNativeGlassSetPlayerMenuHandlers(^BOOL(UIWindowScene *scene){
-            return scene&&!gSafeMode&&gWindow&&gWindow.windowScene==scene&&!gWindow.hidden&&gSheet&&gPillHost;
+            return scene&&!gSafeMode&&gWindow&&gWindow.windowScene==scene&&!gWindow.hidden&&gSheet&&gPillHost&&!gDlg&&!gRoot.presentedViewController;
         },^(UIWindowScene *scene){
             if(scene&&gWindow.windowScene==scene&&gSheet&&!gDlg&&!gRoot.presentedViewController)SetSheetOpen(YES);
         },^{ LayoutPill(); });

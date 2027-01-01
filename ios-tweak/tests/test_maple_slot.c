@@ -26,6 +26,18 @@ int main(void) {
     assert(!YMCPlayerSlot(393,852,59,34,true,true,true,&r));
     for(unsigned bits=0;bits<16;bits++)for(unsigned hits=0;hits<=9;hits++)
         assert(YMCSlotReady(bits&1,bits&2,bits&4,bits&8,hits)==(bits==15 && hits==9));
+    YMCSlotStability stable={0};
+    assert(!YMCSlotClearForMount(&stable,0,true));
+    assert(!YMCSlotClearForMount(&stable,.2,true));
+    assert(!YMCSlotClearForMount(&stable,.3,false));
+    assert(!YMCSlotClearForMount(&stable,.4,true));
+    assert(!YMCSlotClearForMount(&stable,.8,true));
+    assert(YMCSlotClearForMount(&stable,.86,true));
+    assert(!YMCSlotClearForMount(&stable,.9,false));
+    assert(!YMCSlotClearForMount(&stable,1.0,true));
+    assert(!YMCSlotClearForMount(&stable,.5,true)); // clock reset
+    assert(YMCSlotClearForMount(&stable,1.0,true));
+    assert(!YMCSlotClearForMount(&stable,NAN,true));
     YMCAuraMotionState s={true,true,true,true,true,false,false,false};
     assert(YMCAuraPlayback(s,1)==YMCWashMoving);
     s.reduceMotion=true;assert(YMCAuraPlayback(s,1)==YMCWashStill);
@@ -33,5 +45,5 @@ int main(void) {
     s.consent=false;assert(YMCAuraPlayback(s,1)==YMCWashNone);
     // Worst case for white text over the badge at 36% tint.
     assert(1.05/(.05+YMCAuraLinear(.065*.64+.36))>=4.5);
-    puts("PASS 8 portrait layouts, 12 fallback cases, 160 hit/owner states, motion and contrast");
+    puts("PASS 8 portrait layouts, 12 fallback cases, 160 hit/owner states, stability transitions, motion and contrast");
 }

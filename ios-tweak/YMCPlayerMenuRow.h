@@ -61,3 +61,15 @@ static inline bool YMCPlayerSlot(double w,double h,double safeTop,double safeBot
 static inline bool YMCSlotReady(bool owner,bool scene,bool visible,bool enabled,unsigned hits) {
     return owner && scene && visible && enabled && hits==9;
 }
+
+// Separate safe mounting from playback transitions. A briefly available slot
+// does not switch the user's control to a new location.
+typedef struct { double since; bool observing; } YMCSlotStability;
+static inline bool YMCSlotClearForMount(YMCSlotStability *state, double now, bool clear) {
+    if (!state || !isfinite(now)) return false;
+    if (!clear) { state->observing=false; return false; }
+    if (!state->observing || now<state->since) {
+        state->observing=true; state->since=now; return false;
+    }
+    return now-state->since>=.45;
+}

@@ -51,13 +51,14 @@ static UIImage *Artwork(void){
 @property(nonatomic,strong) MapleFixture *player;
 @property(nonatomic) NSUInteger opened;
 @property(nonatomic) BOOL fallback;
+@property(nonatomic) NSUInteger placementChanges;
 @property(nonatomic,strong) UIButton *blocker;
 @end
 @implementation MapleFixtureScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options{
     self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];self.fallback=YES;
     __weak MapleFixtureScene *weak=self;
-    YMCNativeGlassSetPlayerMenuHandlers(^BOOL(UIWindowScene *s){return s&&s==weak.window.windowScene;},^(UIWindowScene *s){Require(s==weak.window.windowScene,@"menu scene mismatch");weak.opened++;},^{MapleFixtureScene *s=weak;s.fallback=YMCNativeGlassPlayerMenuButton(s.window.windowScene)==nil;});
+    YMCNativeGlassSetPlayerMenuHandlers(^BOOL(UIWindowScene *s){return s&&s==weak.window.windowScene;},^(UIWindowScene *s){Require(s==weak.window.windowScene,@"menu scene mismatch");weak.opened++;},^{MapleFixtureScene *s=weak;BOOL next=YMCNativeGlassPlayerMenuButton(s.window.windowScene)==nil;if(next!=s.fallback)s.placementChanges++;s.fallback=next;});
     YMCNativeGlassInstall(^(NSString *m){NSLog(@"fixture: %@",m);});
     YMCSetNativeGlassEnabled(YES);
     self.player=[PlayerClass new];self.window.rootViewController=self.player;[self.window makeKeyAndVisible];
@@ -74,13 +75,41 @@ static UIImage *Artwork(void){
     Require(self.player.nativeTaps==6,@"neighbor native actions changed");
     NSUInteger rims=0; CAGradientLayer *rim=nil; for(UIView *v in self.player.mini.subviews){if([v.layer isKindOfClass:CAGradientLayer.class]&&v.layer.mask&&!v.userInteractionEnabled){rims++;rim=(CAGradientLayer *)v.layer;}}
     Require(rims==1,@"mini rim did not attach to existing glass"); if([MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo[MPMediaItemPropertyArtwork] isKindOfClass:MPMediaItemArtwork.class])Require(rim.colors.count==3,@"synthetic current artwork did not tint mini rim");
-    self.blocker=[UIButton buttonWithType:UIButtonTypeSystem];self.blocker.frame=b.frame;[self.blocker setTitle:@"occupied" forState:UIControlStateNormal];[self.player.view addSubview:self.blocker];
-    Later(1,^{Require([self mounted]==nil&&self.fallback,@"fallback missing when slot was occupied");[self.blocker removeFromSuperview];Later(1,^{YMCNativeGlassRefreshPlayerMenu();Later(.5,^{[self checkRestored];});});});
+    NSUInteger changes=self.placementChanges;
+    // Simulate transient host artwork/background siblings and track updates:
+    // neither a noninteracting sibling nor a transparent full-root canvas
+    // should cause a visible move to the old floating control.
+    UIView *artwork=[[UIView alloc]initWithFrame:self.player.view.bounds];artwork.userInteractionEnabled=NO;[self.player.view addSubview:artwork];
+    Later(.6,^{
+        Require([self mounted]==b&&!self.fallback&&self.placementChanges==changes,@"harmless host sibling caused placement flicker");
+        [artwork removeFromSuperview];
+        UIView *canvas=[[UIView alloc]initWithFrame:self.player.view.bounds];canvas.backgroundColor=UIColor.clearColor;
+        [self.player.view addSubview:canvas];
+        Later(.6,^{
+            Require([self mounted]==b&&!self.fallback&&self.placementChanges==changes,@"safe canvas replacement caused placement flicker");
+            [canvas removeFromSuperview];
+            for(UIButton *n in self.player.nativeButtons){
+                CGPoint point=[n convertPoint:CGPointMake(n.bounds.size.width/2,n.bounds.size.height/2) toView:self.window];
+                UIView *hit=[self.window hitTest:point withEvent:nil];
+                Require(hit==n||[hit isDescendantOfView:n],@"native neighbor lost hit after replacement canvas");
+            }
+            [b sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];Require(self.opened==2,@"button action failed after artwork update");
+            self.blocker=[UIButton buttonWithType:UIButtonTypeSystem];self.blocker.frame=b.frame;[self.blocker setTitle:@"occupied" forState:UIControlStateNormal];
+            // Detect an occupied slot *under* the existing button, not just
+            // a view added above it. The original host action wins.
+            [self.player.view insertSubview:self.blocker belowSubview:b];
+            Later(.8,^{
+                Require([self mounted]==nil&&self.fallback,@"fallback missing for occupied underlying slot");
+                [self.blocker removeFromSuperview];
+                Later(1.6,^{[self checkRestored];}); // no manual layout/reload
+            });
+        });
+    });
 }
 - (void)checkRestored{
     UIButton *b=[self mounted];Require(b!=nil&&!self.fallback,@"button failed to restore once slot cleared");
     UIViewController *outside=[UIViewController new];outside.view.backgroundColor=UIColor.systemBackgroundColor;outside.modalPresentationStyle=UIModalPresentationFullScreen;
-    [self.player presentViewController:outside animated:NO completion:^{Later(.7,^{Require([self mounted]==nil&&self.fallback,@"floating fallback missing outside player");[outside dismissViewControllerAnimated:NO completion:^{Later(1.3,^{Require([self mounted]!=nil&&!self.fallback,@"fixed button did not return after reopening");Receipt(@"PASS real UIKit fixture: center, primary action, six neighbor hits/actions, existing mini rim, occupied slot fallback, leave/reopen (synthetic screen only)");});}];});}];
+    [self.player presentViewController:outside animated:NO completion:^{Later(.7,^{Require([self mounted]==nil&&self.fallback,@"floating fallback missing outside player");[outside dismissViewControllerAnimated:NO completion:^{Later(1.3,^{Require([self mounted]!=nil&&!self.fallback,@"fixed button did not return after reopening");Receipt(@"PASS real UIKit fixture: center, primary action, six neighbor hits/actions, mini rim, stable host sibling/canvas changes, blocked underlying slot, autonomous remount, leave/reopen (synthetic screen only)");});}];});}];
 }
 @end
 @interface MapleFixtureApp : UIResponder<UIApplicationDelegate>@end
