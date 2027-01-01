@@ -43,3 +43,21 @@ static inline bool YMCMenuRowSymmetric(const YMCMenuRect arranged[4]) {
     }
     return true;
 }
+
+// Maple 823: measured portrait gap, not a general layout heuristic.
+// Keep the whole hit rectangle inside the gap. Never expand into Play or the row.
+static inline bool YMCPlayerSlot(double w,double h,double safeTop,double safeBottom,
+                                 bool maple823,bool fullscreen,bool largeText,YMCMenuRect *out) {
+    if(!out || !maple823 || !fullscreen || largeText ||
+       !isfinite(w)||!isfinite(h)||!isfinite(safeTop)||!isfinite(safeBottom)||
+       w<360||w>460||h<800||h>1000||w/h<.457||w/h>.465||
+       safeTop<0||safeBottom<0)return false;
+    double height=fmin(34,floor(.04*h)-4);
+    double y=.79*h-height/2;
+    if(height<28||y<safeTop||y+height>h-safeBottom)return false;
+    *out=(YMCMenuRect){w/2-43,y,86,height};
+    return true;
+}
+static inline bool YMCSlotReady(bool owner,bool scene,bool visible,bool enabled,unsigned hits) {
+    return owner && scene && visible && enabled && hits==9;
+}
