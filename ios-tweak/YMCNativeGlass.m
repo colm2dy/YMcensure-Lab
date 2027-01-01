@@ -1284,7 +1284,7 @@ static void PlayerMenuDiagnosticControllers(UIViewController *vc,UIWindow *w,NSU
         if(f.size.width>=.65*w.bounds.size.width&&f.size.height>=.55*w.bounds.size.height&&CGRectIntersectsRect(f,w.bounds)&&lines.count<12)
             [lines addObject:[NSString stringWithFormat:@"%@ [%@]",PlayerMenuDiagnosticClass(vc),PlayerMenuDiagnosticFrame(v,w)]];
     }
-    for(UIViewController *child in vc.children){if(!*budget)break;PlayerMenuDiagnosticControllers(child,w,depth+1,budget,lines);}
+    for(UIViewController *child in vc.childViewControllers){if(!*budget)break;PlayerMenuDiagnosticControllers(child,w,depth+1,budget,lines);}
     if(vc.presentedViewController&&*budget)PlayerMenuDiagnosticControllers(vc.presentedViewController,w,depth+1,budget,lines);
 }
 static void PlayerMenuDiagnosticViews(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,NSMutableOrderedSet<NSString *> *known,NSMutableOrderedSet<NSString *> *lower,NSUInteger *hosting){
