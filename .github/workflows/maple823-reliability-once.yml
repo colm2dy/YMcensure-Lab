@@ -1,0 +1,52 @@
+name: Maple823 lyrics latency and recovery verification (one time)
+on:
+  push:
+    branches: [bro/maple823-autosources-20270101]
+    paths: ['.github/workflows/maple823-reliability-once.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            ios-tweak
+      - name: HTTP guard, lookup cancellation and player recovery tests
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/maple823-reliability-once.yml"
+          test "$(git hash-object ios-tweak/YMCNativeCover.m)" = "c54b9170f6d5f4c3bca84806a7df769870cde444"
+          test "$(git hash-object ios-tweak/YMCNativeGlass.m)" = "0ff807a4e6d5ef14de6601726814a76004e130b5"
+          mkdir -p ios-tweak/build
+          cc -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_lyrics_guard.c -o /tmp/ymc-guard
+          /tmp/ymc-guard | tee ios-tweak/build/guard-result.txt
+          grep -F 'PASS lyrics guard:' ios-tweak/build/guard-result.txt
+          bash ios-tweak/tests/test-lrclib.sh | tee ios-tweak/build/lrclib-result.txt
+          grep -F 'PASS LRCLIB native mocked fixture:' ios-tweak/build/lrclib-result.txt
+          bash ios-tweak/tests/test-now-lyrics.sh --native-only | tee ios-tweak/build/now-lyrics-result.txt
+          grep -F 'metadata-only fallback without host ID' ios-tweak/build/now-lyrics-result.txt
+          grep -F 'lookup before timing' ios-tweak/build/now-lyrics-result.txt
+          grep -F 'obsolete lookup cancellation' ios-tweak/build/lrclib-result.txt
+      - name: Build own ARM64 dylib
+        run: |
+          set -euo pipefail
+          bash ios-tweak/build.sh
+          file ios-tweak/YMcensure.dylib
+          test "$(lipo -archs ios-tweak/YMcensure.dylib)" = arm64
+          otool -D ios-tweak/YMcensure.dylib | grep -Fx '@executable_path/YMcensure.dylib'
+          shasum -a 256 ios-tweak/YMcensure.dylib
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Maple823-LyricsReliability-own-code
+          path: |
+            ios-tweak/YMcensure.dylib
+            ios-tweak/build/lrclib-result.txt
+            ios-tweak/build/now-lyrics-result.txt
+            ios-tweak/build/guard-result.txt
+          if-no-files-found: error
+          retention-days: 1
