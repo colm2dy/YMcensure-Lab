@@ -167,7 +167,7 @@ static UIView *ActivePlayerRootForView(UIView *view){
 typedef NS_ENUM(NSUInteger,YMCGlassOutcome){
     YMCGlassOutcomeOutsideScope,YMCGlassOutcomeSize,YMCGlassOutcomeDisabled,YMCGlassOutcomeAncestor,
     YMCGlassOutcomeAlreadyNative,YMCGlassOutcomeRetained,YMCGlassOutcomeUnknownShape,YMCGlassOutcomeCustom,
-    YMCGlassOutcomeNoForeground,YMCGlassOutcomeConfigured,YMCGlassOutcomeExistingMaterial,YMCGlassOutcomeForeground,YMCGlassOutcomeHostChanged
+    YMCGlassOutcomeNoForeground,YMCGlassOutcomeConfigured,YMCGlassOutcomeExistingMaterial,YMCGlassOutcomeForeground,YMCGlassOutcomeHostChanged,YMCGlassOutcomeMiniHostOwned
 };
 static CFTimeInterval DiagDeadline;
 static BOOL DiagStarted;
@@ -181,7 +181,7 @@ static NSUInteger DiagScans,DiagPlayerScans,DiagBudgetStops,DiagDepthStops,DiagA
 static NSString *OutcomeName(YMCGlassOutcome outcome){
     static NSArray<NSString *> *names;static dispatch_once_t once;
     dispatch_once(&once,^{names=@[@"outside-player",@"size",@"disabled",@"ancestor-lens",@"native-existing",@"retained",
-        @"unknown-shape",@"custom-background",@"no-foreground",@"applied-config",@"applied-blur",@"applied-foreground",@"host-changed"];});
+        @"unknown-shape",@"custom-background",@"no-foreground",@"applied-config",@"applied-blur",@"applied-foreground",@"host-changed",@"mini-host-owned"];});
     return names[outcome];
 }
 BOOL YMCNativeGlassDiagnosticsRunning(void){
@@ -777,11 +777,7 @@ static BOOL ConfigGeometryOwned(UIButton *button,YMCGlassState *state) {
         fabs(config.background.cornerRadius-state.configuredBackgroundRadius)<.01&&
         fabs(button.layer.cornerRadius-state.configuredLayerRadius)<.01;
 }
-static char kMiniRim;
-static NSHashTable<UIView *> *RimOwners;
-static void MiniRim(UIView *v,BOOL show);
 static void Restore(UIView *v){
-    if(objc_getAssociatedObject(v,&kMiniRim))MiniRim(v,NO);
     YMCGlassState *s=objc_getAssociatedObject(v,&kStyleState);if(!s)return;
     if(s.configuredButton&&[v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
@@ -838,9 +834,6 @@ static void Record(UIView *v,YMCGlassState *s,NSString *identifier,NSString *str
     if(![Logged containsObject:entry]){[Logged addObject:entry];if(Log)Log([@"native glass: " stringByAppendingString:entry]);}
 }
 // Only our passive color layer. No host image, player delegate or audio mutation.
-static UIView *RimContainer(UIView *v){
-    return [v isKindOfClass:UIVisualEffectView.class] ? ((UIVisualEffectView *)v).contentView : v;
-}
 static BOOL CapsuleHasMaterial(UIView *v){
     if([v isKindOfClass:UIVisualEffectView.class])return YES;
     if(@available(iOS 26.0,*)){
@@ -855,7 +848,7 @@ static BOOL CapsuleHasMaterial(UIView *v){
 @property(nonatomic,weak) UIView *owner;
 @property(nonatomic,strong) UIColor *painted;
 @property(nonatomic) BOOL flowing;
-@property(nonatomic) BOOL badge, rim;
+@property(nonatomic) BOOL badge;
 @end
 
 static NSHashTable<YMCPlaybackWash *> *Washes;
@@ -866,24 +859,13 @@ static BOOL DidSampleArtwork;
 
 @implementation YMCPlaybackWash
 + (Class)layerClass { return CAGradientLayer.class; }
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if(!self.rim)return;
-    CAShapeLayer *mask=(CAShapeLayer *)self.layer.mask;
-    [CATransaction begin];[CATransaction setDisableActions:YES];
-    mask.frame=self.bounds;
-    CGRect path=CGRectInset(self.bounds,1.75,1.75);
-    mask.path=CGRectIsEmpty(path)?NULL:[UIBezierPath bezierPathWithRoundedRect:path cornerRadius:path.size.height/2].CGPath;
-    [CATransaction commit];
-}
 - (BOOL)eligible {
     UIView *v=self.owner;
     if(!self.window || !v || ![self isDescendantOfView:v] ||
        self.window.windowScene.activationState!=UISceneActivationStateForegroundActive ||
        !NativeGlassAllowed() || UIAccessibilityDarkerSystemColorsEnabled()) return NO;
-    if(self.rim && (self.superview!=RimContainer(v) || !Fits(v,@"native_mini_player_capsule") || !CapsuleHasMaterial(v)))return NO;
     NSString *key=self.badge ? nil : Target(v);
-    if(!self.badge && ![key isEqual:@"native_mini_player_capsule"] && ![PlayerSettingIDs() containsObject:key ?: @""])return NO;
+    if(!self.badge && ![PlayerSettingIDs() containsObject:key ?: @""])return NO;
     for(UIView *a=self; a; a=a.superview) if(a.hidden || a.alpha<.05)return NO;
     return CGRectIntersectsRect([v convertRect:v.bounds toView:self.window], self.window.bounds);
 }
@@ -897,10 +879,10 @@ static BOOL DidSampleArtwork;
         g.colors=nil;
     } else {
         g.startPoint=CGPointMake(0,.2); g.endPoint=CGPointMake(1,.8);
-        CGFloat edge=self.rim ? .97 : (self.badge ? .36 : .17);
+        CGFloat edge=self.badge ? .36 : .17;
         g.colors=@[(id)[accent colorWithAlphaComponent:edge].CGColor,
-                   (id)[accent colorWithAlphaComponent:(self.rim ? .36 : .025)].CGColor,
-                   (id)[accent colorWithAlphaComponent:(self.rim ? .84 : (self.badge ? .32 : .12))].CGColor];
+                   (id)[accent colorWithAlphaComponent:.025].CGColor,
+                   (id)[accent colorWithAlphaComponent:(self.badge ? .32 : .12)].CGColor];
         g.locations=@[@0,@0.5,@1];
     }
     if(!accent || !moving) [g removeAnimationForKey:@"ymc.flow"];
@@ -974,34 +956,6 @@ static BOOL DidSampleArtwork;
 }
 @end
 
-// Overlay just the inner rim of the existing mini capsule. No second effect,
-// no replacement of the glass and no changes to foreground or target geometry.
-static void MiniRim(UIView *v,BOOL show){
-    YMCPlaybackWash *rim=objc_getAssociatedObject(v,&kMiniRim);
-    UIView *container=RimContainer(v);
-    if(!show || !NativeGlassAllowed() || UIAccessibilityDarkerSystemColorsEnabled()){
-        if(rim.superview==container || [rim isDescendantOfView:v])[rim removeFromSuperview];
-        objc_setAssociatedObject(v,&kMiniRim,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [RimOwners removeObject:v];
-        return;
-    }
-    if(!rim){
-        rim=[[YMCPlaybackWash alloc]initWithFrame:v.bounds];
-        rim.rim=YES;rim.owner=v;rim.userInteractionEnabled=NO;rim.accessibilityElementsHidden=YES;
-        rim.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-        CAShapeLayer *mask=[CAShapeLayer layer];
-        mask.fillColor=UIColor.clearColor.CGColor;mask.strokeColor=UIColor.whiteColor.CGColor;
-        mask.lineWidth=2.5;rim.layer.mask=mask;
-        objc_setAssociatedObject(v,&kMiniRim,rim,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if(!RimOwners)RimOwners=[NSHashTable weakObjectsHashTable];
-        [RimOwners addObject:v];
-    }
-    if(!rim.superview)[container addSubview:rim];
-    if(rim.superview!=container)return;
-    if(!CGRectEqualToRect(rim.frame,container.bounds))rim.frame=container.bounds;
-    if(container.subviews.lastObject!=rim)[container bringSubviewToFront:rim];
-}
-
 static UIVisualEffectView *MaterialFor(UIView *v,UIGlassEffect *glass,CGFloat radius,BOOL capsule) API_AVAILABLE(ios(26.0)){
     UIVisualEffectView *material=[[UIVisualEffectView alloc]initWithEffect:glass];
     material.frame=v.bounds;
@@ -1010,7 +964,7 @@ static UIVisualEffectView *MaterialFor(UIView *v,UIGlassEffect *glass,CGFloat ra
     material.layer.cornerCurve=capsule?kCACornerCurveCircular:kCACornerCurveContinuous;
     material.clipsToBounds=YES;material.userInteractionEnabled=NO;material.accessibilityElementsHidden=YES;
     NSString *scope=Target(v);
-    if([scope isEqual:@"native_mini_player_capsule"] || [PlayerSettingIDs() containsObject:scope ?: @""]){
+    if([PlayerSettingIDs() containsObject:scope ?: @""]){
         YMCPlaybackWash *wash=[[YMCPlaybackWash alloc] initWithFrame:material.contentView.bounds];
         wash.owner=v; wash.userInteractionEnabled=NO; wash.accessibilityElementsHidden=YES;
         wash.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
@@ -1026,6 +980,15 @@ static void YMCStyleNativeControl(UIView *v){
             if(YMCNativeGlassDiagnosticsRunning()&&[PlayerSettingIDs() containsObject:v.accessibilityIdentifier?:@""])
                 NoteOutcome(v.accessibilityIdentifier,YMCGlassOutcomeOutsideScope);
             Restore(v);return;
+        }
+        // A mini-player carousel can retain adjacent, clipped or recycled capsules.
+        // Leave every native capsule's material and outline to Maple, even when
+        // its native glass is temporarily absent during a track transition.
+        // Do not paint another rim or synthesize another glass backplate.
+        if([identifier isEqual:@"native_mini_player_capsule"]){
+            Restore(v);
+            NoteOutcome(identifier,CapsuleHasMaterial(v)?YMCGlassOutcomeAlreadyNative:YMCGlassOutcomeMiniHostOwned);
+            return;
         }
         // Preserve the original player controls when Increase Contrast is on.
         // Use only the existing scoped player allowlist and the owned style state.
@@ -1046,7 +1009,6 @@ static void YMCStyleNativeControl(UIView *v){
                 if(state.added.superview!=v){NoteOutcome(identifier,YMCGlassOutcomeHostChanged);Restore(v);return;}
                 if(ExistingGlass(v,state.added,0)){
                     NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);Restore(v);
-                    if([identifier isEqual:@"native_mini_player_capsule"])MiniRim(v,YES);
                     return;
                 }
                 if(state.configuredButton){
@@ -1074,12 +1036,9 @@ static void YMCStyleNativeControl(UIView *v){
             // Host supplied a new appearance; never restore a stale configuration.
             Restore(v);
         }
-        BOOL mini=[identifier isEqual:@"native_mini_player_capsule"];
-        if(mini ? CapsuleHasMaterial(v) : ExistingGlass(v,nil,0)){
-            if(mini)MiniRim(v,YES);
+        if(ExistingGlass(v,nil,0)){
             NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);return;
         }
-        if(objc_getAssociatedObject(v,&kMiniRim))MiniRim(v,NO);
         if([v isKindOfClass:UIButton.class]){
             UIButton *b=(UIButton *)v;UIButtonConfiguration *configuration=b.configuration;
             if(configuration&&[configuration.background.visualEffect isKindOfClass:UIGlassEffect.class]){NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative);return;}
@@ -1201,11 +1160,9 @@ static void RefreshNativeGlass(void){
     if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{RefreshNativeGlass();});return;}
     if(!NativeGlassAllowed()){
         if(BackgroundProbeActive)BackgroundProbeEnd(@"Системные параметры или стекло изменены.");
-        for(UIView *v in RimOwners.allObjects)MiniRim(v,NO);
         for(UIView *v in Styled.allObjects)Restore(v);
         return;
     }
-    for(UIView *v in RimOwners.allObjects)YMCStyleNativeControl(v);
     for(UIView *v in Styled.allObjects)YMCStyleNativeControl(v);
     for(UIView *root in KnownRoots.allObjects)if(root.window)YMCNativeGlassStyleTree(root);
 }
@@ -1503,13 +1460,12 @@ static void PlayerMenuDiagnosticCapture(void){
     NSDictionary *np=MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
     id rate=np[MPNowPlayingInfoPropertyPlaybackRate];NSString *speed=[rate isKindOfClass:NSNumber.class]?([rate doubleValue]>0?@"positive":@"zero"):@"missing";
     NSMutableString *line=[NSMutableString stringWithFormat:@"root=%@ mount=%@ reason=%@; NowPlaying=%@ artwork=%@ rate=%@\n",PlayerMenuDiagnosticClass(PlayerMenuRoot),PlayerMenuMount.verified?@"yes":@"no",PlayerMenuLastReason?:@"no-recognized-player-layout",np.count?@"yes":@"no",[np[MPMediaItemPropertyArtwork] isKindOfClass:MPMediaItemArtwork.class]?@"yes":@"no",speed];
-    NSString *badge=@"none", *rim=@"none";
+    NSString *badge=@"none";
     for(YMCPlaybackWash *wash in Washes.allObjects){
         NSString *state= !wash.eligible ? @"inactive" : !wash.painted ? @"neutral" : wash.flowing ? @"moving" : @"still";
         if(wash.badge)badge=state;
-        if(wash.rim)rim=state;
     }
-    [line appendFormat:@"slot=%@ badge=%@ miniRim=%@\n",PlayerMenuMountGeometry(PlayerMenuMount,NO)?@"hit-9":@"fallback",badge,rim];
+    [line appendFormat:@"slot=%@ badge=%@ miniRim=host-owned\n",PlayerMenuMountGeometry(PlayerMenuMount,NO)?@"hit-9":@"fallback",badge];
     if(!w){[line appendString:@"normal app window unavailable\n"];[PlayerMenuSnapshots addObject:line];return;}
     NSMutableOrderedSet<NSString *> *controllers=[NSMutableOrderedSet new],*known=[NSMutableOrderedSet new],*lower=[NSMutableOrderedSet new];
     NSUInteger cv=32,vb=700,hosting=0;

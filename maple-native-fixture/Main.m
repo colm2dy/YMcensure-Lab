@@ -36,7 +36,8 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
 }
 @interface MapleFixture : UIViewController
 @property(nonatomic,strong) NSArray<UIButton *> *nativeButtons;
-@property(nonatomic,strong) UIView *mini;
+@property(nonatomic,strong) NSArray<UIView *> *carouselCapsules;
+@property(nonatomic,strong) NSArray<UIView *> *carouselBackplates;
 @property(nonatomic,strong) UIView *cover;
 @property(nonatomic) NSUInteger nativeTaps;
 @end
@@ -50,7 +51,17 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
     NSMutableArray *buttons=[NSMutableArray new];
     for(NSString *title in titles){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:title forState:UIControlStateNormal];[b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];b.backgroundColor=[UIColor colorWithWhite:1 alpha:.12];b.layer.cornerRadius=20;[b addTarget:self action:@selector(nativeTap:) forControlEvents:UIControlEventPrimaryActionTriggered];[self.view addSubview:b];[buttons addObject:b];}
     self.nativeButtons=buttons;
-    self.mini=[MiniClass new];UIVisualEffectView *glass=[[UIVisualEffectView alloc]initWithEffect:[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular]];glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;glass.frame=self.mini.bounds;glass.userInteractionEnabled=NO;[self.mini addSubview:glass];[self.view addSubview:self.mini];
+    // A clipped carousel contains center plus retained neighboring capsules;
+    // a temporarily material-less reuse slot must not gain a mod backplate.
+    NSMutableArray *capsules=[NSMutableArray new],*backplates=[NSMutableArray new];
+    for(NSUInteger i=0;i<3;i++){
+        UIView *capsule=[MiniClass new];
+        UIView *backplate=i==2?[UIView new]:[[UIVisualEffectView alloc]initWithEffect:[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular]];
+        backplate.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;backplate.frame=capsule.bounds;backplate.userInteractionEnabled=NO;
+        [capsule addSubview:backplate];[self.view addSubview:capsule];
+        [capsules addObject:capsule];[backplates addObject:backplate];
+    }
+    self.carouselCapsules=capsules;self.carouselBackplates=backplates;
 }
 - (void)viewDidLayoutSubviews{
     [super viewDidLayoutSubviews];CGFloat w=self.view.bounds.size.width,h=self.view.bounds.size.height;
@@ -58,7 +69,8 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
         CGFloat width=i==1?60:56, height=i==1?60:44, y=(i<3?.734:.833)*h;
         self.nativeButtons[i].frame=CGRectMake(xs[i]*w-width/2,y-height/2,width,height);
     }
-    self.mini.frame=CGRectMake(28,h*.91,w-56,44);
+    CGFloat cw=w-56;
+    for(NSUInteger i=0;i<3;i++)self.carouselCapsules[i].frame=CGRectMake(28+((NSInteger)i-1)*(cw+8),h*.91,cw,44);
     CGFloat side=MIN(w*.76,h*.42);self.cover.frame=CGRectMake((w-side)/2,h*.14,side,side);
 }
 @end
@@ -125,14 +137,24 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
         });
     });
 }
+- (void)checkNativeMiniCarousel{
+    for(NSUInteger pass=0;pass<3;pass++){
+        YMCNativeGlassStyleTree(self.player.view);
+        for(NSUInteger i=0;i<3;i++){
+            UIView *capsule=self.player.carouselCapsules[i],*backplate=self.player.carouselBackplates[i];
+            Require(capsule.subviews.count==1&&capsule.subviews.firstObject==backplate,@"duplicate or replaced mini-player backplate");
+            Require(capsule.layer.mask==nil&&capsule.layer.borderWidth==0,@"mini-player custom rim");
+            Require(i==2||[((UIVisualEffectView *)backplate).effect isKindOfClass:UIGlassEffect.class],@"native mini-player glass replaced");
+        }
+    }
+}
 - (void)checkMounted{
     UIButton *b=[self mounted];Require(b!=nil,@"native fixed button did not mount in synthetic fullscreen fixture");Require(!self.fallback,@"floating fallback should hide only after verification");Require(b.superview==self.player.view,@"button not in actual fixture root");
     Require(fabs(CGRectGetMidX(b.frame)-CGRectGetMidX(self.player.view.bounds))<.5,@"not centered");
     [b sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];Require(self.opened==1,@"actual UIKit primary action did not open menu callback");
     for(UIButton *n in self.player.nativeButtons){CGPoint p=[n convertPoint:CGPointMake(n.bounds.size.width/2,n.bounds.size.height/2) toView:self.window];UIView *hit=[self.window hitTest:p withEvent:nil];Require(hit==n||[hit isDescendantOfView:n],@"native neighbor hit intercepted");[n sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];}
     Require(self.player.nativeTaps==6,@"neighbor native actions changed");
-    NSUInteger rims=0; CAGradientLayer *rim=nil; for(UIView *v in self.player.mini.subviews){if([v.layer isKindOfClass:CAGradientLayer.class]&&v.layer.mask&&!v.userInteractionEnabled){rims++;rim=(CAGradientLayer *)v.layer;}}
-    Require(rims==1,@"mini rim did not attach to existing glass"); if([MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo[MPMediaItemPropertyArtwork] isKindOfClass:MPMediaItemArtwork.class])Require(rim.colors.count==3,@"synthetic current artwork did not tint mini rim");
+    [self checkNativeMiniCarousel];
     NSUInteger changes=self.placementChanges;
     // Simulate transient host artwork/background siblings and track updates:
     // neither a noninteracting sibling nor a transparent full-root canvas
@@ -167,7 +189,7 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
 - (void)checkRestored{
     UIButton *b=[self mounted];Require(b!=nil&&!self.fallback,@"button failed to restore once slot cleared");
     UIViewController *outside=[UIViewController new];outside.view.backgroundColor=UIColor.systemBackgroundColor;outside.modalPresentationStyle=UIModalPresentationFullScreen;
-    [self.player presentViewController:outside animated:NO completion:^{Later(.7,^{Require([self mounted]==nil&&self.fallback,@"floating fallback missing outside player");Require(!YMCNativeCoverTestMountedOn(self.player.cover.layer),@"cover remained outside player");[outside dismissViewControllerAnimated:NO completion:^{Later(1.3,^{Require([self mounted]!=nil&&!self.fallback,@"fixed button did not return after reopening");Require(YMCNativeCoverTestMountedOn(self.player.cover.layer),@"cover did not return after reopening");Receipt(@"PASS real UIKit fixture: center, primary action, six neighbor hits/actions, mini rim, stable host sibling/canvas changes, blocked underlying slot, autonomous remount, leave/reopen; automatic native cover unique match, unchanged image/layout, ambiguous and stale rejection, pause/resume, reduce motion, leave/reopen (synthetic screen only)");});}];});}];
+    [self.player presentViewController:outside animated:NO completion:^{Later(.7,^{Require([self mounted]==nil&&self.fallback,@"floating fallback missing outside player");Require(!YMCNativeCoverTestMountedOn(self.player.cover.layer),@"cover remained outside player");[outside dismissViewControllerAnimated:NO completion:^{Later(1.3,^{Require([self mounted]!=nil&&!self.fallback,@"fixed button did not return after reopening");Require(YMCNativeCoverTestMountedOn(self.player.cover.layer),@"cover did not return after reopening");[self checkNativeMiniCarousel];Receipt(@"PASS real UIKit fixture: center, primary action, six neighbor hits/actions, native mini carousel no duplicate rim, stable host sibling/canvas changes, blocked underlying slot, autonomous remount, leave/reopen; automatic native cover unique match, unchanged image/layout, ambiguous and stale rejection, pause/resume, reduce motion, leave/reopen (synthetic screen only)");});}];});}];
 }
 @end
 @interface MapleFixtureApp : UIResponder<UIApplicationDelegate>@end

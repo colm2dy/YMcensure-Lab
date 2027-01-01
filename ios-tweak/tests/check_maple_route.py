@@ -21,7 +21,11 @@ assert 'root.subviews.lastObject==b' not in dock and 'NSRunLoopCommonModes' in d
 assert 'scroll.dragging||scroll.decelerating' in dock
 assert 'PlayerMenuMountGeometry' not in dock.split('UIView *YMCNativeGlassPlayerMenuButton',1)[1].split('static void PlayerMenuUnmount',1)[0]
 assert 'insertArrangedSubview' not in dock and 'UIStackView' not in dock and 'PlayerMenuFindAnchors' not in g
-ordered(g,'if(mini ? CapsuleHasMaterial(v)', 'if(mini)MiniRim(v,YES);','NoteOutcome(identifier,YMCGlassOutcomeAlreadyNative)')
-for marker in ['mask.fillColor=UIColor.clearColor','rim.userInteractionEnabled=NO','rim.accessibilityElementsHidden=YES','wash.badge=YES','UIAccessibilityDarkerSystemColorsEnabled()', 'UIAccessibilityIsReduceMotionEnabled()', 'NSProcessInfoThermalStateSerious','MPMediaItemPropertyArtwork']:
+style=g[g.index('static void YMCStyleNativeControl(UIView *v){'):g.index('static void Scan(')]
+ordered(style,'if([identifier isEqual:@"native_mini_player_capsule"])','Restore(v);','YMCGlassOutcomeMiniHostOwned','return;', 'if(!Fits(v,identifier))','MaterialFor(v,glass')
+assert all(marker not in g for marker in ('MiniRim(', 'RimOwners','kMiniRim','mask.lineWidth=2.5','self.rim'))
+material=g[g.index('static UIVisualEffectView *MaterialFor'):g.index('static void YMCStyleNativeControl(UIView *v){')]
+assert 'native_mini_player_capsule' not in material
+for marker in ['wash.badge=YES','UIAccessibilityDarkerSystemColorsEnabled()', 'UIAccessibilityIsReduceMotionEnabled()', 'NSProcessInfoThermalStateSerious','MPMediaItemPropertyArtwork']:
     assert marker in g,marker
-print('PASS static Maple appearance -> scoped root -> 9 hits -> menu action -> floating fallback, native mini rim and accessibility gates')
+print('PASS static Maple appearance -> scoped root -> 9 hits -> menu action -> floating fallback, native mini capsule host ownership and accessibility gates')
