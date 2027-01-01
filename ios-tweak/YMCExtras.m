@@ -502,9 +502,22 @@ static NSURL *SourceForTrack(NSString *tid,NSString *source,NSDictionary **meta)
     NSDictionary *seen=YMCSeenInfo(tid);if(meta)*meta=seen;
     return LyricsSourceURLWithMetadata(source,tid,seen[@"t"],seen[@"a"],[seen[@"d"] integerValue]);
 }
+// Use the very same verified current album key as the lock-screen lookup,
+// so both consumers share the provider cache instead of fetching twice.
+static NSString *LyricsAlbumForCurrentTrack(NSString *tid){
+    NSDictionary *np=YMCNowLyricsOriginalInfo();
+    NSString *title=[np[MPMediaItemPropertyTitle] isKindOfClass:NSString.class]?np[MPMediaItemPropertyTitle]:nil;
+    NSString *artist=[np[MPMediaItemPropertyArtist] isKindOfClass:NSString.class]?np[MPMediaItemPropertyArtist]:nil;
+    id d=np[MPMediaItemPropertyPlaybackDuration];
+    double seconds=[d isKindOfClass:NSNumber.class]?[d doubleValue]:0;
+    if(!isfinite(seconds)||seconds<1||seconds>86400)return nil;
+    NSString *known=YMCSeenIdForMetadata(title,artist,(NSInteger)llround(seconds*1000));
+    if(!known.length||![known isEqual:tid])return nil;
+    id album=np[MPMediaItemPropertyAlbumTitle];return [album isKindOfClass:NSString.class]?album:nil;
+}
 NSDictionary *YMCSourceLyricsCached(NSString *tid){
     NSString *source=YMCLyricsSource();if(!source.length)return nil;
-    if(YMCLRCLIBEnabled()){NSDictionary *seen=YMCSeenInfo(tid);return YMCLRCLIBCached(seen[@"t"],seen[@"a"],nil,[seen[@"d"] integerValue]);}
+    if(YMCLRCLIBEnabled()){NSDictionary *seen=YMCSeenInfo(tid);return YMCLRCLIBCached(seen[@"t"],seen[@"a"],LyricsAlbumForCurrentTrack(tid),[seen[@"d"] integerValue]);}
     NSURL *url=SourceForTrack(tid,source,NULL);
     if(!url)return nil;
     NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
@@ -512,7 +525,7 @@ NSDictionary *YMCSourceLyricsCached(NSString *tid){
 }
 NSDictionary *YMCSourceLyrics(NSString *tid) {
     NSString *source=YMCLyricsSource();NSDictionary *seen=nil;
-    if(YMCLRCLIBEnabled()){seen=YMCSeenInfo(tid);return YMCLRCLIBLookup(seen[@"t"],seen[@"a"],nil,[seen[@"d"] integerValue]);}
+    if(YMCLRCLIBEnabled()){seen=YMCSeenInfo(tid);return YMCLRCLIBLookup(seen[@"t"],seen[@"a"],LyricsAlbumForCurrentTrack(tid),[seen[@"d"] integerValue]);}
     NSURL *url=SourceForTrack(tid,source,&seen);
     if(!url)return nil;
     NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];

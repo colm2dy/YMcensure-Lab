@@ -72,8 +72,9 @@ NSDictionary *YMCLRCLIBCached(NSString *title,NSString *artist,NSString *album,N
 }
 @end
 
-static NSData *Fetch(NSURL *url){
-    if(!url||!YMCLRCLIBEnabled())return nil;
+static BOOL StillCurrent(BOOL (^check)(void)){return YMCLRCLIBEnabled()&&(!check||check());}
+static NSData *Fetch(NSURL *url,BOOL (^check)(void)){
+    if(!url||!StillCurrent(check))return nil;
 #ifdef YMC_LRCLIB_TESTING
     if(TestTransport)return TestTransport(url);
 #endif
@@ -82,7 +83,7 @@ static NSData *Fetch(NSURL *url){
         if(now<WaitUntil)return nil;
         double spacing=.75-(now-LastRequest);
         if(spacing>0)[NSThread sleepForTimeInterval:spacing];
-        if(!YMCLRCLIBEnabled())return nil;
+        if(!StillCurrent(check))return nil;
         LastRequest=NSProcessInfo.processInfo.systemUptime;
     }
     NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
@@ -95,33 +96,42 @@ static NSData *Fetch(NSURL *url){
     NSOperationQueue *queue=[NSOperationQueue new];queue.maxConcurrentOperationCount=1;
     NSURLSession *session=[NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:queue];
     NSURLSessionDataTask *task=[session dataTaskWithRequest:req];[task resume];
-    if(dispatch_semaphore_wait(d.done,dispatch_time(DISPATCH_TIME_NOW,9*NSEC_PER_SEC))!=0){[task cancel];[session invalidateAndCancel];return nil;}
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+9;
+    while(dispatch_semaphore_wait(d.done,dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC))!=0){
+        if(!StillCurrent(check)||NSProcessInfo.processInfo.systemUptime>=deadline){[task cancel];[session invalidateAndCancel];return nil;}
+    }
     [session finishTasksAndInvalidate];
     if(d.status==429){@synchronized(Gate){WaitUntil=NSProcessInfo.processInfo.systemUptime+d.retry;}return nil;}
-    return d.complete?[d.bytes copy]:nil;
+    return d.complete&&StillCurrent(check)?[d.bytes copy]:nil;
 }
-NSDictionary *YMCLRCLIBLookup(NSString *title,NSString *artist,NSString *album,NSInteger durationMs){
-    if(!YMCLRCLIBEnabled())return nil;
+NSDictionary *YMCLRCLIBLookup(NSString *title,NSString *artist,NSString *album,NSInteger durationMs){return YMCLRCLIBLookupIfCurrent(title,artist,album,durationMs,nil);}
+NSDictionary *YMCLRCLIBLookupIfCurrent(NSString *title,NSString *artist,NSString *album,NSInteger durationMs,BOOL (^check)(void)){
+    if(!StillCurrent(check))return nil;
     NSString *key=Key(title,artist,album,durationMs);
     if(!key)return nil;
     NSDictionary *cached=Hit(key);if(cached)return YMCLRCLIBCached(title,artist,album,durationMs);
     if(NSThread.isMainThread)return nil;
-    Init();if(dispatch_semaphore_wait(Slot,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC))!=0)return nil;
+    Init();NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+2;
+    while(dispatch_semaphore_wait(Slot,dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC))!=0){
+        if(!StillCurrent(check)||NSProcessInfo.processInfo.systemUptime>=until)return nil;
+    }
     NSDictionary *entry=nil;
     @try{
-        if(!YMCLRCLIBEnabled())return nil;
+        if(!StillCurrent(check))return nil;
         cached=Hit(key);if(cached)return YMCLRCLIBCached(title,artist,album,durationMs);
-        NSData *summary=Fetch(YMCLRCLIBSearchURL(title,artist,album,durationMs));
+        NSData *summary=Fetch(YMCLRCLIBSearchURL(title,artist,album,durationMs),check);
         id rows=summary?[NSJSONSerialization JSONObjectWithData:summary options:0 error:NULL]:nil;
+        BOOL confirmed=[rows isKindOfClass:NSArray.class]&&[rows count]<=100;
         NSString *selected=YMCLRCLIBUniqueRecord(rows,title,artist,album,durationMs);
-        if(selected.length&&YMCLRCLIBEnabled()){
-            NSData *data=Fetch(YMCLRCLIBRecordURL(selected));
+        if(selected.length&&StillCurrent(check)){
+            NSData *data=Fetch(YMCLRCLIBRecordURL(selected),check);
             id raw=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
             entry=YMCLRCLIBEntry(raw,selected,title,artist,album,durationMs);
+            confirmed=entry!=nil; // transport/record errors must not poison future attempts
         }
-        if(YMCLRCLIBEnabled())
+        if(!StillCurrent(check))entry=nil;
+        else if(confirmed)
             [Cache setObject:@{@"entry":entry?:NSNull.null,@"until":@(NSProcessInfo.processInfo.systemUptime+(entry?600:120))} forKey:key];
-        else entry=nil;
     }@finally{dispatch_semaphore_signal(Slot);}
     return entry;
 }

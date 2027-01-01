@@ -41,8 +41,10 @@ int main(void){@autoreleasepool{
     assert([url.host isEqual:@"lrclib.net"]&&[url.path isEqual:@"/api/v2/search"]&&[url.absoluteString containsString:@"%2B"]&&[url.absoluteString containsString:@"%26"]);
     assert(!YMCLRCLIBSearchURL(@"",@"A",nil,180000));
     __block NSUInteger calls=0;
+    __block BOOL transientFailure=NO;
     YMCLRCLIBTestUseTransport(^NSData *(NSURL *u){
         calls++;
+        if(transientFailure){transientFailure=NO;return nil;}
         if([u.path isEqual:@"/api/v2/search"])return JSON(@[exact,wrong,wrongTime,wrongAlbum]);
         assert([u.path isEqual:@"/api/get/731"]);return JSON(detail);
     });
@@ -55,10 +57,19 @@ int main(void){@autoreleasepool{
         // A metadata-only miss must not fetch a lyric record, and is cached.
         assert(!YMCLRCLIBLookup(@"Другая запись",@"Автор & Гость",nil,180000)&&calls==3);
         assert(!YMCLRCLIBLookup(@"Другая запись",@"Автор & Гость",nil,180000)&&calls==3);
-        Enabled=NO;YMCLRCLIBClear();assert(!YMCLRCLIBCached(@"Тест X +",@"Автор & Гость",@"Альбом",180000)&&calls==3);
+        // A failed HTTP/transport lookup must not permanently poison a track.
+        YMCLRCLIBClear();transientFailure=YES;
+        assert(!YMCLRCLIBLookup(@"Тест X +",@"Автор & Гость",@"Альбом",180000)&&calls==4);
+        assert(YMCLRCLIBLookup(@"Тест X +",@"Автор & Гость",@"Альбом",180000)&&calls==6);
+        // Cancellation after a metadata request skips the obsolete detail.
+        YMCLRCLIBClear();NSUInteger before=calls;
+        assert(!YMCLRCLIBLookupIfCurrent(@"Тест X +",@"Автор & Гость",@"Альбом",180000,^BOOL{return calls==before;}));
+        assert(calls==before+1);
+        assert(YMCLRCLIBLookup(@"Тест X +",@"Автор & Гость",@"Альбом",180000)&&calls==before+3);
+        Enabled=NO;YMCLRCLIBClear();assert(!YMCLRCLIBCached(@"Тест X +",@"Автор & Гость",@"Альбом",180000)&&calls==before+3);
         dispatch_semaphore_signal(done);
     });
     assert(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
-    puts("PASS LRCLIB native mocked fixture: consent, legacy migration, exact metadata/seconds/album, ambiguous rejection, encoded query, one selected ID, cache, off");
+    puts("PASS LRCLIB native mocked fixture: consent, legacy migration, exact metadata/seconds/album, ambiguous rejection, encoded query, one selected ID, cache, off, transient network recovery, obsolete lookup cancellation");
     return 0;
 }}

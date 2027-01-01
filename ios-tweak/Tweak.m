@@ -500,8 +500,10 @@ static NSString *TrackIdFromURL(NSURL *u) {
             YMCProtocol *s = w;
             if (!s) return;
             NSData *body = YMCUserLyricsResponse(u);
-            if (!body && YMCReviveEnabled()) body = YMCLyricsResponse(u);
+            // Immediate local result only. Do not block the native lyrics UI
+            // on a third-party legacy request before trying the host API.
             if (!body) { [s startUpstream]; return; }
+            YMCNowLyricsObserveAPI(u,200,body);
             NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:u statusCode:200 HTTPVersion:@"HTTP/1.1"
                 headerFields:@{@"Content-Type": @"application/json; charset=utf-8", @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length]}];
             [s.client URLProtocol:s didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
@@ -557,9 +559,10 @@ static NSString *TrackIdFromURL(NSURL *u) {
                 if (rv) out = rv;
             }
             BOOL lrReplaced = NO;
-            if (YMCEnabled() && YMCLyricsSource().length && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
-                NSData *lr = YMCSourceLyricsResponse(url);
-                if (lr) { out = lr; st = 200; lrReplaced = YES; }
+            if (YMCEnabled() && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
+                NSData *lr = YMCLyricsSource().length ? YMCSourceLyricsResponse(url) : nil;
+                if(!lr&&YMCReviveEnabled())lr=YMCLyricsResponse(url);
+                if (lr) { out = lr; st = 200; lrReplaced = YES; YMCNowLyricsObserveAPI(url,st,out); }
             }
             if (YMCEnabled() && [url.path.lowercaseString containsString:@"file-info"]) {
                 NSData *syn = SynthFileInfo(url, st, out);
