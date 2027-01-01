@@ -509,6 +509,20 @@ static UIColor *FixtureBackdropColor(void){return FixtureSRGBColor(.25,.10,.15);
 }
 - (void)viewDidAppear:(BOOL)animated{
     [super viewDidAppear:animated];if(self.ran)return;self.ran=YES;
+    [self runChecksWhenForeground:0];
+}
+- (void)runChecksWhenForeground:(NSUInteger)attempts {
+    // viewDidAppear may precede the scene activation callback on a cold boot.
+    // Real player styling deliberately requires a key, foreground-active window.
+    // Wait for that real precondition; never override the production gate.
+    UIWindow *window=self.view.window;
+    BOOL ready=window.isKeyWindow&&window.windowLevel==UIWindowLevelNormal&&
+        window.windowScene.activationState==UISceneActivationStateForegroundActive;
+    if(!ready&&attempts<50){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self runChecksWhenForeground:attempts+1];});return;
+    }
+    NSCAssert(ready,@"Glass fixture failed to enter a key foreground-active normal window: key=%d scene=%ld",window.isKeyWindow,(long)window.windowScene.activationState);
+    NSLog(@"Glass fixture preconditions: foreground-active key window; contrast=%d; waited %lu ticks",UIAccessibilityDarkerSystemColorsEnabled(),(unsigned long)attempts);
     [self.view layoutIfNeeded];
     M3Switch *sw=self.testSwitch;
     NSCAssert(sw.bounds.size.height>=44 && sw.bounds.size.width>=44,@"switch target too small");
