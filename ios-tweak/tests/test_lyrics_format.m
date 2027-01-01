@@ -17,6 +17,20 @@ static void CheckLegacyFieldAndStrictRejection(NSDictionary *good,NSDictionary *
 }
 int main(void) {
   @autoreleasepool {
+    NSDictionary *seen=@{@"t":@"Тест X",@"a":@"Автор",@"d":@180000};
+    assert([LyricsMergeSeenMetadata(seen,@"Тест X",nil,0) isEqual:seen]);
+    assert([LyricsMergeSeenMetadata(seen,@"тест x",@"Автор",0)[@"d"] isEqual:@180000]);
+    assert([LyricsMergeSeenMetadata(seen,@"Тест X",@"Другой",0)[@"d"] isEqual:@0]);
+    assert([LyricsMergeSeenMetadata(seen,@"Тест X",nil,181000)[@"a"] isEqual:@""]);
+    assert([LyricsMergeSeenMetadata(seen,@"Тест X (live)",nil,0)[@"d"] isEqual:@0]);
+    assert([LyricsMergeSeenMetadata(seen,@"Тест X",@"Автор",180000) isEqual:seen]);
+    assert(LyricsDownloadURLValid(@"https://example.invalid/synthetic.txt?signature=demo"));
+    assert(LyricsDownloadURLValid(@"data:text/plain;charset=utf-8,%D0%A2%D0%B5%D1%81%D1%82"));
+    assert(!LyricsDownloadURLValid(@"data:text/plain;charset=utf-8,Message%20431"));
+    assert(!LyricsDownloadURLValid(@"data:text/plain;charset=utf-8,%ZZ"));
+    assert(!LyricsDownloadURLValid(@"https://u:p@example.invalid/a"));
+    assert(!LyricsDownloadURLValid(@"http://example.invalid/a"));
+    assert(!LyricsDownloadURLValid(@"file:///tmp/test")&&!LyricsDownloadURLValid(@123));
     assert(ValidLyricsID(@"123"));
     assert(!ValidLyricsID(@"12/3")&&!ValidLyricsID(@"abc")&&!ValidLyricsID(@"")&&!ValidLyricsID(nil)&&!ValidLyricsID((id)@123));
     assert(IsTimedLyrics(@"[00:02.30] Синтетическая строка"));

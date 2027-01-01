@@ -126,8 +126,8 @@ void YMCSeenNote(NSString *tid, NSString *title, NSString *artist, NSInteger dur
     EnsureSeen();
     @synchronized (gSeenLock) {
         if (gSeen.count > 20000) [gSeen removeAllObjects];
-        gSeen[tid] = @{@"t": title, @"a": artist ?: @"", @"d": @(durationMs)};
-        gSeenDirty = YES;
+        NSDictionary *entry=LyricsMergeSeenMetadata(gSeen[tid],title,artist,durationMs);
+        if(![entry isEqual:gSeen[tid]]){gSeen[tid]=entry;gSeenDirty=YES;}
     }
     ScheduleSeenSave();
 }
@@ -464,7 +464,8 @@ BOOL YMCSetLyricsSource(NSString *source) {
     completion(same?request:nil);
 }
 @end
-static NSData *FetchLyricsSource(NSURL *url) {
+static NSData *FetchLyricsSource(NSURL *url, BOOL (^current)(void)) {
+    if(current&&!current())return nil;
     static NSURLSession *session; static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
@@ -487,11 +488,11 @@ static NSData *FetchLyricsSource(NSURL *url) {
         dispatch_semaphore_signal(sem);
     }];
     [task resume];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 9 * NSEC_PER_SEC)) != 0) {
-        [task cancel];
-        return nil;
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+9;
+    while(dispatch_semaphore_wait(sem,dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC))!=0){
+        if((current&&!current())||NSProcessInfo.processInfo.systemUptime>=deadline){[task cancel];return nil;}
     }
-    return result;
+    return (!current||current())?result:nil;
 }
 
 static NSCache *LyricsCache(void){
@@ -523,21 +524,28 @@ NSDictionary *YMCSourceLyricsCached(NSString *tid){
     NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
     return hit&&[hit[@"expires"] timeIntervalSinceNow]>0?hit[@"lyrics"]:nil;
 }
-NSDictionary *YMCSourceLyrics(NSString *tid) {
+NSDictionary *YMCSourceLyrics(NSString *tid){return YMCSourceLyricsIfCurrent(tid,nil);}
+NSDictionary *YMCSourceLyricsIfCurrent(NSString *tid,BOOL (^check)(void)) {
     NSString *source=YMCLyricsSource();NSDictionary *seen=nil;
-    if(YMCLRCLIBEnabled()){seen=YMCSeenInfo(tid);return YMCLRCLIBLookup(seen[@"t"],seen[@"a"],LyricsAlbumForCurrentTrack(tid),[seen[@"d"] integerValue]);}
+    if(!source.length||!ValidLyricsID(tid)||(check&&!check()))return nil;
+    BOOL (^current)(void)=^BOOL{return (!check||check())&&[YMCLyricsSource() isEqual:source];};
+    if(YMCLRCLIBEnabled()){
+        seen=YMCSeenInfo(tid);
+        return YMCLRCLIBLookupIfCurrent(seen[@"t"],seen[@"a"],LyricsAlbumForCurrentTrack(tid),[seen[@"d"] integerValue],current);
+    }
     NSURL *url=SourceForTrack(tid,source,&seen);
-    if(!url)return nil;
+    if(!url||!current())return nil;
     NSDictionary *hit=[LyricsCache() objectForKey:url.absoluteString];
-    if(hit&&[hit[@"expires"] timeIntervalSinceNow]>0)return hit[@"lyrics"];
-    NSData *data=FetchLyricsSource(url);
-    if(!data.length||data.length>300*1024)return nil;
+    if(hit&&[hit[@"expires"] timeIntervalSinceNow]>0)return current()?hit[@"lyrics"]:nil;
+    NSData *data=FetchLyricsSource(url,current);
+    if(!current()||!data.length||data.length>300*1024)return nil;
     id raw=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if(![raw isKindOfClass:NSDictionary.class])return nil;
     // Metadata services must echo the matched title, artist and duration; refuse a
     // different edition instead of assuming similarly named tracks are identical.
     if(LyricsSourceUsesMetadata(source)&&!LyricsMetadataMatches(seen[@"t"],seen[@"a"],[seen[@"d"] integerValue],raw))return nil;
     NSDictionary *lyrics=LyricsEntry(raw);
+    if(!current())return nil;
     if(lyrics)[LyricsCache() setObject:@{@"lyrics":lyrics,@"expires":[NSDate dateWithTimeIntervalSinceNow:600]} forKey:url.absoluteString];
     return lyrics;
 }

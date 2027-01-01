@@ -18,6 +18,8 @@
 #import "YMCRevive.h"
 #import "YMCExtras.h"
 #import "YMCNowPlayingLyrics.h"
+#import "YMCLyricsGuard.h"
+#import "YMCLyricsRequestGate.h"
 #import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
@@ -441,11 +443,21 @@ static NSString *TrackIdFromURL(NSURL *u) {
 
 #pragma mark - перехват запросов
 
+// Only the known native lyric GET on the music API uses the
+// dedicated lifecycle/fallback; unrelated JSON and music paths stay unchanged.
+static BOOL YMCNativeLyricsMetadataRequest(NSURLRequest *r){
+    NSURL *u=r.URL;NSString *host=u.host.lowercaseString;
+    return [r.HTTPMethod isEqual:@"GET"]&&[u.scheme.lowercaseString isEqual:@"https"]&&
+        !u.user.length&&!u.password.length&&(!u.port||u.port.integerValue==443)&&
+        [@[@"api.music.yandex.net",@"api.music.yandex.ru",@"api.music.yandex.com"] containsObject:host?:@""]&&YMCIsLyricsURL(u);
+}
+
 @interface YMCProtocol : NSURLProtocol
 @end
 
 @implementation YMCProtocol {
     NSURLSessionDataTask *_task;
+    YMCLyricsRequestGate _requestGate;
 }
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)r {
@@ -481,7 +493,64 @@ static NSString *TrackIdFromURL(NSURL *u) {
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 
+- (BOOL)isRequestCurrent{return YMCLRActive(&_requestGate);}
+
+// Terminal callbacks for the native lyric path only. Stop can be called back
+// by the client during any notification; never emit the next one after stop.
+- (void)finishLyricsWithResponse:(NSHTTPURLResponse *)response data:(NSData *)body error:(NSError *)error {
+    if(!YMCLRStartDelivery(&_requestGate))return;
+    if(error){if(YMCLRDelivering(&_requestGate))[self.client URLProtocol:self didFailWithError:error];}
+    else{
+        if(YMCLRDelivering(&_requestGate))[self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        if(body.length&&YMCLRDelivering(&_requestGate))[self.client URLProtocol:self didLoadData:body];
+        if(YMCLRDelivering(&_requestGate))[self.client URLProtocolDidFinishLoading:self];
+    }
+    YMCLRFinish(&_requestGate);
+}
+- (NSHTTPURLResponse *)lyricsResponseFrom:(NSHTTPURLResponse *)upstream url:(NSURL *)url status:(NSInteger)status data:(NSData *)body synthetic:(BOOL)synthetic {
+    NSMutableDictionary *hdr=[NSMutableDictionary new];
+    for(id key in upstream.allHeaderFields){
+        NSString *k=[key description];
+        if([k caseInsensitiveCompare:@"Content-Encoding"]==NSOrderedSame||[k caseInsensitiveCompare:@"Content-Length"]==NSOrderedSame||
+           (synthetic&&[k caseInsensitiveCompare:@"Content-Type"]==NSOrderedSame))continue;
+        if(!synthetic)hdr[k]=upstream.allHeaderFields[key];
+    }
+    hdr[@"Content-Length"]=[NSString stringWithFormat:@"%lu",(unsigned long)body.length];
+    if(synthetic)hdr[@"Content-Type"]=@"application/json; charset=utf-8";
+    return [[NSHTTPURLResponse alloc]initWithURL:url statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:hdr];
+}
+- (NSData *)fallbackLyricsForURL:(NSURL *)url {
+    __weak YMCProtocol *weak=self;
+    BOOL (^current)(void)=^BOOL{YMCProtocol *s=weak;return s&&[s isRequestCurrent]&&YMCEnabled();};
+    if(!current())return nil;
+    NSData *body=YMCLyricsSource().length?YMCSourceLyricsResponseIfCurrent(url,current):nil;
+    if(!body&&current()&&YMCReviveEnabled())body=YMCLyricsResponseIfCurrent(url,current);
+    return current()?body:nil;
+}
+- (void)deliverLyricsMetadata:(NSURL *)url response:(NSHTTPURLResponse *)upstream data:(NSData *)data error:(NSError *)error {
+    if(![self isRequestCurrent])return;
+    NSInteger status=upstream.statusCode;
+    NSData *body=data?:[NSData data];BOOL synthetic=NO;
+    if(YMCEnabled()&&!YMCLyricsUpstreamOK(status,body)){
+        NSData *fallback=[self fallbackLyricsForURL:url];
+        if(fallback){body=fallback;status=200;synthetic=YES;error=nil;}
+    }
+    if(![self isRequestCurrent])return;
+    // Do not display a raw proxy/HTML response as lyric text.
+    if(error||!status){[self finishLyricsWithResponse:nil data:nil error:error?:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];return;}
+    if(!synthetic&&body.length){
+        id json=body.length<=1024*1024?[NSJSONSerialization JSONObjectWithData:body options:0 error:NULL]:nil;
+        if(![json isKindOfClass:NSDictionary.class]){
+            if(status==200){[self finishLyricsWithResponse:nil data:nil error:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotDecodeContentData userInfo:nil]];return;}
+            body=[NSData data];
+        }
+    }
+    YMCNowLyricsObserveAPI(url,status,body);
+    NSHTTPURLResponse *nr=[self lyricsResponseFrom:upstream url:url status:status data:body synthetic:synthetic];
+    [self finishLyricsWithResponse:nr data:body error:nil];
+}
 - (void)startLoading {
+    if(![self isRequestCurrent])return;
     NSURL *u0 = self.request.URL;
     if([self.request.HTTPMethod isEqual:@"GET"]&&YMCNowLyricsKnownDownload(u0)){[self startUpstream];return;}
     if (YMCBlockAnalytics() && YMCIsAnalyticsHost(u0.host)) {
@@ -494,21 +563,19 @@ static NSString *TrackIdFromURL(NSURL *u) {
     if ([u0.host.lowercaseString hasPrefix:@"api.music."]) YMCNoteApiRequest(self.request);
     if ([u0.path.lowercaseString containsString:@"file-info"]) __atomic_add_fetch(&gFileInfoSeen, 1, __ATOMIC_RELAXED);
     NSURL *u = self.request.URL;
-    if (YMCEnabled() && YMCIsLyricsURL(u)) {
+    if (YMCEnabled() && YMCNativeLyricsMetadataRequest(self.request)) {
         __weak YMCProtocol *w = self;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             YMCProtocol *s = w;
-            if (!s) return;
+            if (!s||![s isRequestCurrent]) return;
             NSData *body = YMCUserLyricsResponse(u);
             // Immediate local result only. Do not block the native lyrics UI
             // on a third-party legacy request before trying the host API.
             if (!body) { [s startUpstream]; return; }
+            if(![s isRequestCurrent])return;
             YMCNowLyricsObserveAPI(u,200,body);
-            NSHTTPURLResponse *nr = [[NSHTTPURLResponse alloc] initWithURL:u statusCode:200 HTTPVersion:@"HTTP/1.1"
-                headerFields:@{@"Content-Type": @"application/json; charset=utf-8", @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length]}];
-            [s.client URLProtocol:s didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-            [s.client URLProtocol:s didLoadData:body];
-            [s.client URLProtocolDidFinishLoading:s];
+            NSHTTPURLResponse *nr=[s lyricsResponseFrom:nil url:u status:200 data:body synthetic:YES];
+            [s finishLyricsWithResponse:nr data:body error:nil];
         });
         return;
     }
@@ -516,15 +583,27 @@ static NSString *TrackIdFromURL(NSURL *u) {
 }
 
 - (void)startUpstream {
+    if(![self isRequestCurrent])return;
     NSMutableURLRequest *req = [self.request mutableCopy];
     BOOL nativeLrcDownload=[req.HTTPMethod isEqual:@"GET"]&&YMCNowLyricsKnownDownload(req.URL);
+    BOOL lyricsMetadata=YMCNativeLyricsMetadataRequest(req);
+    if(lyricsMetadata||nativeLrcDownload)req.timeoutInterval=MIN(req.timeoutInterval>0?req.timeoutInterval:8,8);
     [NSURLProtocol setProperty:@YES forKey:kHandled inRequest:req];
     [req setValue:nil forHTTPHeaderField:@"Accept-Encoding"]; // сжатие снимет сама сессия
     __weak YMCProtocol *w = self;
-    _task = [InternalSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+    NSURLSessionDataTask *task = [InternalSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         YMCProtocol *s = w;
-        if (!s) return;
+        if (!s||![s isRequestCurrent]) return;
+        if(lyricsMetadata&&!nativeLrcDownload){
+            NSHTTPURLResponse *http=[resp isKindOfClass:NSHTTPURLResponse.class]?(NSHTTPURLResponse *)resp:nil;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                YMCProtocol *p=w;
+                if(p&&[p isRequestCurrent])[p deliverLyricsMetadata:req.URL response:http data:data error:err];
+            });
+            return;
+        }
         if (err || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
+            if(nativeLrcDownload){[s finishLyricsWithResponse:nil data:nil error:err?:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];return;}
             if(!nativeLrcDownload)YMLog(@"%@: ошибка сети %@", s.request.URL.path, err.localizedDescription);
             if (!nativeLrcDownload && [s.request.URL.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(s.request.URL), YMCStatusError);
             [s.client URLProtocol:s didFailWithError:err ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];
@@ -533,25 +612,20 @@ static NSString *TrackIdFromURL(NSURL *u) {
         // дальше — на отдельной очереди: возврату удалённых треков нужны свои запросы к API
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             YMCProtocol *s2 = w;
-            if (!s2) return;
+            if (!s2||![s2 isRequestCurrent]) return;
             NSHTTPURLResponse *hr = (NSHTTPURLResponse *)resp;
             NSURL *url = s2.request.URL;
             NSInteger st = hr.statusCode;
             NSData *out = data ?: [NSData data];
             if(nativeLrcDownload){
-                YMCNowLyricsObserveDownload(url,hr.URL,st,out);
-                // Pass the host's text through unchanged. Never run music/JSON
-                // rewriting or cache URLs as track content.
-                NSMutableDictionary *hdr=[hr.allHeaderFields mutableCopy]?:[NSMutableDictionary new];
-                for(id key in [hdr.allKeys copy]){
-                    if([[key description] caseInsensitiveCompare:@"Content-Encoding"]==NSOrderedSame||
-                       [[key description] caseInsensitiveCompare:@"Content-Length"]==NSOrderedSame)[hdr removeObjectForKey:key];
+                // Only an exact signed URL previously observed in the host's
+                // lyric metadata reaches this branch. Leave valid bytes intact.
+                if(st>=400||(st==200&&!YMCLyricsPayloadOK(out.bytes,out.length))){
+                    [s2 finishLyricsWithResponse:nil data:nil error:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotDecodeContentData userInfo:nil]];return;
                 }
-                hdr[@"Content-Length"]=[NSString stringWithFormat:@"%lu",(unsigned long)out.length];
-                NSHTTPURLResponse *nr=[[NSHTTPURLResponse alloc]initWithURL:hr.URL?:url statusCode:st HTTPVersion:@"HTTP/1.1" headerFields:hdr];
-                [s2.client URLProtocol:s2 didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-                [s2.client URLProtocol:s2 didLoadData:out];
-                [s2.client URLProtocolDidFinishLoading:s2];return;
+                YMCNowLyricsObserveDownload(url,hr.URL,st,out);
+                NSHTTPURLResponse *nr=[s2 lyricsResponseFrom:hr url:hr.URL?:url status:st data:out synthetic:NO];
+                [s2 finishLyricsWithResponse:nr data:out error:nil];return;
             }
             YMCNowLyricsObserveAPI(url,st,out);
             if (YMCEnabled() && YMCReviveEnabled()) {
@@ -559,11 +633,6 @@ static NSString *TrackIdFromURL(NSURL *u) {
                 if (rv) out = rv;
             }
             BOOL lrReplaced = NO;
-            if (YMCEnabled() && YMCIsLyricsURL(url) && !YMCLyricsUpstreamOK(st, out)) {
-                NSData *lr = YMCLyricsSource().length ? YMCSourceLyricsResponse(url) : nil;
-                if(!lr&&YMCReviveEnabled())lr=YMCLyricsResponse(url);
-                if (lr) { out = lr; st = 200; lrReplaced = YES; YMCNowLyricsObserveAPI(url,st,out); }
-            }
             if (YMCEnabled() && [url.path.lowercaseString containsString:@"file-info"]) {
                 NSData *syn = SynthFileInfo(url, st, out);
                 if (syn) { out = syn; st = 200; lrReplaced = YES; }
@@ -591,10 +660,16 @@ static NSString *TrackIdFromURL(NSURL *u) {
             [s2.client URLProtocolDidFinishLoading:s2];
         });
     }];
-    [_task resume];
+    @synchronized(self){
+        if(![self isRequestCurrent]){[task cancel];return;}
+        _task=task;[_task resume];
+    }
 }
 
-- (void)stopLoading { [_task cancel]; }
+- (void)stopLoading {
+    YMCLRCancel(&_requestGate);
+    @synchronized(self){[_task cancel];_task=nil;}
+}
 @end
 
 #pragma mark - подключение перехвата к сессиям приложения

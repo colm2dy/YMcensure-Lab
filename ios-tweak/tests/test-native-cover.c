@@ -27,5 +27,51 @@ int main(void){
         assert(YMCCoverMotion(v,f,r,l,h,1)==(flags==3));
         assert(!YMCCoverMotion(v,f,r,l,h,0)&&!YMCCoverMotion(v,f,r,l,h,NAN));
     }
-    puts("PASS native-cover guard: bounded art match, unrelated/flat/transparent rejection, viewport guard, motion/pause/power/accessibility");
+    assert(YMCCoverActivityFor(false,true,false,false,false,1)==YMCCoverPlayerInactive);
+    assert(YMCCoverActivityFor(true,true,true,false,false,1)==YMCCoverMotionReduced);
+    assert(YMCCoverActivityFor(true,true,false,true,false,1)==YMCCoverLowPower);
+    assert(YMCCoverActivityFor(true,true,false,false,true,1)==YMCCoverThermal);
+    assert(YMCCoverActivityFor(true,true,false,false,false,NAN)==YMCCoverRateUnavailable);
+    assert(YMCCoverActivityFor(true,true,false,false,false,4.1)==YMCCoverRateUnavailable);
+    assert(YMCCoverActivityFor(true,true,false,false,false,-1)==YMCCoverRateUnavailable);
+    assert(YMCCoverActivityFor(true,true,false,false,false,0)==YMCCoverPaused);
+    assert(YMCCoverActivityFor(true,true,false,false,false,4)==YMCCoverActive);
+
+    YMCCoverRetry retry={0};
+    // Initial eligible root starts work even when monotonic clock is near zero.
+    assert(YMCCoverSampleDue(&retry,false,false,0));
+    assert(YMCCoverScanDue(&retry,false,0));
+    YMCCoverSampleAttempt(&retry,0);
+    assert(!YMCCoverSampleDue(&retry,false,false,2.999));
+    assert(YMCCoverSampleDue(&retry,false,false,3));
+    YMCCoverSampleAttempt(&retry,10);
+    YMCCoverScanAttempt(&retry,10);
+    YMCCoverScanResult(&retry,true);
+    assert(!YMCCoverScanDue(&retry,false,10.4));
+    assert(YMCCoverScanDue(&retry,true,10.4)); // geometry/appearance invalidation
+    assert(YMCCoverSampleDue(&retry,true,true,10.4)); // changed layer image
+    assert(!YMCCoverSampleDue(&retry,false,true,20)); // no needless periodic reads when matched
+
+    // A reused artwork wrapper with a new image can eventually recover after
+    // mismatches; resampling is bounded and doesn't permanently cache old art.
+    YMCCoverScanResult(&retry,false);
+    assert(!YMCCoverSampleDue(&retry,false,true,12.999));
+    assert(YMCCoverSampleDue(&retry,false,true,13));
+    for(unsigned i=0;i<100;i++)YMCCoverScanResult(&retry,false);
+    assert(retry.misses==8);
+    assert(!YMCCoverScanDue(&retry,false,12.39));
+    assert(YMCCoverScanDue(&retry,false,12.41));
+
+    // Paused/inactive/disabled/native-art or missing-art paths clear this
+    // same state. Resume after 0.1s must not inherit the 2.4s old backoff.
+    YMCCoverRetryReset(&retry);
+    assert(retry.misses==0&&!retry.sampled&&!retry.scanned);
+    assert(YMCCoverSampleDue(&retry,false,false,10.1));
+    assert(YMCCoverScanDue(&retry,false,10.1));
+    YMCCoverSampleAttempt(&retry,10.1);
+    YMCCoverScanAttempt(&retry,10.1);
+    YMCCoverScanResult(&retry,true);
+    assert(!YMCCoverScanDue(&retry,false,10.2));
+    assert(YMCCoverScanDue(&retry,false,10.71));
+    puts("PASS native-cover guard + lifecycle: unique art/viewport/eligibility, immediate resume, invalidation, bounded stale-art resample/backoff");
 }

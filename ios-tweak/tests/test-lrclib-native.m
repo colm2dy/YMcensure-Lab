@@ -70,6 +70,30 @@ int main(void){@autoreleasepool{
         dispatch_semaphore_signal(done);
     });
     assert(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0);
-    puts("PASS LRCLIB native mocked fixture: consent, legacy migration, exact metadata/seconds/album, ambiguous rejection, encoded query, one selected ID, cache, off, transient network recovery, obsolete lookup cancellation");
+    Enabled=YES;YMCLRCLIBClear();
+    dispatch_semaphore_t firstEntered=dispatch_semaphore_create(0),releaseSearch=dispatch_semaphore_create(0);
+    dispatch_group_t both=dispatch_group_create();
+    __block NSUInteger duplicateCalls=0;
+    YMCLRCLIBTestUseTransport(^NSData *(NSURL *u){
+        duplicateCalls++;
+        if([u.path isEqual:@"/api/v2/search"]){
+            dispatch_semaphore_signal(firstEntered);
+            assert(dispatch_semaphore_wait(releaseSearch,dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_SEC))==0);
+            return JSON(@[exact]);
+        }
+        assert([u.path isEqual:@"/api/get/731"]);return JSON(detail);
+    });
+    dispatch_group_async(both,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        assert(YMCLRCLIBLookup(@"Тест X +",@"Автор & Гость",@"Альбом",180000));
+    });
+    assert(dispatch_semaphore_wait(firstEntered,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC))==0);
+    dispatch_group_async(both,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        assert(YMCLRCLIBLookup(@"Тест X +",@"Автор & Гость",@"Альбом",180000));
+    });
+    [NSThread sleepForTimeInterval:2.4];
+    dispatch_semaphore_signal(releaseSearch);
+    assert(dispatch_group_wait(both,dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC))==0&&duplicateCalls==2);
+    Enabled=NO;YMCLRCLIBClear();
+    puts("PASS LRCLIB native mocked fixture: consent, legacy migration, exact metadata/seconds/album, ambiguous rejection, encoded query, one selected ID, cache, off, transient network recovery, obsolete lookup cancellation, simultaneous identical requests share successful result");
     return 0;
 }}

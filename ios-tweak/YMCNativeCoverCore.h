@@ -44,6 +44,49 @@ static inline bool YMCCoverMatch(const YMCCoverSample *a,const YMCCoverSample *b
     }
     return sum<=YMCCOVER_PIXELS*3*10&&large<=YMCCOVER_PIXELS/12;
 }
+typedef enum {
+    YMCCoverActive,
+    YMCCoverPlayerInactive,
+    YMCCoverMotionReduced,
+    YMCCoverLowPower,
+    YMCCoverThermal,
+    YMCCoverRateUnavailable,
+    YMCCoverPaused
+} YMCCoverActivity;
+static inline YMCCoverActivity YMCCoverActivityFor(bool visible,bool foreground,bool reduced,bool lowPower,bool hot,double rate){
+    if(!visible||!foreground)return YMCCoverPlayerInactive;
+    if(reduced)return YMCCoverMotionReduced;
+    if(lowPower)return YMCCoverLowPower;
+    if(hot)return YMCCoverThermal;
+    if(!isfinite(rate)||rate<0||rate>4)return YMCCoverRateUnavailable;
+    return rate==0?YMCCoverPaused:YMCCoverActive;
+}
 static inline bool YMCCoverMotion(bool visible,bool foreground,bool reduced,bool lowPower,bool hot,double rate){
-    return visible&&foreground&&!reduced&&!lowPower&&!hot&&isfinite(rate)&&rate>0&&rate<=4;
+    return YMCCoverActivityFor(visible,foreground,reduced,lowPower,hot,rate)==YMCCoverActive;
+}
+
+// Retry state belongs to one eligible fullscreen lifecycle and one artwork
+// generation. A fresh generation or resume must not inherit a stale backoff.
+typedef struct {
+    double lastScan,lastSample;
+    unsigned misses;
+    bool scanned,sampled;
+} YMCCoverRetry;
+static inline void YMCCoverRetryReset(YMCCoverRetry *s){*s=(YMCCoverRetry){0};}
+static inline bool YMCCoverSampleDue(const YMCCoverRetry *s,bool force,bool ready,double now){
+    return force||!s->sampled||((!ready||s->misses>0)&&now-s->lastSample>=3.);
+}
+static inline void YMCCoverSampleAttempt(YMCCoverRetry *s,double now){
+    s->lastSample=now;s->sampled=true;
+}
+static inline bool YMCCoverScanDue(const YMCCoverRetry *s,bool force,double now){
+    double spacing=s->misses?fmin(2.4,.6+.35*s->misses):.6;
+    return force||!s->scanned||now-s->lastScan>=spacing;
+}
+static inline void YMCCoverScanAttempt(YMCCoverRetry *s,double now){
+    s->lastScan=now;s->scanned=true;
+}
+static inline void YMCCoverScanResult(YMCCoverRetry *s,bool matched){
+    if(matched)s->misses=0;
+    else if(s->misses<8)s->misses++;
 }

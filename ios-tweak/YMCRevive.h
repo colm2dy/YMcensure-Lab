@@ -19,8 +19,10 @@ BOOL YMCHasTrackMeta(NSString *tid);
 NSData *YMCReviveResponse(NSURL *url, NSInteger *status, NSData *data, NSURLRequest *req);
 
 BOOL YMCIsLyricsURL(NSURL *url);
-NSData *YMCLyricsResponse(NSURL *url);       // nil — у трека нет текста в базе
+NSData *YMCLyricsResponse(NSURL *url);
+NSData *YMCLyricsResponseIfCurrent(NSURL *url, BOOL (^current)(void));       // nil — у трека нет текста в базе
 
 BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data);   // у Яндекса есть текст
 NSData *YMCUserLyricsResponse(NSURL *url);                  // собственный текст пользователя
-NSData *YMCSourceLyricsResponse(NSURL *url);                // подключенная база, если у Яндекса нет текста
+NSData *YMCSourceLyricsResponse(NSURL *url);
+NSData *YMCSourceLyricsResponseIfCurrent(NSURL *url, BOOL (^current)(void));                // подключенная база, если у Яндекса нет текста

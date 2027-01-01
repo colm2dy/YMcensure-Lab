@@ -15,8 +15,7 @@ static CGRect MountedBounds;
 static MPMediaItemArtwork *Artwork;
 static YMCCoverSample Sample;
 static BOOL SampleReady;
-static CFTimeInterval LastScan,LastSampleAttempt;
-static NSUInteger Unmatched;
+static YMCCoverRetry Retry;
 static NSUInteger Scans,ImageCandidates,Matches,Mounts;
 static NSString *Reason=@"no-player";
 #ifdef YMC_GLASS_TESTING
@@ -35,9 +34,14 @@ static void Remove(void){
     [Moving removeAllAnimations];[Overlay removeAllAnimations];[Overlay removeFromSuperlayer];
     Overlay=nil;Moving=nil;HostLayer=nil;HostContents=nil;MountedBounds=CGRectZero;
 }
+// End this eligible artwork lifecycle without modifying the host or losing
+// the scoped root. The next eligible reconcile samples/scans immediately.
+static void ClearArtwork(void){
+    Remove();Artwork=nil;SampleReady=NO;YMCCoverRetryReset(&Retry);
+}
 void YMCNativeCoverStop(void){
     if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{YMCNativeCoverStop();});return;}
-    Remove();ScopedRoot=nil;Artwork=nil;SampleReady=NO;LastScan=LastSampleAttempt=0;Unmatched=0;Reason=@"inactive";
+    ClearArtwork();ScopedRoot=nil;Reason=@"inactive";
 }
 void YMCSetNativeCoverEnabled(BOOL enabled){
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:Pref];
@@ -138,8 +142,17 @@ static void Visit(CALayer *layer,CALayer *root,NSUInteger depth,Search *scan,NSM
         Visit(child,root,depth+1,scan,matches);
     }
 }
+static BOOL MountedHostCurrent(CALayer *host){
+    return host&&HostLayer==host&&Overlay&&Moving&&Overlay.superlayer==host&&Moving.superlayer==Overlay&&
+        HostContents==host.contents&&CGRectEqualToRect(MountedBounds,host.bounds)&&
+        Overlay.cornerRadius==host.cornerRadius&&Overlay.maskedCorners==host.maskedCorners&&
+        (Overlay.cornerCurve==host.cornerCurve||[Overlay.cornerCurve isEqualToString:host.cornerCurve])&&
+        [Moving.contentsGravity isEqualToString:host.contentsGravity]&&
+        Moving.contentsScale==host.contentsScale&&CGRectEqualToRect(Moving.contentsRect,host.contentsRect)&&
+        [Moving animationForKey:@"ymc.cover.motion"]!=nil;
+}
 static void Mount(CALayer *host){
-    if(HostLayer==host&&Overlay.superlayer==host&&HostContents==host.contents&&CGRectEqualToRect(MountedBounds,host.bounds))return;
+    if(MountedHostCurrent(host))return;
     Remove();
     CGImageRef image=LayerImage(host);if(!image)return;
     [CATransaction begin];[CATransaction setDisableActions:YES];
@@ -167,43 +180,63 @@ void YMCNativeCoverReconcile(UIView *root){
     if(ScopedRoot!=root){YMCNativeCoverStop();ScopedRoot=root;}
     BOOL visible=RootVisible(root);
     NSDictionary *np=visible?Metadata():nil;
-    id rawRate=np[MPNowPlayingInfoPropertyPlaybackRate];double rate=[rawRate isKindOfClass:NSNumber.class]?[rawRate doubleValue]:0;
+    id rawRate=np[MPNowPlayingInfoPropertyPlaybackRate];double rate=[rawRate isKindOfClass:NSNumber.class]?[rawRate doubleValue]:NAN;
     NSProcessInfo *p=NSProcessInfo.processInfo;
     BOOL reduced=UIAccessibilityIsReduceMotionEnabled();
 #ifdef YMC_GLASS_TESTING
     if(FixtureReduceMotion>=0)reduced=FixtureReduceMotion!=0;
 #endif
-    if(!YMCNativeCoverEnabled()||!YMCCoverMotion(visible,visible,reduced,
-        p.lowPowerModeEnabled,p.thermalState>=NSProcessInfoThermalStateSerious,rate)){
-        Remove();Reason=@"paused-or-inactive";return;
+    if(!YMCNativeCoverEnabled()){ClearArtwork();Reason=@"disabled";return;}
+    YMCCoverActivity activity=YMCCoverActivityFor(visible,visible,reduced,
+        p.lowPowerModeEnabled,p.thermalState>=NSProcessInfoThermalStateSerious,rate);
+    if(activity!=YMCCoverActive){
+        ClearArtwork();
+        switch(activity){
+            case YMCCoverPlayerInactive:Reason=@"player-inactive";break;
+            case YMCCoverMotionReduced:Reason=@"reduce-motion";break;
+            case YMCCoverLowPower:Reason=@"low-power";break;
+            case YMCCoverThermal:Reason=@"thermal";break;
+            case YMCCoverRateUnavailable:Reason=@"rate-unavailable";break;
+            case YMCCoverPaused:Reason=@"paused";break;
+            case YMCCoverActive:break;
+        }
+        return;
     }
     // A native animated asset is already richer than our static-art motion.
     // Preserve it rather than covering it or extracting its video handler.
     if(@available(iOS 26.0,*)){
         if([np[MPNowPlayingInfoProperty1x1AnimatedArtwork] isKindOfClass:MPMediaItemAnimatedArtwork.class]||
            [np[MPNowPlayingInfoProperty3x4AnimatedArtwork] isKindOfClass:MPMediaItemAnimatedArtwork.class]){
-            Remove();Reason=@"native-animated-art-present";return;
+            ClearArtwork();Reason=@"native-animated-art-present";return;
         }
     }
     // The host already has this artwork. No fetch, no asset lookup or manual input.
     MPMediaItemArtwork *art=np[MPMediaItemPropertyArtwork];
-    if(![art isKindOfClass:MPMediaItemArtwork.class]){Remove();Artwork=nil;SampleReady=NO;Reason=@"no-now-playing-art";return;}
+    if(![art isKindOfClass:MPMediaItemArtwork.class]){ClearArtwork();Reason=@"no-now-playing-art";return;}
     BOOL changed=art!=Artwork;
     CFTimeInterval now=CACurrentMediaTime();
-    if(changed)Unmatched=0;
-    if(changed||(!SampleReady&&now-LastSampleAttempt>=3)){
-        LastSampleAttempt=now;Artwork=art;UIImage *small=[art imageWithSize:CGSizeMake(96,96)];
+    if(changed){Artwork=art;SampleReady=NO;YMCCoverRetryReset(&Retry);}
+    // Host reuse/replacement can change image contents, crop/style, or animation
+    // without replacing the MPMediaItemArtwork wrapper. Remove stale visuals
+    // before waiting for a scan. A changed image forces fresh artwork sampling.
+    BOOL hostImageChanged=HostLayer&&HostContents!=HostLayer.contents;
+    BOOL invalidated=Overlay&&(!MountedHostCurrent(HostLayer)||!CandidateGeometry(HostLayer,root.layer));
+    if(invalidated)Remove();
+    BOOL resample=YMCCoverSampleDue(&Retry,changed||hostImageChanged,SampleReady,now);
+    if(resample){
+        YMCCoverSampleAttempt(&Retry,now);
+        UIImage *small=[art imageWithSize:CGSizeMake(96,96)];
         SampleReady=small.imageOrientation==UIImageOrientationUp&&ReadSample(small.CGImage,&Sample);
     }
     if(!SampleReady){Remove();Reason=@"art-unavailable-or-flat";return;}
-    if(HostLayer&&(!CandidateGeometry(HostLayer,root.layer)||HostContents!=HostLayer.contents||
-                   !CGRectEqualToRect(MountedBounds,HostLayer.bounds)||Overlay.superlayer!=HostLayer)){Remove();changed=YES;}
-    CFTimeInterval spacing=Unmatched?MIN(2.4,.6+.35*Unmatched):.6;
-    if(!changed&&now-LastScan<spacing)return;
-    LastScan=now;Count(&Scans);
+    // A recovering sampler or stale overlay invalidation must bypass old scan
+    // spacing. After a mismatch, refresh the signature at most every 3 s even
+    // if the artwork wrapper is reused by the host.
+    if(!YMCCoverScanDue(&Retry,changed||invalidated||resample,now))return;
+    YMCCoverScanAttempt(&Retry,now);Count(&Scans);
     Search scan={.budget=700};NSMutableArray<CALayer *> *matches=[NSMutableArray new];
     Visit(root.layer,root.layer,0,&scan,matches);
-    if(scan.exhausted||scan.matched!=1){if(Unmatched<8)Unmatched++;Remove();Reason=scan.exhausted?@"bounded-scan":(scan.matched?@"ambiguous-art":@"no-matching-visible-layer");return;}
-    Unmatched=0;Mount(matches.firstObject);
+    if(scan.exhausted||scan.matched!=1){YMCCoverScanResult(&Retry,false);Remove();Reason=scan.exhausted?@"bounded-scan":(scan.matched?@"ambiguous-art":@"no-matching-visible-layer");return;}
+    YMCCoverScanResult(&Retry,true);Mount(matches.firstObject);
     Reason=Overlay?@"moving-existing-cover":@"mount-failed";
 }

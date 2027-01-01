@@ -12,6 +12,7 @@ static const char kStyleState,kScanState;
 static NSHashTable<UIView *> *Styled;
 static NSHashTable<UIView *> *KnownRoots;
 static NSHashTable<UIView *> *KnownPlayerRoots;
+static NSHashTable<UIView *> *ActivePlayerRoots;
 static NSMutableSet<NSString *> *Logged;
 static void (^Log)(NSString *);
 static BOOL Installed;
@@ -33,6 +34,8 @@ static BOOL Installed;
 @property(nonatomic) BOOL configuredCapsule;
 @property(nonatomic,strong) UIColor *oldBackground;
 @property(nonatomic) BOOL clearedBackground;
+@property(nonatomic) BOOL playerSetting;
+@property(nonatomic,weak) UIView *playerScope;
 @end
 @implementation YMCGlassState
 @end
@@ -118,6 +121,46 @@ static BOOL InKnownPlayerRoot(UIView *view){
         if([KnownPlayerRoots containsObject:view])return YES;
     return NO;
 }
+static void ActivatePlayerRoot(UIView *root){
+    if(!root)return;
+    RememberPlayerRoot(root);
+    if(!ActivePlayerRoots)ActivePlayerRoots=[NSHashTable weakObjectsHashTable];
+    [ActivePlayerRoots addObject:root];
+}
+#ifdef YMC_GLASS_TESTING
+static NSHashTable<UIView *> *FixturePlayerRoots;
+#endif
+// A known controller can remain in the hierarchy when the player is
+// minimized or while an unrelated screen is presented. Layout callbacks
+// merely observe that controller; a completed appearance owns styling.
+static UIView *ActivePlayerRootForView(UIView *view){
+    UIWindow *window=view.window;
+    if(!window||!window.windowScene||!window.isKeyWindow||window.windowLevel!=UIWindowLevelNormal||
+       window.windowScene.activationState!=UISceneActivationStateForegroundActive)return nil;
+    UIView *scope=nil;
+    NSUInteger depth=0;
+    for(UIView *a=view;a&&depth<=14;a=a.superview,depth++){
+        if(a.hidden||a.alpha<.05)return nil;
+        if(!scope&&[ActivePlayerRoots containsObject:a])scope=a;
+    }
+    if(!scope)return nil;
+    CGRect f=[scope convertRect:scope.bounds toView:window],w=window.bounds;
+#ifdef YMC_GLASS_TESTING
+    // Explicit synthetic test scopes may be smaller than the full screen.
+    if([FixturePlayerRoots containsObject:scope])return scope;
+#endif
+    // Verify the rest of the owner chain and the actual window overlap.
+    UIView *ancestor=scope;NSUInteger ancestors=0;
+    for(;ancestor&&ancestor!=window&&ancestors<=32;ancestor=ancestor.superview,ancestors++)
+        if(ancestor.hidden||ancestor.alpha<.05)return nil;
+    if(ancestor!=window||window.hidden||window.alpha<.05)return nil;
+    if(!YMCPlayerGlassScopeVisible((YMCMenuRect){f.origin.x,f.origin.y,f.size.width,f.size.height},
+        (YMCMenuRect){w.origin.x,w.origin.y,w.size.width,w.size.height},YES,YES,YES,YES))return nil;
+    CGRect target=[view convertRect:view.bounds toView:window];
+    if(!isfinite(target.origin.x)||!isfinite(target.origin.y)||!isfinite(target.size.width)||!isfinite(target.size.height)||
+       CGRectIsEmpty(target)||!CGRectIntersectsRect(target,w))return nil;
+    return scope;
+}
 // Explicit, local, memory-only diagnostic window. No new hook or network
 // operation is installed. Counts are bounded and use only our known literal
 // identifiers/scopes and fixed outcomes, never arbitrary AX data.
@@ -133,6 +176,7 @@ static NSMutableDictionary<NSString *,NSNumber *> *DiagScopes,*DiagRows,*DiagAXO
 static NSMutableSet<NSString *> *InstalledScopes;
 static NSMapTable<UIView *,NSNumber *> *DiagAXState; // weak roots, one unavailable retry only
 static NSMutableDictionary<NSString *,NSNumber *> *DiagRootCoverage,*DiagViewCoverage,*DiagAXCoverage;
+static NSUInteger DiagPlayerRowRefreshScans;
 static NSUInteger DiagScans,DiagPlayerScans,DiagBudgetStops,DiagDepthStops,DiagAXUnavailable,DiagAXReads,DiagAXRetries,DiagAXRetryAvailable;
 static NSString *OutcomeName(YMCGlassOutcome outcome){
     static NSArray<NSString *> *names;static dispatch_once_t once;
@@ -495,7 +539,7 @@ BOOL YMCNativeGlassDiagnosticsBegin(void){
     DiagRows=[NSMutableDictionary new];DiagAXOnly=[NSMutableDictionary new];DiagContentAXOnly=[NSMutableDictionary new];
     DiagAXState=[NSMapTable weakToStrongObjectsMapTable];
     DiagRootCoverage=[NSMutableDictionary new];DiagViewCoverage=[NSMutableDictionary new];DiagAXCoverage=[NSMutableDictionary new];
-    DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=DiagAXReads=DiagAXRetries=DiagAXRetryAvailable=0;
+    DiagPlayerRowRefreshScans=DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=DiagAXReads=DiagAXRetries=DiagAXRetryAvailable=0;
     PlayerMenuDiagnosticStart();
     return YES;
 }
@@ -589,6 +633,7 @@ NSString *YMCNativeGlassDiagnosticsReport(void){
     [report appendString:@"\nРяд Repeat / Текст / Shuffle:\n"];
     for(NSString *kind in [DiagRows.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",kind,DiagRows[kind]];
     if(!DiagRows.count)[report appendString:@"Полный корень плеера не наблюдался.\n"];
+    [report appendFormat:@"Доп. проходов ряда после перестройки: %lu\n",(unsigned long)DiagPlayerRowRefreshScans];
     [report appendString:@"\nЯвные AX без совпавшего UIView в проходе (три известных ID):\n"];
     for(NSString *identifier in [DiagAXOnly.allKeys sortedArrayUsingSelector:@selector(compare:)])[report appendFormat:@"%@: %@\n",identifier,DiagAXOnly[identifier]];
     [report appendString:@"\nСодержимое плеера (только известные UI-ID, тип UIKit и попадание в окно):\n"];
@@ -615,7 +660,7 @@ static BOOL IsHostContainerName(NSString *name){
 static NSString *Target(UIView *view){
     NSString *identifier=view.accessibilityIdentifier;
     if([IDs() containsObject:identifier ?: @""])return identifier;
-    if([PlayerSettingIDs() containsObject:identifier?:@""]&&InKnownPlayerRoot(view))return identifier;
+    if([PlayerSettingIDs() containsObject:identifier?:@""]&&ActivePlayerRootForView(view))return identifier;
     NSString *name=NSStringFromClass(view.class);
     if([name isEqual:@"MusicLegacyMaple.MiniPlayerCapsuleView"] || [name isEqual:@"_TtC16MusicLegacyMaple21MiniPlayerCapsuleView"])return @"native_mini_player_capsule";
     // Only the specific host button type inside an observed host navigation bar,
@@ -752,13 +797,40 @@ static void Restore(UIView *v){
             current.background=background;b.configuration=current;
         }
     }
-    if(s.backgroundEffectView&&EffectMatches(s.backgroundEffectView.effect,s.appliedEffect))s.backgroundEffectView.effect=s.oldEffect;
+    if(s.backgroundEffectView&&(!s.playerSetting||s.backgroundEffectView.superview==v)&&
+       EffectMatches(s.backgroundEffectView.effect,s.appliedEffect))s.backgroundEffectView.effect=s.oldEffect;
     // Never detach an overlay the host has already moved into a different owner.
     if(s.added.superview==v)[s.added removeFromSuperview];
     if(s.clearedBackground&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=s.oldBackground;
     objc_setAssociatedObject(v,&kStyleState,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+// Only retire the material owned by this tweak; do not mutate a foreign
+// view or infer a target from its shape, position, label or accessibility text.
+static void RestorePlayerRowForRoot(UIView *root){
+    for(UIView *v in Styled.allObjects){
+        YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
+        if(state.playerSetting&&(!root||state.playerScope==root))Restore(v);
+    }
+}
+static void PrunePlayerRowStyles(void){
+    for(UIView *v in Styled.allObjects){
+        YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
+        if(!state.playerSetting)continue;
+        NSString *identifier=v.accessibilityIdentifier;
+        if(![PlayerSettingIDs() containsObject:identifier?:@""]||
+           !state.playerScope || ActivePlayerRootForView(v)!=state.playerScope ||
+           !NativeGlassAllowed()||UIAccessibilityDarkerSystemColorsEnabled()||!Fits(v,identifier)||
+           ([v isKindOfClass:UIControl.class]&&!((UIControl *)v).enabled))Restore(v);
+    }
+}
+static void DeactivatePlayerRoot(UIView *root){
+    if(!root)return;
+    [ActivePlayerRoots removeObject:root];
+    RestorePlayerRowForRoot(root);
+}
 static void Record(UIView *v,YMCGlassState *s,NSString *identifier,NSString *strategy){
+    s.playerSetting=[PlayerSettingIDs() containsObject:identifier?:@""];
+    if(s.playerSetting)s.playerScope=ActivePlayerRootForView(v);
     objc_setAssociatedObject(v,&kStyleState,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(!Styled)Styled=[NSHashTable weakObjectsHashTable];[Styled addObject:v];
     if(!Logged)Logged=[NSMutableSet new];
@@ -997,7 +1069,8 @@ static void YMCStyleNativeControl(UIView *v){
                     NoteOutcome(identifier,YMCGlassOutcomeRetained);return;
                 }
             }
-            if(state.backgroundEffectView&&EffectMatches(state.backgroundEffectView.effect,state.appliedEffect)){NoteOutcome(identifier,YMCGlassOutcomeRetained);return;}
+            if(state.backgroundEffectView&&(!state.playerSetting||state.backgroundEffectView.superview==v)&&
+               EffectMatches(state.backgroundEffectView.effect,state.appliedEffect)){NoteOutcome(identifier,YMCGlassOutcomeRetained);return;}
             // Host supplied a new appearance; never restore a stale configuration.
             Restore(v);
         }
@@ -1082,12 +1155,34 @@ static void Scan(UIView *v,NSUInteger depth,NSUInteger *budget,NSMutableDictiona
     YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
     for(UIView *child in v.subviews.copy){if(!*budget)break;if(child!=state.added)Scan(child,depth+1,budget,rowViews,contentViews);}
 }
+// The host may instantiate its row well after the final controller
+// layout callback. Follow up only on the current fullscreen owner, at the
+// existing monitor's cadence; do not run a new general app-wide scanner.
+static void ScanPlayerRow(UIView *v,NSUInteger depth,NSUInteger *budget){
+    if(!v||!*budget||depth>14||v.hidden||v.alpha<.05)return;
+    --*budget;
+    if([PlayerSettingIDs() containsObject:v.accessibilityIdentifier?:@""])YMCStyleNativeControl(v);
+    YMCGlassState *state=objc_getAssociatedObject(v,&kStyleState);
+    for(UIView *child in v.subviews.copy){
+        if(!*budget)break;
+        if(child!=state.added)ScanPlayerRow(child,depth+1,budget);
+    }
+}
+static void RefreshPlayerRow(UIView *root){
+    PrunePlayerRowStyles();
+    if(!root||ActivePlayerRootForView(root)!=root||!NativeGlassAllowed()||
+       UIAccessibilityDarkerSystemColorsEnabled())return;
+    if(YMCNativeGlassDiagnosticsRunning()&&DiagPlayerRowRefreshScans<9999)DiagPlayerRowRefreshScans++;
+    NSUInteger budget=900;
+    ScanPlayerRow(root,0,&budget);
+}
 static void PlayerMenuReconcile(UIView *root);
 void YMCNativeGlassStyleTree(UIView *root){
     if(!NSThread.isMainThread)return;
     RememberRoot(root);
     PlayerMenuReconcile(root);
     if(!NativeGlassAllowed())return;
+    PrunePlayerRowStyles();
     BOOL diagnostic=YMCNativeGlassDiagnosticsRunning();
     BOOL player=diagnostic&&[KnownPlayerRoots containsObject:root];
     if(diagnostic&&DiagScans<9999)DiagScans++;
@@ -1124,7 +1219,10 @@ void YMCNativeGlassTestSetReduceTransparency(BOOL reduced){
     TestTransparency=reduced?1:0;
     RefreshNativeGlass();
 }
-void YMCNativeGlassTestMarkPlayerScope(UIView *root){RememberPlayerRoot(root);}
+void YMCNativeGlassTestMarkPlayerScope(UIView *root){
+    if(!FixturePlayerRoots)FixturePlayerRoots=[NSHashTable weakObjectsHashTable];
+    [FixturePlayerRoots addObject:root];ActivatePlayerRoot(root);
+}
 void YMCNativeGlassTestFinishDiagnostics(void){DiagDeadline=0;}
 void YMCNativeGlassTestBackgroundProbeEnable(BOOL enable){
     if(!enable&&BackgroundProbeActive)BackgroundProbeEnd(@"Test ended.");
@@ -1157,6 +1255,7 @@ NSUInteger YMCNativeGlassTestCountExplicitAX(id root){
 static __weak UIView *PlayerMenuRoot;
 static NSString *PlayerMenuLastReason;
 static YMCSlotStability SlotStability;
+static YMCPlayerGlassRefresh PlayerRowRefresh;
 static NSTimer *PlayerMenuMonitor;
 static BOOL (^PlayerMenuReady)(UIWindowScene *);
 static void (^PlayerMenuOpen)(UIWindowScene *);
@@ -1298,6 +1397,8 @@ static void PlayerMenuReconcile(UIView *root){
     });
 }
 static void PlayerMenuStopMonitor(void){
+    PlayerRowRefresh.scanning=false;
+    if(PlayerMenuRoot)RestorePlayerRowForRoot(PlayerMenuRoot);
     YMCNativeCoverStop();
     [PlayerMenuMonitor invalidate];PlayerMenuMonitor=nil;
 }
@@ -1310,12 +1411,16 @@ static void PlayerMenuStartMonitor(void){
             PlayerMenuUnmount(NO);PlayerMenuStopMonitor();return;
         }
         PlayerMenuReconcile(root);
+        BOOL eligible=NativeGlassAllowed()&&!UIAccessibilityDarkerSystemColorsEnabled()&&ActivePlayerRootForView(root)==root;
+        if(!eligible)RestorePlayerRowForRoot(root);
+        if(YMCPlayerGlassRefreshDue(&PlayerRowRefresh,CACurrentMediaTime(),eligible))RefreshPlayerRow(root);
     }];
     PlayerMenuMonitor.tolerance=.05;
     [NSRunLoop.mainRunLoop addTimer:PlayerMenuMonitor forMode:NSRunLoopCommonModes];
 }
 static void PlayerMenuAppeared(UIView *root){
     if(PlayerMenuRoot!=root){
+        DeactivatePlayerRoot(PlayerMenuRoot);
         PlayerMenuUnmount(NO);PlayerMenuStopMonitor();PlayerMenuRoot=root;
     }
     PlayerMenuStartMonitor();
@@ -1447,7 +1552,7 @@ static void HookController(NSString *name) {
         ((void(*)(id,SEL,BOOL))previous)(vc,appear,animated);
         if([vc isMemberOfClass:cls]){
             NoteScope(name);
-            if(IsPlayerScopeName(name)){RememberPlayerRoot(vc.view);if(IsBackgroundProbeControllerName(name))PlayerMenuAppeared(vc.view);}
+            if(IsPlayerScopeName(name)){ActivatePlayerRoot(vc.view);if(IsBackgroundProbeControllerName(name))PlayerMenuAppeared(vc.view);}
             if(IsBackgroundProbeControllerName(name)&&BackgroundProbeLifecycleInstalled)BackgroundProbeAppeared(vc);
             Schedule(vc.view);__weak UIViewController *weak=vc;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(weak.viewIfLoaded.window)Schedule(weak.view);});
@@ -1464,7 +1569,7 @@ static void HookController(NSString *name) {
             IMP before=method_getImplementation(lm);
             IMP cleanup=imp_implementationWithBlock(^(__unsafe_unretained UIViewController *vc,BOOL animated){
                 if([vc isMemberOfClass:cls]){
-                    if(playerScope)PlayerMenuDisappeared(vc.viewIfLoaded);
+                    if(playerScope){DeactivatePlayerRoot(vc.viewIfLoaded);PlayerMenuDisappeared(vc.viewIfLoaded);}
                     if(probeScope)BackgroundProbeWillDisappear(vc);
                 }
                 ((void(*)(id,SEL,BOOL))before)(vc,leave,animated);

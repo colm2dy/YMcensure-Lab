@@ -7,6 +7,7 @@ static dispatch_semaphore_t Slot;
 static NSObject *Gate;
 static NSTimeInterval WaitUntil;
 static NSTimeInterval LastRequest;
+static NSString *InFlightKey;
 #ifdef YMC_LRCLIB_TESTING
 static NSData *(^TestTransport)(NSURL *);
 void YMCLRCLIBTestUseTransport(NSData *(^transport)(NSURL *)){TestTransport=[transport copy];}
@@ -111,14 +112,24 @@ NSDictionary *YMCLRCLIBLookupIfCurrent(NSString *title,NSString *artist,NSString
     if(!key)return nil;
     NSDictionary *cached=Hit(key);if(cached)return YMCLRCLIBCached(title,artist,album,durationMs);
     if(NSThread.isMainThread)return nil;
-    Init();NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+2;
+    Init();NSTimeInterval start=NSProcessInfo.processInfo.systemUptime,until=start+2;
+    BOOL joined=NO;
     while(dispatch_semaphore_wait(Slot,dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC))!=0){
-        if(!StillCurrent(check)||NSProcessInfo.processInfo.systemUptime>=until)return nil;
+        if(!StillCurrent(check))return nil;
+        cached=Hit(key);if(cached)return YMCLRCLIBCached(title,artist,album,durationMs);
+        // The lock screen and native lyric UI may request the same verified
+        // metadata concurrently. Wait for that existing lookup rather than
+        // reporting a false miss after the unrelated-track slot timeout.
+        @synchronized(Gate){
+            if(!joined&&[InFlightKey isEqual:key]){joined=YES;until=start+18;}
+        }
+        if(NSProcessInfo.processInfo.systemUptime>=until)return nil;
     }
     NSDictionary *entry=nil;
     @try{
         if(!StillCurrent(check))return nil;
         cached=Hit(key);if(cached)return YMCLRCLIBCached(title,artist,album,durationMs);
+        @synchronized(Gate){InFlightKey=[key copy];}
         NSData *summary=Fetch(YMCLRCLIBSearchURL(title,artist,album,durationMs),check);
         id rows=summary?[NSJSONSerialization JSONObjectWithData:summary options:0 error:NULL]:nil;
         BOOL confirmed=[rows isKindOfClass:NSArray.class]&&[rows count]<=100;
@@ -132,6 +143,9 @@ NSDictionary *YMCLRCLIBLookupIfCurrent(NSString *title,NSString *artist,NSString
         if(!StillCurrent(check))entry=nil;
         else if(confirmed)
             [Cache setObject:@{@"entry":entry?:NSNull.null,@"until":@(NSProcessInfo.processInfo.systemUptime+(entry?600:120))} forKey:key];
-    }@finally{dispatch_semaphore_signal(Slot);}
+    }@finally{
+        @synchronized(Gate){InFlightKey=nil;}
+        dispatch_semaphore_signal(Slot);
+    }
     return entry;
 }

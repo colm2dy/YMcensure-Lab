@@ -26,6 +26,8 @@ NSDictionary *YMCUserLyrics(NSString *tid){
 }
 NSDictionary *YMCSourceLyricsCached(NSString *tid){(void)tid;return nil;}
 NSDictionary *YMCSourceLyrics(NSString *tid){(void)tid;assert(0);return nil;}
+NSDictionary *YMCSourceLyricsIfCurrent(NSString *tid,BOOL (^current)(void)){(void)tid;(void)current;assert(0);return nil;}
+NSDictionary *YMCSeenInfo(NSString *tid){(void)tid;return nil;}
 NSString *YMCLyricsSource(void){return @"";}
 static BOOL BuiltIn=NO;
 static _Atomic unsigned DelayedAttempts, EarlyAttempts;

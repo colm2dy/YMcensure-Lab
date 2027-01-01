@@ -545,7 +545,8 @@ static NSString *LrcToText(NSString *lrc) {
     (void)session;(void)task;self.complete=!error&&self.valid;dispatch_semaphore_signal(self.done);
 }
 @end
-static NSString *VerifiedLegacyLyrics(NSString *link,BOOL synced){
+static NSString *VerifiedLegacyLyrics(NSString *link,BOOL synced,BOOL (^current)(void)){
+    if(current&&!current())return nil;
     NSURL *url=[NSURL URLWithString:link];
     if(![url.scheme.lowercaseString isEqual:@"https"]||!url.host.length||url.user.length||url.password.length||url.fragment.length||(url.port&&url.port.integerValue!=443)||link.length>4096)return nil;
     static NSCache *cache;static dispatch_once_t once;
@@ -560,8 +561,12 @@ static NSString *VerifiedLegacyLyrics(NSString *link,BOOL synced){
     NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
     [req setValue:@"text/plain, application/octet-stream" forHTTPHeaderField:@"Accept"];
     NSURLSessionDataTask *task=[session dataTaskWithRequest:req];[task resume];
-    if(dispatch_semaphore_wait(delegate.done,dispatch_time(DISPATCH_TIME_NOW,9*NSEC_PER_SEC))!=0){[task cancel];[session invalidateAndCancel];return nil;}
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+9;
+    while(dispatch_semaphore_wait(delegate.done,dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC))!=0){
+        if((current&&!current())||NSProcessInfo.processInfo.systemUptime>=deadline){[task cancel];[session invalidateAndCancel];return nil;}
+    }
     [session finishTasksAndInvalidate];
+    if(current&&!current())return nil;
     NSData *bytes=delegate.complete?[delegate.bytes copy]:nil;
     if(!YMCLyricsPayloadOK(bytes.bytes,bytes.length))return nil;
     NSString *text=LyricsString([[NSString alloc]initWithData:bytes encoding:NSUTF8StringEncoding]);
@@ -575,13 +580,15 @@ static NSString *VerifiedLegacyLyrics(NSString *link,BOOL synced){
 }
 
 static NSData *LyricsEntryResponse(NSURL *url, NSDictionary *entry, NSString *source);
-NSData *YMCLyricsResponse(NSURL *url) {
+NSData *YMCLyricsResponse(NSURL *url){return YMCLyricsResponseIfCurrent(url,nil);}
+NSData *YMCLyricsResponseIfCurrent(NSURL *url,BOOL (^current)(void)) {
+    if(current&&!current())return nil;
     NSArray *c = [url.path componentsSeparatedByString:@"/"];
     NSString *tid = c.count > 2 ? IdOf(c[2]) : @"";
     NSString *ly = LyricsURL(tid);if(!ly)return nil;
     BOOL sync=LyricsSync(ly),wantLrc=[[url.query uppercaseString] containsString:@"FORMAT=LRC"];
     if(wantLrc&&!sync)return nil;
-    NSString *text=VerifiedLegacyLyrics(ly,sync);if(!text)return nil;
+    NSString *text=VerifiedLegacyLyrics(ly,sync,current);if(!text||(current&&!current()))return nil;
     return LyricsEntryResponse(url,sync?@{@"synced":text}:@{@"plain":text},@"YMcensure");
 }
 
@@ -592,7 +599,7 @@ BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data) {
     id j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     id res = [j isKindOfClass:[NSDictionary class]] ? j[@"result"] : nil;
     id dl = [res isKindOfClass:[NSDictionary class]] ? res[@"downloadUrl"] : nil;
-    return [dl isKindOfClass:[NSString class]] && [dl length] > 0;
+    return LyricsDownloadURLValid(dl);
 }
 
 static NSData *LyricsEntryResponse(NSURL *url, NSDictionary *entry, NSString *source) {
@@ -619,6 +626,9 @@ NSData *YMCUserLyricsResponse(NSURL *url) {
     return LyricsEntryResponse(url, YMCUserLyrics(LyricsTrackID(url)), @"Свои тексты");
 }
 
-NSData *YMCSourceLyricsResponse(NSURL *url) {
-    return LyricsEntryResponse(url, YMCSourceLyrics(LyricsTrackID(url)), @"База текстов");
+NSData *YMCSourceLyricsResponse(NSURL *url){return YMCSourceLyricsResponseIfCurrent(url,nil);}
+NSData *YMCSourceLyricsResponseIfCurrent(NSURL *url,BOOL (^current)(void)) {
+    if(current&&!current())return nil;
+    NSDictionary *entry=YMCSourceLyricsIfCurrent(LyricsTrackID(url),current);
+    return (!current||current())?LyricsEntryResponse(url,entry,@"База текстов"):nil;
 }

@@ -25,6 +25,21 @@ static inline NSString *TimedLyricsString(id value) {
     return IsTimedLyrics(text) ? text : nil;
 }
 
+// A native lyric API response is useful only if it points to a usable
+// HTTPS download or our already validated inline text. Do not fetch it here.
+static inline BOOL LyricsDownloadURLValid(id raw) {
+    if(![raw isKindOfClass:NSString.class]||![raw length])return NO;
+    NSString *s=raw,*prefix=@"data:text/plain;charset=utf-8,";
+    if([s hasPrefix:prefix]){
+        if(s.length>YMC_LYRICS_MAX_BYTES*3u+prefix.length)return NO;
+        return LyricsString([[s substringFromIndex:prefix.length] stringByRemovingPercentEncoding])!=nil;
+    }
+    if(s.length>4096)return NO;
+    NSURL *url=[NSURL URLWithString:s];
+    return [url.scheme.lowercaseString isEqual:@"https"]&&url.host.length&&
+        !url.user.length&&!url.password.length&&!url.fragment.length&&(!url.port||url.port.integerValue==443);
+}
+
 // Normalized interchange format; never invents text or timing.
 static inline NSDictionary *LyricsEntry(id value) {
     if (![value isKindOfClass:[NSDictionary class]]) return nil;
@@ -51,6 +66,20 @@ static inline NSInteger LyricsDuration(id duration) {
     double d=[duration doubleValue];
     return isfinite(d)&&d>=1000&&d<=24*60*60*1000&&floor(d)==d?(NSInteger)d:0;
 }
+// Host lists contain partial representations of the exact same track ID.
+// Never erase a previously observed artist/duration solely because a list row
+// omits it; retain fields only when title and any supplied metadata agree.
+static inline NSDictionary *LyricsMergeSeenMetadata(NSDictionary *previous,NSString *title,NSString *artist,NSInteger durationMs) {
+    NSString *t=LyricsMetadataNorm(title),*a=LyricsMetadataNorm(artist);
+    NSInteger d=LyricsDuration(@(durationMs)),oldD=0;
+    previous=[previous isKindOfClass:NSDictionary.class]?previous:nil;
+    NSString *oldT=LyricsMetadataNorm(previous[@"t"]),*oldA=LyricsMetadataNorm(previous[@"a"]);
+    oldD=LyricsDuration(previous[@"d"]);
+    BOOL same=t&&oldT&&[t isEqual:oldT]&&(!a||!oldA||[a isEqual:oldA])&&
+        (!d||!oldD||d==oldD);
+    return @{@"t":title?:@"",@"a":a?artist:(same&&oldA?previous[@"a"]:@""),@"d":@(d?d:(same?oldD:0))};
+}
+
 static inline BOOL LyricsMetadataMatches(id title,id artist,NSInteger duration,NSDictionary *row){
     NSString *k=LyricsMetadataKey(title,artist),*r=LyricsMetadataKey(row[@"title"],row[@"artist"]);
     NSInteger d=LyricsDuration(row[@"durationMs"]);

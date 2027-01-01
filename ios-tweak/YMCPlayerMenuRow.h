@@ -73,3 +73,30 @@ static inline bool YMCSlotClearForMount(YMCSlotStability *state, double now, boo
     }
     return now-state->since>=.45;
 }
+
+// A player may be retained by the host while the minimized/transitioning
+// subtree remains mounted. Style only a normal, active, key window with a
+// full-screen player owner. This is eligibility, not proof of visible pixels.
+static inline bool YMCPlayerGlassScopeVisible(YMCMenuRect root, YMCMenuRect window,
+                                               bool ownerActive, bool keyNormal, bool sceneActive,
+                                               bool ancestorFlagsClear) {
+    if(!ownerActive || !keyNormal || !sceneActive || !ancestorFlagsClear ||
+       !YMCMenuRectValid(root) || !YMCMenuRectValid(window))return false;
+    if(!isfinite(root.x+root.w)||!isfinite(root.y+root.h)||!isfinite(window.x+window.w)||!isfinite(window.y+window.h))return false;
+    double right=fmin(root.x+root.w,window.x+window.w),left=fmax(root.x,window.x);
+    double bottom=fmin(root.y+root.h,window.y+window.h),top=fmax(root.y,window.y);
+    if(!isfinite(right)||!isfinite(left)||!isfinite(bottom)||!isfinite(top))return false;
+    return right-left>=.85*window.w && bottom-top>=.85*window.h;
+}
+
+// A bounded follow-up scan detects late-arriving identified host views when
+// the enclosing controller is no longer issuing layout callbacks.
+typedef struct { double last; bool scanning; } YMCPlayerGlassRefresh;
+static inline bool YMCPlayerGlassRefreshDue(YMCPlayerGlassRefresh *state,double now,bool eligible) {
+    if(!state)return false;
+    if(!eligible||!isfinite(now)){state->scanning=false;return false;}
+    if(!state->scanning||now<state->last||now-state->last>=1.15){
+        state->scanning=true;state->last=now;return true;
+    }
+    return false;
+}

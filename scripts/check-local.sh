@@ -20,5 +20,12 @@ trap 'rm -f "$bin"' EXIT
 bash ios-tweak/tests/test-now-lyrics.sh --core-only
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test-native-cover.c -lm -o "$bin"
 "$bin"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pthread ios-tweak/tests/test-native-lyrics-request.c -o "$bin"
+"$bin"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_lyrics_guard.c -o "$bin"
+"$bin"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror ios-tweak/tests/test_player_glass_refresh.c -lm -o "$bin"
+"$bin"
+python3 -B ios-tweak/tests/check_player_glass_refresh.py
 printf '\nPASS: portable storage, synthetic IPA packaging, state/geometry and timed lyrics guards.\n'
 printf 'NOT COVERED: iOS compilation / Simulator and OS-specific desktop integration.\n'

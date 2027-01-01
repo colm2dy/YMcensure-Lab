@@ -3,6 +3,7 @@
 #import "YMCLyricsGuard.h"
 #import "YMCNowLyricsInputs.h"
 #import "YMCLRCLIBProvider.h"
+#import "YMCLRCLIBFormat.h"
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -267,14 +268,26 @@ static void BeginLoad(NSDictionary *snapshot,uint64_t generation){
             BOOL stillActive=NO;
             @synchronized(Gate){stillActive=Active&&Generation==generation;}
             if(!text.length&&stillActive&&YMCLyricsSource().length&&!YMCLRCLIBEnabled())
-                text=YMCSourceLyrics(tid)[@"synced"];
+                text=YMCSourceLyricsIfCurrent(tid,^BOOL{@synchronized(Gate){return Active&&Generation==generation;}})[@"synced"];
             if(needsSource&&text.length){@synchronized(Gate){if(Active&&Generation==generation)Count(&SourceMatches);}}
         }
         BOOL current=NO;@synchronized(Gate){current=Active&&Generation==generation;}
         if(!text.length&&current&&YMCLRCLIBEnabled()&&duration>=1&&duration<=86400){
             @synchronized(Gate){if(Active&&Generation==generation)Count(&BuiltInAttempts);}
             NSString *album=String(snapshot[MPMediaItemPropertyAlbumTitle]);
-            text=YMCLRCLIBLookupIfCurrent(title,artist,album,(NSInteger)llround(duration*1000),^BOOL{
+            NSInteger ms=(NSInteger)llround(duration*1000);
+            // Reuse the canonical observed track metadata only when the exact
+            // ID is already unambiguous and normalized fields still agree.
+            // This eliminates duplicate cache keys for the native player and
+            // Now Playing's slightly different millisecond representation.
+            NSDictionary *seen=tid.length?YMCSeenInfo(tid):nil;
+            NSInteger observed=LyricsDuration(seen[@"d"]);
+            if(observed&&llabs((long long)observed-ms)<=2000&&
+               [YMCLRCLIBCleanTitle(title) isEqual:YMCLRCLIBCleanTitle(seen[@"t"])]&&
+               [LyricsMetadataNorm(artist) isEqual:LyricsMetadataNorm(seen[@"a"])]){
+                title=seen[@"t"];artist=seen[@"a"];ms=observed;
+            }
+            text=YMCLRCLIBLookupIfCurrent(title,artist,album,ms,^BOOL{
                 @synchronized(Gate){return Active&&Generation==generation;}
             })[@"synced"];
             if(text.length){@synchronized(Gate){if(Active&&Generation==generation)Count(&SourceMatches);}}

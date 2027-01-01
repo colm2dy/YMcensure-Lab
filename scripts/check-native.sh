@@ -21,5 +21,8 @@ bash ios-tweak/tests/test-lab-state.sh
 bash ios-tweak/build.sh
 bash glass-preview/run-panel.sh
 # The separate component/host structural fixture is useful specifically when changing native glass/host controls:
-if [[ "${YMC_CHECK_HOST:-0}" == 1 ]]; then bash glass-preview/run.sh; fi
+if [[ "${YMC_CHECK_HOST:-0}" == 1 ]]; then
+    bash glass-preview/run.sh
+    bash maple-native-fixture/run.sh
+fi
 printf '\nPASS: selected native fixtures and compile. NOT COVERED: physical iPhone and OS-specific Go desktop integration.\n'
