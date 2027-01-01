@@ -24,8 +24,14 @@ NSDictionary *YMCUserLyrics(NSString *tid){
 NSDictionary *YMCSourceLyricsCached(NSString *tid){(void)tid;return nil;}
 NSDictionary *YMCSourceLyrics(NSString *tid){(void)tid;assert(0);return nil;}
 NSString *YMCLyricsSource(void){return @"";}
-BOOL YMCLRCLIBEnabled(void){return NO;}
-NSDictionary *YMCLRCLIBLookup(NSString *t,NSString *a,NSString *album,NSInteger d){(void)t;(void)a;(void)album;(void)d;assert(0);return nil;}
+static BOOL BuiltIn=NO;
+BOOL YMCLRCLIBEnabled(void){return BuiltIn;}
+NSDictionary *YMCLRCLIBLookup(NSString *t,NSString *a,NSString *album,NSInteger d){
+    (void)album;assert(BuiltIn);
+    if([t isEqual:@"Тест C"]&&[a isEqual:@"Тестовый автор"]&&d==30000)
+        return @{@"synced":@"[00:04] Синтетическая строка из автоисточника"};
+    return nil;
+}
 
 static NSDictionary *Track(NSString *title,double t,double rate){
     return @{MPMediaItemPropertyTitle:title,MPMediaItemPropertyArtist:@"Тестовый автор",
@@ -70,10 +76,13 @@ int main(void){@autoreleasepool{
     assert(!YMCNowLyricsKnownDownload(dl));
     c.nowPlayingInfo=Track(@"Тест A",4.5,0);WaitFor(c,@"Синтетическая строка B");
     c.nowPlayingInfo=Track(@"Тест A",3.7,1);WaitFor(c,@"Синтетическая строка B");
-    YMCSetNowLyricsEnabled(NO);WaitFor(c,@"Тестовый автор");
+    BuiltIn=YES;c.nowPlayingInfo=Track(@"Тест C",4.5,0);
+    // No Yandex ID exists for C, metadata-only provider must still work.
+    WaitFor(c,@"Синтетическая строка из автоисточника");
+    YMCSetNowLyricsEnabled(NO);BuiltIn=NO;WaitFor(c,@"Тестовый автор");
     assert(!YMCNowLyricsEnabled());
     c.nowPlayingInfo=Track(@"Тест A",2.5,0);WaitFor(c,@"Тестовый автор");
-    puts("PASS native Objective-C fixture: opt-in, seek, blank interval, track transition, passive LRC mapping, playback clock, disabled restore, queue preservation");
+    puts("PASS native Objective-C fixture: opt-in, seek, blank interval, track transition, passive LRC mapping, metadata-only fallback without host ID, playback clock, disabled restore, queue preservation");
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ymc_lockscreen_lyrics"];
     return 0;
 }}
