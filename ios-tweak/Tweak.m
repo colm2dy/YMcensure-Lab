@@ -17,6 +17,7 @@
 #import "YMCHistory.h"
 #import "YMCRevive.h"
 #import "YMCExtras.h"
+#import "YMCNowPlayingLyrics.h"
 #import <Security/Security.h>
 
 static NSString *const kHandled = @"YMCHandled";
@@ -450,6 +451,9 @@ static NSString *TrackIdFromURL(NSURL *u) {
 + (BOOL)canInitWithRequest:(NSURLRequest *)r {
     if ([NSURLProtocol propertyForKey:kHandled inRequest:r]) return NO;
     NSURL *u = r.URL;
+    // Only the exact LRC URL already returned by the host API; no new network
+    // request and no extra host/stream interception.
+    if([r.HTTPMethod isEqual:@"GET"]&&YMCNowLyricsKnownDownload(u))return YES;
     NSString *h = u.host.lowercaseString;
     if (!h.length) return NO;
     if (![h hasSuffix:@"yandex.net"] && ![h hasSuffix:@"yandex.ru"] && ![h hasSuffix:@"yandex.com"]) return NO;
@@ -479,6 +483,7 @@ static NSString *TrackIdFromURL(NSURL *u) {
 
 - (void)startLoading {
     NSURL *u0 = self.request.URL;
+    if([self.request.HTTPMethod isEqual:@"GET"]&&YMCNowLyricsKnownDownload(u0)){[self startUpstream];return;}
     if (YMCBlockAnalytics() && YMCIsAnalyticsHost(u0.host)) {
         YMCNoteBlocked();
         NSHTTPURLResponse *r0 = [[NSHTTPURLResponse alloc] initWithURL:u0 statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Length": @"0"}];
@@ -510,6 +515,7 @@ static NSString *TrackIdFromURL(NSURL *u) {
 
 - (void)startUpstream {
     NSMutableURLRequest *req = [self.request mutableCopy];
+    BOOL nativeLrcDownload=[req.HTTPMethod isEqual:@"GET"]&&YMCNowLyricsKnownDownload(req.URL);
     [NSURLProtocol setProperty:@YES forKey:kHandled inRequest:req];
     [req setValue:nil forHTTPHeaderField:@"Accept-Encoding"]; // сжатие снимет сама сессия
     __weak YMCProtocol *w = self;
@@ -517,8 +523,8 @@ static NSString *TrackIdFromURL(NSURL *u) {
         YMCProtocol *s = w;
         if (!s) return;
         if (err || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
-            YMLog(@"%@: ошибка сети %@", s.request.URL.path, err.localizedDescription);
-            if ([s.request.URL.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(s.request.URL), YMCStatusError);
+            if(!nativeLrcDownload)YMLog(@"%@: ошибка сети %@", s.request.URL.path, err.localizedDescription);
+            if (!nativeLrcDownload && [s.request.URL.path.lowercaseString containsString:@"file-info"]) YMCHistoryAdd(TrackIdFromURL(s.request.URL), YMCStatusError);
             [s.client URLProtocol:s didFailWithError:err ?: [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil]];
             return;
         }
@@ -530,6 +536,22 @@ static NSString *TrackIdFromURL(NSURL *u) {
             NSURL *url = s2.request.URL;
             NSInteger st = hr.statusCode;
             NSData *out = data ?: [NSData data];
+            if(nativeLrcDownload){
+                YMCNowLyricsObserveDownload(url,hr.URL,st,out);
+                // Pass the host's text through unchanged. Never run music/JSON
+                // rewriting or cache URLs as track content.
+                NSMutableDictionary *hdr=[hr.allHeaderFields mutableCopy]?:[NSMutableDictionary new];
+                for(id key in [hdr.allKeys copy]){
+                    if([[key description] caseInsensitiveCompare:@"Content-Encoding"]==NSOrderedSame||
+                       [[key description] caseInsensitiveCompare:@"Content-Length"]==NSOrderedSame)[hdr removeObjectForKey:key];
+                }
+                hdr[@"Content-Length"]=[NSString stringWithFormat:@"%lu",(unsigned long)out.length];
+                NSHTTPURLResponse *nr=[[NSHTTPURLResponse alloc]initWithURL:hr.URL?:url statusCode:st HTTPVersion:@"HTTP/1.1" headerFields:hdr];
+                [s2.client URLProtocol:s2 didReceiveResponse:nr cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [s2.client URLProtocol:s2 didLoadData:out];
+                [s2.client URLProtocolDidFinishLoading:s2];return;
+            }
+            YMCNowLyricsObserveAPI(url,st,out);
             if (YMCEnabled() && YMCReviveEnabled()) {
                 NSData *rv = YMCReviveResponse(url, &st, out, s2.request);
                 if (rv) out = rv;
@@ -760,6 +782,7 @@ __attribute__((constructor)) static void YMCInit(void) {
         YMLog(@"шаг 3: запускаю список");
         [[YMCList shared] start];
         YMCSetRefreshHandler(^{ [[YMCList shared] refresh]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ YMCNowLyricsInstall(); });
         YMCUIStart(NO);
         YMLog(@"шаг 4: конструктор закончен");
     }

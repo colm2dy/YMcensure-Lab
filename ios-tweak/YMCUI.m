@@ -11,6 +11,7 @@
 #import "YMCTheme.h"
 #import "YMCNativeGlass.h"
 #import "YMCExtras.h"
+#import "YMCNowPlayingLyrics.h"
 #import "YMCCapsuleGeometry.h"
 #import "YMCMenuPreset.h"
 #import "YMCAuraPanel.h"
@@ -176,7 +177,7 @@ static UILabel *gRefreshNotice;
 static UILabel *gAnalyticsCountLabel, *gAnalyticsScopeLabel, *gPanelTransparencyHint, *gPanelTransparencyTitle, *gPanelTransparencyValue;
 static UIStackView *gPanelTransparencyHeader;
 static YMCPanelTransparencySlider *gPanelTransparencySlider;
-static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass;
+static M3Switch *gSwMain, *gSwRevive, *gSwMarks, *gSwBlock, *gSwGlass, *gSwNowLyrics;
 static UIStackView *gInfoRow;
 static UIView *gInfoFill;
 static NSArray<M3Button *> *gSettingsButtons;
@@ -1464,11 +1465,13 @@ static void ApplyMenuPreset(YMCMenuPreset p) {
     // every continuous native control movement.
     ApplyPanelTransparency(value);
 }
+- (void)nowLyricsChanged:(M3Switch *)s { YMCSetNowLyricsEnabled(s.on); s.on=YMCNowLyricsEnabled(); }
 - (void)nativeGlassChanged:(M3Switch *)s { YMCSetNativeGlassEnabled(s.on); YMCLogExt(s.on ? @"стекло штатных кнопок включено" : @"стекло штатных кнопок выключено"); }
 - (void)nativeGlassDiagnostics:(UIButton *)sender {
     RememberDialogReturnFocus(sender);
     if(!YMCNativeGlassDiagnosticsAvailable())return;
     NSString *report=YMCNativeGlassDiagnosticsReport();
+    if(report.length)report=[report stringByAppendingFormat:@"\n\n%@",YMCNowLyricsDiagnostics()];
     __weak YMCWindow *window=gWindow;
     uint64_t generation=gSheetTransitionGeneration;
     __block uint64_t serial=0;
@@ -2240,7 +2243,7 @@ static void ResetOverlayForRebuild(void) {
     gAnalyticsCountLabel=nil;gAnalyticsScopeLabel=nil;
     gPanelTransparencyHint=nil;gPanelTransparencyTitle=nil;gPanelTransparencyValue=nil;
     gPanelTransparencyHeader=nil;gPanelTransparencySlider=nil;
-    gSwMain=nil;gSwRevive=nil;gSwMarks=nil;gSwBlock=nil;gSwGlass=nil;
+    gSwMain=nil;gSwRevive=nil;gSwMarks=nil;gSwBlock=nil;gSwGlass=nil;gSwNowLyrics=nil;
     gInfoRow=nil;gInfoFill=nil;gInfoSig=nil;
     gSettingsButtons=nil;gSettingsPairs=nil;gSettingsSwitchRows=nil;
     gAuraEmblem.presentationActive=NO;
@@ -2504,7 +2507,14 @@ static void BuildUI(UIWindowScene *scene) {
     UIView *protectionCard = GlassGroup(@[swMain,HairlineDivider(),swRevive,HairlineDivider(),swMarks,HairlineDivider(),swBlock,analyticsDetails]);
     gSwGlass=[M3Switch new];gSwGlass.on=YMCNativeGlassEnabled();
     [gSwGlass addTarget:act action:@selector(nativeGlassChanged:) forControlEvents:UIControlEventValueChanged];
-    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[copy,find,own,lyrics,importLyrics,gLyricsImportStatus]];
+    gSwNowLyrics=[M3Switch new];gSwNowLyrics.on=YMCNowLyricsEnabled();
+    gSwNowLyrics.enabled=YMCNowLyricsAvailable();
+    [gSwNowLyrics addTarget:act action:@selector(nowLyricsChanged:) forControlEvents:UIControlEventValueChanged];
+    gSwNowLyrics.accessibilityIdentifier=@"ymc.lockscreen.lyrics";
+    UIStackView *nowLyricsRow=SwitchRow(@"Текст вместо артиста",
+        @"Экран блокировки и системный плеер · синхронные тексты из выбранного источника",gSwNowLyrics);
+    [switchRows addObject:nowLyricsRow];
+    NSMutableArray *playerRows=[NSMutableArray arrayWithArray:@[nowLyricsRow,HairlineDivider(),copy,find,own,lyrics,importLyrics,gLyricsImportStatus]];
     NSMutableArray *appearanceRows=[NSMutableArray arrayWithObject:transparencyControls];
     if(@available(iOS 26.0,*)){
         UIStackView *glassRow=SwitchRow(@"Стекло штатных кнопок", @"Только материал, оригинальные действия и размеры", gSwGlass);

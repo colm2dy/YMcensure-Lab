@@ -1,5 +1,6 @@
 #import "YMCExtras.h"
 #import "YMCLyricsFormat.h"
+#import "YMCNowPlayingLyrics.h"
 #import "YMCUI.h"
 #import "YMCRevive.h"
 #import <MediaPlayer/MediaPlayer.h>
@@ -142,10 +143,27 @@ static NSString *Norm(NSString *s) {
 }
 
 static NSDictionary *NowPlayingBasic(void) {
-    NSDictionary *i = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    NSDictionary *i = YMCNowLyricsOriginalInfo();
     NSString *t = i[MPMediaItemPropertyTitle], *a = i[MPMediaItemPropertyArtist];
     if (![t isKindOfClass:[NSString class]] || !t.length) return nil;
     return @{@"t": t, @"a": [a isKindOfClass:[NSString class]] ? a : @""};
+}
+
+NSString *YMCSeenIdForMetadata(NSString *title, NSString *artist, NSInteger durationMs) {
+    if (!title.length || !artist.length || durationMs <= 0) return nil;
+    NSString *t=Norm(title), *a=Norm(artist), *best=nil;
+    EnsureSeen();
+    @synchronized(gSeenLock){
+        for (NSString *tid in gSeen) {
+            NSDictionary *e=gSeen[tid];
+            NSInteger d=LyricsDuration(e[@"d"]);
+            if(!ValidLyricsID(tid)||!d||llabs((long long)d-durationMs)>2000||
+               ![Norm(e[@"t"]) isEqualToString:t]||![Norm(e[@"a"]) isEqualToString:a])continue;
+            if(best)return nil; // duplicate releases with same metadata: do not guess
+            best=tid;
+        }
+    }
+    return best;
 }
 
 NSString *YMCSeenIdForNowPlaying(void) {
@@ -380,7 +398,7 @@ NSInteger YMCImportLyricsDatabaseData(NSData *data){
         if(![data writeToFile:ImportedLyricsPath() options:NSDataWritingAtomic error:nil])return -1;
         gImportedLyrics=db;gImportedLoaded=YES;
     }
-    Notify();return [db[@"count"] integerValue];
+    YMCNowLyricsInvalidate();Notify();return [db[@"count"] integerValue];
 }
 NSDictionary *YMCUserLyrics(NSString *tid) {
     if(!ValidLyricsID(tid))return nil;
@@ -403,7 +421,7 @@ BOOL YMCSetUserLyrics(NSString *tid, NSString *text) {
         NSData *data = [NSJSONSerialization dataWithJSONObject:db options:0 error:nil];
         if (!data || ![data writeToFile:UserLyricsPath() atomically:YES]) return NO;
         gUserLyrics = [db copy];
-        return YES;
+        YMCNowLyricsInvalidate();return YES;
     }
 }
 
@@ -414,7 +432,7 @@ BOOL YMCSetLyricsSource(NSString *source) {
     if (clean.length && !LyricsSourceURLWithMetadata(clean, @"1", @"Тестовая запись", @"Тестовый исполнитель", 180000)) return NO;
     if (clean.length) [UD() setObject:clean forKey:@"ymc_lyrics_source"];
     else [UD() removeObjectForKey:@"ymc_lyrics_source"];
-    return YES;
+    YMCNowLyricsInvalidate();return YES;
 }
 
 // Do not forward track metadata, session cookies or credentials to a redirect

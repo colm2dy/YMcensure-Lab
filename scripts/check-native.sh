@@ -12,6 +12,7 @@ xcodebuild -version
 sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
 [[ "${sdk_version%%.*}" =~ ^[0-9]+$ ]] && (( ${sdk_version%%.*} >= 26 )) || { echo "NOT COVERED: Xcode iOS 26+ SDK is required." >&2; exit 2; }
 bash ios-tweak/tests/test-lyrics-format.sh
+bash ios-tweak/tests/test-now-lyrics.sh --native-only
 bash ios-tweak/tests/test-sanitized-log.sh
 bash ios-tweak/tests/test-local-media.sh
 bash ios-tweak/tests/test-lab-rules.sh
