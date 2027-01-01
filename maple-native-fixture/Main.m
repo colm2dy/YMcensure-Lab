@@ -145,14 +145,22 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
             found++;
             Require(v.superview==owner&&[v isKindOfClass:UILabel.class]&&
                     [((UILabel *)v).text isEqual:line]&&!v.userInteractionEnabled,@"wrong player subtitle or owner");
+            if(owner==self.player.view){
+                CGRect expected=self.player.artist.frame,actual=v.frame;
+                Require(fabs(actual.origin.x-expected.origin.x)<.5&&fabs(actual.origin.y-expected.origin.y)<.5&&
+                        fabs(actual.size.width-expected.size.width)<.5&&fabs(actual.size.height-expected.size.height)<.5,
+                        @"AX subtitle does not cover the artist frame");
+            }
         }
     }
-    Require(found==(line?1:0),[NSString stringWithFormat:@"subtitle count · %@",YMCPlayerSubtitleDiagnostics()]);
+    Require(found==(line?1:0),[NSString stringWithFormat:@"subtitle count · target=%@ expected=%d found=%lu cue=%d · %@",
+        owner==self.player.view?@"AX-root":(owner?@"artist":@"none"),line!=nil,(unsigned long)found,
+        YMCNowLyricsPlayerLine().length>0,YMCPlayerSubtitleDiagnostics()]);
     Require([self.player.artist.text isEqual:@"Artist"],@"host artist changed");
 }
 - (void)expectLine:(NSString *)line owner:(UIView *)owner {
-    [self expectProjection:line owner:owner];
     Require([self.center.nowPlayingInfo[MPMediaItemPropertyArtist] isEqual:(line?:@"Artist")],@"system artist out of sync");
+    [self expectProjection:line owner:owner];
 }
 - (void)checkAmbiguousSubtitle{
     [self expectLine:@"Test two" owner:self.player.artist];
@@ -177,7 +185,26 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
                     @"tappable artist lost title, line or hit");
             [duplicate removeFromSuperview];
             self.player.artist.accessibilityIdentifier=@"big_player_component_subtitle";
-            Later(1.3,^{[self expectLine:@"Test two" owner:self.player.artist];[self checkMounted];});
+            Later(1.3,^{[self expectLine:@"Test two" owner:self.player.artist];[self checkAXBounds];});
+        });
+    });
+}
+// Keep this additional rejection/recovery check outside the timed cover swap.
+- (void)checkAXBounds{
+    self.player.artist.accessibilityIdentifier=nil;
+    UIAccessibilityElement *element=[[UIAccessibilityElement alloc]initWithAccessibilityContainer:self.player.view];
+    element.accessibilityIdentifier=@"big_player_component_subtitle";
+    element.accessibilityFrameInContainerSpace=CGRectOffset(self.player.artist.frame,-80,0);
+    self.player.view.accessibilityElements=@[element];
+    Later(.9,^{
+        [self expectProjection:nil owner:nil];
+        Require([self.center.nowPlayingInfo[MPMediaItemPropertyArtist] isEqual:@"Test two"],@"invalid AX changed system artist");
+        element.accessibilityFrameInContainerSpace=self.player.artist.frame;
+        Later(1.3,^{
+            [self expectLine:@"Test two" owner:self.player.view];
+            self.player.view.accessibilityElements=nil;
+            self.player.artist.accessibilityIdentifier=@"big_player_component_subtitle";
+            Later(.9,^{[self expectLine:@"Test two" owner:self.player.artist];[self checkMounted];});
         });
     });
 }
@@ -205,6 +232,9 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
             element.accessibilityIdentifier=@"big_player_component_subtitle";
             element.accessibilityFrameInContainerSpace=self.player.artist.frame;
             self.player.view.accessibilityElements=@[element];
+            Require(element.accessibilityContainer==self.player.view&&
+                    CGRectEqualToRect(element.accessibilityFrameInContainerSpace,self.player.artist.frame),
+                    @"fixture lost the declared AX container frame");
             self.center.nowPlayingInfo=Sample(@"Sample A",2.5);
             UIImage *next=ArtworkVariant(YES);YMCNativeCoverTestMetadata(CoverMetadata(next,1));
             Later(1.1,^{
@@ -302,7 +332,7 @@ static NSDictionary *CoverMetadata(UIImage *art,double rate){
         Require([self mounted]==nil&&self.fallback,@"floating fallback missing outside player");Require(!YMCNativeCoverTestMountedOn(self.player.cover.layer),@"cover remained outside player");[outside dismissViewControllerAnimated:NO completion:^{Later(1.3,^{Require([self mounted]!=nil&&!self.fallback,@"fixed button did not return after reopening");Require(YMCNativeCoverTestMountedOn(self.player.cover.layer),@"cover did not return after reopening");[self checkNativeMiniCarousel];
         [self expectLine:@"Test two" owner:self.player.artist];
         YMCSetNowLyricsEnabled(NO);
-        Receipt(@"PASS real UIKit fixture: center, synced subtitle through player lifecycle, duplicate subtitle rejection, primary action, six neighbor hits/actions, native mini carousel no duplicate rim, stable host sibling/canvas changes, blocked underlying slot, autonomous remount, leave/reopen; automatic native cover unique match, unchanged image/layout, ambiguous and stale rejection, pause/resume, reduce motion, leave/reopen (synthetic screen only)");});}];});}];
+        Receipt(@"PASS real UIKit fixture: center, synced subtitle through player lifecycle, AX container geometry and recovery, duplicate subtitle rejection, primary action, six neighbor hits/actions, native mini carousel no duplicate rim, stable host sibling/canvas changes, blocked underlying slot, autonomous remount, leave/reopen; automatic native cover unique match, unchanged image/layout, ambiguous and stale rejection, pause/resume, reduce motion, leave/reopen (synthetic screen only)");});}];});}];
 }
 @end
 @interface MapleFixtureApp : UIResponder<UIApplicationDelegate>@end
