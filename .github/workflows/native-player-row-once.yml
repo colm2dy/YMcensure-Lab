@@ -1,0 +1,40 @@
+name: Native player row - one-time dylib
+on:
+  push:
+    branches:
+      - bro/aura-native-row-20270101
+    paths:
+      - '.github/workflows/native-player-row-once.yml'
+permissions:
+  contents: read
+jobs:
+  build-own-dylib:
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            ios-tweak
+      - name: Build original YMcensure library
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "f9d05514e39a9ced739f4a11e9a2245b9ed2eb79"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/native-player-row-once.yml"
+          bash ios-tweak/build.sh
+          test -s ios-tweak/YMcensure.dylib
+          file ios-tweak/YMcensure.dylib
+          lipo -archs ios-tweak/YMcensure.dylib
+          otool -D ios-tweak/YMcensure.dylib
+          shasum -a 256 ios-tweak/YMcensure.dylib
+          echo "PASS own ARM64 dylib build, no base IPA uploaded"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: YMcensure-NativePlayer-dylib
+          path: ios-tweak/YMcensure.dylib
+          if-no-files-found: error
+          retention-days: 1
