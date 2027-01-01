@@ -292,8 +292,10 @@ void YMCNowLyricsObserveAPI(NSURL *url,NSInteger status,NSData *data){
     if(!YMCNowLyricsEnabled()||status!=200||!data.length||data.length>YMC_NL_MAX_BYTES)return;
     NSString *tid=NativeLrcTrack(url);if(!tid)return;
     id raw=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    id result=[raw isKindOfClass:NSDictionary.class]?raw[@"result"]:nil;
-    NSString *dl=[result isKindOfClass:NSDictionary.class]?String(result[@"downloadUrl"]):nil;
+    NSDictionary *root=[raw isKindOfClass:NSDictionary.class]?(NSDictionary *)raw:nil;
+    id result=root[@"result"];
+    NSDictionary *entry=[result isKindOfClass:NSDictionary.class]?(NSDictionary *)result:nil;
+    NSString *dl=String(entry[@"downloadUrl"]);
     if(!dl.length)return;
     NSString *prefix=@"data:text/plain;charset=utf-8,";
     if([dl hasPrefix:prefix]){
