@@ -31,6 +31,10 @@ int main(void){@autoreleasepool{
     detail[@"plainLyrics"]=@"Синтетика";
     assert(YMCLRCLIBEntry(detail,@"731",@"Тест X +",@"Автор & Гость",@"Альбом",180000)[@"synced"]);
     assert(!YMCLRCLIBEntry(detail,@"732",@"Тест X +",@"Автор & Гость",@"Альбом",180000));
+    assert(!LyricsString(@"Message 431</h1><pre>reason: Request Header Fields Too Large</pre>"));
+    assert(!LyricsEntry(@{@"plain":@"<html>Gateway error</html>"}));
+    detail[@"syncedLyrics"]=@"[00:02.30] Message 431</h1><pre>reason: Request Header Fields Too Large</pre>";
+    assert(!YMCLRCLIBEntry(detail,@"731",@"Тест X +",@"Автор & Гость",@"Альбом",180000));
     detail[@"syncedLyrics"]=@"Без времени";assert(!YMCLRCLIBEntry(detail,@"731",@"Тест X +",@"Автор & Гость",@"Альбом",180000));
     detail[@"syncedLyrics"]=@"[00:02.30] Синтетическая строка";
     NSURL *url=YMCLRCLIBSearchURL(@"Тест X + ✓",@"Автор & Гость",@"Альбом",180000);

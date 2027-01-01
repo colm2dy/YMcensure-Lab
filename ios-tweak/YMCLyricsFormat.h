@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <math.h>
 #import <stdlib.h>
+#import "YMCLyricsGuard.h"
 
 static inline BOOL ValidLyricsID(NSString *tid) {
     return [tid isKindOfClass:NSString.class] && tid.length && tid.length <= 24 &&
@@ -11,7 +12,8 @@ static inline BOOL ValidLyricsID(NSString *tid) {
 static inline NSString *LyricsString(id value) {
     if (![value isKindOfClass:[NSString class]] || [value length] > 128 * 1024) return nil;
     NSString *clean = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    return clean.length ? clean : nil;
+    NSData *bytes=[clean dataUsingEncoding:NSUTF8StringEncoding];
+    return YMCLyricsPayloadOK(bytes.bytes,bytes.length) ? clean : nil;
 }
 
 static inline BOOL IsTimedLyrics(NSString *text) {

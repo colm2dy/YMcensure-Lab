@@ -1,5 +1,6 @@
 #import "YMCNowPlayingLyrics.h"
 #import "YMCNowLyricsCore.h"
+#import "YMCLyricsGuard.h"
 #import "YMCNowLyricsInputs.h"
 #import "YMCLRCLIBProvider.h"
 #import <MediaPlayer/MediaPlayer.h>
@@ -329,7 +330,7 @@ static BOOL NativeTextURL(NSURL *url){
            [h isEqual:@"yandex.com"]||[h hasSuffix:@".yandex.com"];
 }
 static void CacheNativeText(NSString *tid,NSData *bytes){
-    if(!tid.length||!bytes.length||bytes.length>YMC_NL_MAX_BYTES)return;
+    if(!tid.length||!YMCLyricsPayloadOK(bytes.bytes,bytes.length))return;
     NSString *text=[[NSString alloc]initWithData:bytes encoding:NSUTF8StringEncoding];
     if(!text.length)return;
     NSMutableData *buf=[NSMutableData dataWithLength:YMC_NL_MAX_LINES*sizeof(YMCNLLine)];

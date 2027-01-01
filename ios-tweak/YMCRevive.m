@@ -2,6 +2,8 @@
 #import "YMCRevive.h"
 #import "YMCExtras.h"
 #import "YMCUI.h"
+#import "YMCLyricsFormat.h"
+#import "YMCNowLyricsCore.h"
 
 #pragma mark - помощники
 
@@ -514,33 +516,73 @@ static NSString *LrcToText(NSString *lrc) {
     return [[out componentsJoinedByString:@"\n"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
+// Keep legacy URL reads isolated from Yandex account headers/cookies. Never
+// give the player an unchecked remote URL: a server error is not lyrics.
+@interface YMCLegacyLyricsDelegate : NSObject<NSURLSessionDataDelegate>
+@property(nonatomic,strong) NSURL *expectedURL;
+@property(nonatomic,strong) NSMutableData *bytes;
+@property(nonatomic,strong) dispatch_semaphore_t done;
+@property(nonatomic) BOOL valid,complete;
+@end
+@implementation YMCLegacyLyricsDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    (void)session;(void)task;(void)response;(void)request;completionHandler(nil);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)r completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    (void)session;(void)task;
+    NSHTTPURLResponse *http=[r isKindOfClass:NSHTTPURLResponse.class]?(NSHTTPURLResponse *)r:nil;
+    NSString *mime=r.MIMEType.lowercaseString;
+    self.valid=http.statusCode==200&&[r.URL.absoluteString isEqual:self.expectedURL.absoluteString]&&
+        [@[@"text/plain",@"application/octet-stream",@"application/x-lrc",@"text/x-lrc"] containsObject:mime?:@""]&&
+        (r.expectedContentLength<0||r.expectedContentLength<=(int64_t)YMC_LYRICS_MAX_BYTES);
+    completionHandler(self.valid?NSURLSessionResponseAllow:NSURLSessionResponseCancel);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    (void)session;if(!self.valid||data.length>YMC_LYRICS_MAX_BYTES-self.bytes.length){self.valid=NO;[task cancel];return;}
+    [self.bytes appendData:data];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session;(void)task;self.complete=!error&&self.valid;dispatch_semaphore_signal(self.done);
+}
+@end
+static NSString *VerifiedLegacyLyrics(NSString *link,BOOL synced){
+    NSURL *url=[NSURL URLWithString:link];
+    if(![url.scheme.lowercaseString isEqual:@"https"]||!url.host.length||url.user.length||url.password.length||url.fragment.length||(url.port&&url.port.integerValue!=443)||link.length>4096)return nil;
+    static NSCache *cache;static dispatch_once_t once;
+    dispatch_once(&once,^{cache=[NSCache new];cache.countLimit=64;cache.totalCostLimit=2*1024*1024;});
+    NSString *hit=[cache objectForKey:link];if(hit)return hit;
+    NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    cfg.protocolClasses=@[];cfg.HTTPCookieStorage=nil;cfg.HTTPShouldSetCookies=NO;cfg.URLCredentialStorage=nil;cfg.URLCache=nil;
+    cfg.timeoutIntervalForRequest=5;cfg.timeoutIntervalForResource=8;
+    YMCLegacyLyricsDelegate *delegate=[YMCLegacyLyricsDelegate new];delegate.expectedURL=url;delegate.bytes=[NSMutableData new];delegate.done=dispatch_semaphore_create(0);
+    NSOperationQueue *queue=[NSOperationQueue new];queue.maxConcurrentOperationCount=1;
+    NSURLSession *session=[NSURLSession sessionWithConfiguration:cfg delegate:delegate delegateQueue:queue];
+    NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
+    [req setValue:@"text/plain, application/octet-stream" forHTTPHeaderField:@"Accept"];
+    NSURLSessionDataTask *task=[session dataTaskWithRequest:req];[task resume];
+    if(dispatch_semaphore_wait(delegate.done,dispatch_time(DISPATCH_TIME_NOW,9*NSEC_PER_SEC))!=0){[task cancel];[session invalidateAndCancel];return nil;}
+    [session finishTasksAndInvalidate];
+    NSData *bytes=delegate.complete?[delegate.bytes copy]:nil;
+    if(!YMCLyricsPayloadOK(bytes.bytes,bytes.length))return nil;
+    NSString *text=LyricsString([[NSString alloc]initWithData:bytes encoding:NSUTF8StringEncoding]);
+    if(!text)return nil;
+    if(synced){
+        NSMutableData *lines=[NSMutableData dataWithLength:YMC_NL_MAX_LINES*sizeof(YMCNLLine)];
+        NSData *utf8=[text dataUsingEncoding:NSUTF8StringEncoding];
+        if(!YMCNLParse(utf8.bytes,utf8.length,lines.mutableBytes,YMC_NL_MAX_LINES))return nil;
+    }
+    [cache setObject:text forKey:link cost:bytes.length];return text;
+}
+
+static NSData *LyricsEntryResponse(NSURL *url, NSDictionary *entry, NSString *source);
 NSData *YMCLyricsResponse(NSURL *url) {
     NSArray *c = [url.path componentsSeparatedByString:@"/"];
     NSString *tid = c.count > 2 ? IdOf(c[2]) : @"";
-    NSString *ly = LyricsURL(tid);
-    if (!ly) return nil;
-    BOOL wantLrc = [[url.query uppercaseString] containsString:@"FORMAT=LRC"];
-    BOOL sync = LyricsSync(ly);
-    NSString *download = nil;
-    if (wantLrc && sync) download = ly;           // клиент сам скачает .lrc с GitHub
-    else {
-        static NSCache *cache; static dispatch_once_t o; dispatch_once(&o, ^{ cache = [NSCache new]; });
-        NSString *text = [cache objectForKey:ly];
-        if (!text) {
-            NSData *d = SyncGet([NSURLRequest requestWithURL:[NSURL URLWithString:ly] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15]);
-            text = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
-            if (text) [cache setObject:text forKey:ly];
-        }
-        if (!text) return nil;
-        NSString *body = sync ? LrcToText(text) : text;
-        NSMutableCharacterSet *ok = [[NSCharacterSet alphanumericCharacterSet] mutableCopy];
-        [ok addCharactersInString:@"-_.~"];
-        download = [@"data:text/plain;charset=utf-8," stringByAppendingString:[body stringByAddingPercentEncodingWithAllowedCharacters:ok]];
-    }
-    NSDictionary *res = @{@"invocationInfo": @{}, @"result": @{@"downloadUrl": download, @"lyricId": @0, @"externalLyricId": @"", @"writers": @[],
-                                                              @"major": @{@"id": @0, @"name": @"YMcensure", @"prettyName": @"YMcensure"}}};
-    YMCLogExt([NSString stringWithFormat:@"текст: трек %@, %@", tid, wantLrc ? @"LRC" : @"TEXT"]);
-    return [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
+    NSString *ly = LyricsURL(tid);if(!ly)return nil;
+    BOOL sync=LyricsSync(ly),wantLrc=[[url.query uppercaseString] containsString:@"FORMAT=LRC"];
+    if(wantLrc&&!sync)return nil;
+    NSString *text=VerifiedLegacyLyrics(ly,sync);if(!text)return nil;
+    return LyricsEntryResponse(url,sync?@{@"synced":text}:@{@"plain":text},@"YMcensure");
 }
 
 #pragma mark - собственные тексты и подключаемая база
@@ -555,11 +597,11 @@ BOOL YMCLyricsUpstreamOK(NSInteger status, NSData *data) {
 
 static NSData *LyricsEntryResponse(NSURL *url, NSDictionary *entry, NSString *source) {
     if (!entry) return nil;
-    NSString *sync = entry[@"synced"], *plain = entry[@"plain"];
+    NSString *sync = TimedLyricsString(entry[@"synced"]), *plain = LyricsString(entry[@"plain"]);
     BOOL wantLrc = [[url.query uppercaseString] containsString:@"FORMAT=LRC"];
     // Не выдаём обычный текст за синхронизированный: метки времени должны быть настоящими.
     NSString *body = wantLrc ? sync : (plain.length ? plain : LrcToText(sync ?: @""));
-    if (!body.length) return nil;
+    if (!LyricsString(body)) return nil;
     NSMutableCharacterSet *ok = [[NSCharacterSet alphanumericCharacterSet] mutableCopy];
     [ok addCharactersInString:@"-_.~"];
     NSString *download = [@"data:text/plain;charset=utf-8," stringByAppendingString:[body stringByAddingPercentEncodingWithAllowedCharacters:ok]];
