@@ -481,6 +481,8 @@ static void BackgroundProbeSceneDeactivated(UIScene *scene){
     // The verified arming scene is known before any player appearance.
     if(BackgroundProbeActive&&scene&&scene==BackgroundProbeArmingScene)BackgroundProbeEnd(@"Сцена плеера перестала быть активной.");
 }
+static void PlayerMenuDiagnosticStart(void);
+static NSString *PlayerMenuDiagnosticReport(void);
 BOOL YMCNativeGlassDiagnosticsBegin(void){
     if(!NSThread.isMainThread)return NO;
     if(@available(iOS 26.0,*)){}else{return NO;}
@@ -493,6 +495,7 @@ BOOL YMCNativeGlassDiagnosticsBegin(void){
     DiagAXState=[NSMapTable weakToStrongObjectsMapTable];
     DiagRootCoverage=[NSMutableDictionary new];DiagViewCoverage=[NSMutableDictionary new];DiagAXCoverage=[NSMutableDictionary new];
     DiagScans=DiagPlayerScans=DiagBudgetStops=DiagDepthStops=DiagAXUnavailable=DiagAXReads=DiagAXRetries=DiagAXRetryAvailable=0;
+    PlayerMenuDiagnosticStart();
     return YES;
 }
 static NSString *PlayerRowKind(NSDictionary<NSString *,NSArray<UIView *> *> *found){
@@ -601,6 +604,7 @@ NSString *YMCNativeGlassDiagnosticsReport(void){
     AppendCounts(report,DiagAXCoverage);
     [report appendFormat:@"Чтений AX-массива: %lu · недоступен/пуст: %lu · повторных чтений: %lu · повторно доступен: %lu. Не более двух чтений на корень, один непустой просмотр. Отсутствие совпадения не доказывает отсутствие элемента или SwiftUI. Тексты/изображения и их значения не читаются.\n",
         (unsigned long)DiagAXReads,(unsigned long)DiagAXUnavailable,(unsigned long)DiagAXRetries,(unsigned long)DiagAXRetryAvailable];
+    [report appendString:PlayerMenuDiagnosticReport()];
     return report;
 }
 static BOOL IsHostContainerName(NSString *name){
@@ -1087,6 +1091,7 @@ NSUInteger YMCNativeGlassTestCountExplicitAX(id root){
 static __weak UIView *PlayerMenuRoot;
 static NSHashTable<UIStackView *> *PlayerMenuRejectedRows;
 static CFTimeInterval PlayerMenuLastAttempt;
+static NSString *PlayerMenuLastReason;
 static BOOL (^PlayerMenuReady)(UIWindowScene *);
 static void (^PlayerMenuOpen)(UIWindowScene *);
 static void (^PlayerMenuChanged)(void);
@@ -1146,7 +1151,7 @@ UIView *YMCNativeGlassPlayerMenuButton(UIWindowScene *scene){
 static void PlayerMenuUnmount(BOOL reject){
     YMCPlayerMenuMount *m=PlayerMenuMount;if(!m)return;
     PlayerMenuMount=nil;
-    if(reject&&m.stack)[PlayerMenuRejectedRows addObject:m.stack];
+    if(reject){PlayerMenuLastReason=@"layout-rejected";if(m.stack)[PlayerMenuRejectedRows addObject:m.stack];}
     m.button.userInteractionEnabled=NO;
     [m.stack removeArrangedSubview:m.button];[m.button removeFromSuperview];
     // Restore only the value we applied; never overwrite a later host change.
@@ -1163,7 +1168,7 @@ static void PlayerMenuFindAnchors(UIView *v,NSUInteger depth,NSUInteger *budget,
 static void PlayerMenuReconcile(UIView *root){
     if(!PlayerMenuReady||!PlayerMenuOpen||root!=PlayerMenuRoot)return;
     UIWindowScene *scene=root.window.windowScene;
-    if(!scene||!PlayerMenuReady(scene)||!PlayerMenuRootVisible(root)){PlayerMenuUnmount(NO);return;}
+    if(!scene||!PlayerMenuReady(scene)||!PlayerMenuRootVisible(root)){PlayerMenuLastReason=@"root-not-ready-or-visible";PlayerMenuUnmount(NO);return;}
     if(PlayerMenuMount){
         if(PlayerMenuMount.verified&&!PlayerMenuMountGeometry(PlayerMenuMount))PlayerMenuUnmount(YES);
         else return;
@@ -1171,22 +1176,22 @@ static void PlayerMenuReconcile(UIView *root){
     CFTimeInterval now=CACurrentMediaTime();if(now-PlayerMenuLastAttempt<.75)return;PlayerMenuLastAttempt=now;
     NSMutableArray<UIView *> *repeat=[NSMutableArray new],*lyrics=[NSMutableArray new];NSUInteger budget=900;
     PlayerMenuFindAnchors(root,0,&budget,repeat,lyrics);
-    if(!budget||repeat.count!=1||lyrics.count!=1)return;
+    if(!budget||repeat.count!=1||lyrics.count!=1){PlayerMenuLastReason=[NSString stringWithFormat:@"anchors repeat=%lu lyrics=%lu budget=%lu",(unsigned long)repeat.count,(unsigned long)lyrics.count,(unsigned long)budget];return;}
     UIView *r=repeat.firstObject,*l=lyrics.firstObject;
-    if(r.superview!=l.superview||![r.superview isKindOfClass:UIStackView.class])return;
+    if(r.superview!=l.superview||![r.superview isKindOfClass:UIStackView.class]){PlayerMenuLastReason=@"anchors-not-direct-same-stack";return;}
     UIStackView *s=(UIStackView *)r.superview;
-    if([PlayerMenuRejectedRows containsObject:s]||s.axis!=UILayoutConstraintAxisHorizontal)return;
-    NSArray<UIView *> *a=s.arrangedSubviews;if(a.count!=3||a[0]!=r||a[1]!=l)return;
-    UIView *third=a[2];if(third.superview!=s)return;
+    if([PlayerMenuRejectedRows containsObject:s]||s.axis!=UILayoutConstraintAxisHorizontal){PlayerMenuLastReason=@"stack-rejected-or-vertical";return;}
+    NSArray<UIView *> *a=s.arrangedSubviews;if(a.count!=3||a[0]!=r||a[1]!=l){PlayerMenuLastReason=@"arranged-count-or-order";return;}
+    UIView *third=a[2];if(third.superview!=s){PlayerMenuLastReason=@"third-control-parent";return;}
     YMCMenuRect rects[3];
     for(NSUInteger i=0;i<3;i++){
-        if(![a[i] isKindOfClass:UIControl.class]||!PlayerMenuVisible(a[i],root))return;
+        if(![a[i] isKindOfClass:UIControl.class]||!PlayerMenuVisible(a[i],root)){PlayerMenuLastReason=@"not-direct-visible-UIControl";return;}
         rects[i]=PlayerMenuRect(a[i].frame);
     }
     BOOL fill=s.distribution==UIStackViewDistributionFillEqually;
-    if(!fill&&s.distribution!=UIStackViewDistributionEqualSpacing&&s.distribution!=UIStackViewDistributionEqualCentering)return;
+    if(!fill&&s.distribution!=UIStackViewDistributionEqualSpacing&&s.distribution!=UIStackViewDistributionEqualCentering){PlayerMenuLastReason=@"stack-distribution";return;}
     CGFloat width=s.bounds.size.width-(s.layoutMarginsRelativeArrangement?s.layoutMargins.left+s.layoutMargins.right:0);
-    CGFloat spacing=YMCMenuRowSpacing(width,s.spacing,rects,fill);if(spacing<0)return;
+    CGFloat spacing=YMCMenuRowSpacing(width,s.spacing,rects,fill);if(spacing<0){PlayerMenuLastReason=@"no-safe-four-column-space";return;}
     UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints=NO;button.accessibilityIdentifier=@"ymc_fixed_player_menu_button";
     button.accessibilityLabel=@"Меню YMcensure";button.accessibilityHint=@"Открыть настройки мода";
@@ -1206,7 +1211,7 @@ static void PlayerMenuReconcile(UIView *root){
         UIButton *a=weakButton;UIWindowScene *scene=a.window.windowScene;
         if(a&&YMCNativeGlassPlayerMenuButton(scene)==a&&PlayerMenuOpen)PlayerMenuOpen(scene);
     }] forControlEvents:UIControlEventPrimaryActionTriggered];
-    PlayerMenuMount=m;
+    PlayerMenuMount=m;PlayerMenuLastReason=@"waiting-layout";
     m.oldSpacing=s.spacing;m.appliedSpacing=spacing;
     if(fabs(spacing-s.spacing)>.01){m.spacingChanged=YES;s.spacing=spacing;}
     [s insertArrangedSubview:button atIndex:1];
@@ -1218,7 +1223,7 @@ static void PlayerMenuReconcile(UIView *root){
         if(PlayerMenuMount!=m)return;
         [m.stack layoutIfNeeded];
         if(!PlayerMenuMountGeometry(m)||!PlayerMenuReady(m.button.window.windowScene)){PlayerMenuUnmount(YES);return;}
-        m.verified=YES;m.button.layer.cornerRadius=m.button.bounds.size.height/2;
+        m.verified=YES;PlayerMenuLastReason=@"native-row-verified";m.button.layer.cornerRadius=m.button.bounds.size.height/2;
         m.button.accessibilityElementsHidden=NO;m.button.userInteractionEnabled=YES;
         if(PlayerMenuChanged)PlayerMenuChanged();
     });
@@ -1229,13 +1234,99 @@ static void PlayerMenuAppeared(UIView *root){
 }
 static void PlayerMenuDisappeared(UIView *root){
     if(root!=PlayerMenuRoot)return;
-    PlayerMenuRoot=nil;PlayerMenuUnmount(NO);PlayerMenuRejectedRows=nil;
+    PlayerMenuRoot=nil;PlayerMenuLastReason=@"player-disappeared";PlayerMenuUnmount(NO);PlayerMenuRejectedRows=nil;
 }
 void YMCNativeGlassSetPlayerMenuHandlers(BOOL (^ready)(UIWindowScene *),void (^open)(UIWindowScene *),void (^changed)(void)){
     PlayerMenuReady=[ready copy];PlayerMenuOpen=[open copy];PlayerMenuChanged=[changed copy];
 }
 void YMCNativeGlassRefreshPlayerMenu(void){
     UIView *root=PlayerMenuRoot;if(root&&NSThread.isMainThread)PlayerMenuReconcile(root);
+}
+
+// Manual 15-second diagnostic only. Reads the selected app's own visible
+// normal window; never labels/values, track names, lyrics, media or credentials.
+static NSMutableOrderedSet<NSString *> *PlayerMenuSnapshots;
+static uint64_t PlayerMenuSnapshotGeneration;
+static NSString *PlayerMenuDiagnosticClass(id x){
+    if(!x)return @"none";
+    NSString *name=NSStringFromClass([x class]);
+    if(name.length>120)return @"long-class";
+    NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$"] invertedSet];
+    return [name rangeOfCharacterFromSet:invalid].location==NSNotFound?name:@"other-class";
+}
+static NSString *PlayerMenuDiagnosticID(NSString *identifier){
+    if(!identifier.length||identifier.length>100)return nil;
+    if(![identifier hasPrefix:@"setting_buttons_component_"]&&![identifier hasPrefix:@"big_player_component_"]&&![identifier hasPrefix:@"main_player_header_"]&&![identifier isEqualToString:@"ymc_fixed_player_menu_button"])return nil;
+    NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"] invertedSet];
+    return [identifier rangeOfCharacterFromSet:invalid].location==NSNotFound?identifier:nil;
+}
+static UIWindow *PlayerMenuDiagnosticWindow(void){
+    NSMutableArray<UIWindow *> *normal=[NSMutableArray new];UIWindow *key=nil;
+    for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
+        if(![scene isKindOfClass:UIWindowScene.class]||scene.activationState!=UISceneActivationStateForegroundActive||!PlayerMenuReady||!PlayerMenuReady((UIWindowScene *)scene))continue;
+        for(UIWindow *w in ((UIWindowScene *)scene).windows){
+            if(w.hidden||w.alpha<.05||fabs(w.windowLevel-UIWindowLevelNormal)>1||!w.rootViewController)continue;
+            [normal addObject:w];if(w.isKeyWindow)key=w;
+        }
+    }
+    return key?:((normal.count==1)?normal.firstObject:nil);
+}
+static NSString *PlayerMenuDiagnosticFrame(UIView *v,UIWindow *w){
+    CGRect f=[v convertRect:v.bounds toView:w];CGFloat W=w.bounds.size.width,H=w.bounds.size.height;
+    if(W<=0||H<=0||CGRectIsEmpty(f))return @"empty";
+    return [NSString stringWithFormat:@"%.0f,%.0f %.0fx%.0f%%",100*f.origin.x/W,100*f.origin.y/H,100*f.size.width/W,100*f.size.height/H];
+}
+static void PlayerMenuDiagnosticControllers(UIViewController *vc,UIWindow *w,NSUInteger depth,NSUInteger *budget,NSMutableOrderedSet<NSString *> *lines){
+    if(!vc||!*budget||depth>8)return;--*budget;
+    UIView *v=vc.viewIfLoaded;
+    if(v&&v.window==w&&!v.hidden&&v.alpha>.05){
+        CGRect f=[v convertRect:v.bounds toView:w];
+        if(f.size.width>=.65*w.bounds.size.width&&f.size.height>=.55*w.bounds.size.height&&CGRectIntersectsRect(f,w.bounds)&&lines.count<12)
+            [lines addObject:[NSString stringWithFormat:@"%@ [%@]",PlayerMenuDiagnosticClass(vc),PlayerMenuDiagnosticFrame(v,w)]];
+    }
+    for(UIViewController *child in vc.children){if(!*budget)break;PlayerMenuDiagnosticControllers(child,w,depth+1,budget,lines);}
+    if(vc.presentedViewController&&*budget)PlayerMenuDiagnosticControllers(vc.presentedViewController,w,depth+1,budget,lines);
+}
+static void PlayerMenuDiagnosticViews(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,NSMutableOrderedSet<NSString *> *known,NSMutableOrderedSet<NSString *> *lower,NSUInteger *hosting){
+    if(!v||!*budget||depth>20||v.hidden||v.alpha<.05)return;--*budget;
+    NSString *name=PlayerMenuDiagnosticClass(v);if([name containsString:@"Hosting"]&&*hosting<999)(*hosting)++;
+    NSString *ident=PlayerMenuDiagnosticID(v.accessibilityIdentifier);
+    CGRect f=[v convertRect:v.bounds toView:w];CGFloat W=w.bounds.size.width,H=w.bounds.size.height;
+    BOOL visible=v.window==w&&!CGRectIsEmpty(f)&&CGRectIntersectsRect(f,w.bounds);
+    if(visible){
+        if(ident&&known.count<18){
+            UIView *parent=v.superview;
+            NSString *kind=[parent isKindOfClass:UIStackView.class]?[NSString stringWithFormat:@" stack=%lu axis=%ld dist=%ld",(unsigned long)((UIStackView *)parent).arrangedSubviews.count,(long)((UIStackView *)parent).axis,(long)((UIStackView *)parent).distribution]:@"";
+            [known addObject:[NSString stringWithFormat:@"%@ %@ parent=%@%@ [%@]",ident,name,PlayerMenuDiagnosticClass(parent),kind,PlayerMenuDiagnosticFrame(v,w)]];
+        }else if(!ident&&lower.count<12&&W>0&&H>0&&CGRectGetMidY(f)/H>.62&&CGRectGetMidY(f)/H<.90&&f.size.width>=20&&f.size.width<W*.45&&f.size.height>=20&&f.size.height<H*.2&&([v isKindOfClass:UIControl.class]||v.gestureRecognizers.count||(v.isAccessibilityElement&&(v.accessibilityTraits&UIAccessibilityTraitButton)))){
+            [lower addObject:[NSString stringWithFormat:@"%@ parent=%@ [%@]",name,PlayerMenuDiagnosticClass(v.superview),PlayerMenuDiagnosticFrame(v,w)]];
+        }
+    }
+    for(UIView *child in v.subviews.copy){if(!*budget)break;PlayerMenuDiagnosticViews(child,w,depth+1,budget,known,lower,hosting);}
+}
+static void PlayerMenuDiagnosticCapture(void){
+    if(!YMCNativeGlassDiagnosticsRunning()||!PlayerMenuSnapshots||PlayerMenuSnapshots.count>=4)return;
+    UIWindow *w=PlayerMenuDiagnosticWindow();
+    NSDictionary *np=MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
+    id rate=np[MPNowPlayingInfoPropertyPlaybackRate];NSString *speed=[rate isKindOfClass:NSNumber.class]?([rate doubleValue]>0?@"positive":@"zero"):@"missing";
+    NSMutableString *line=[NSMutableString stringWithFormat:@"root=%@ mount=%@ reason=%@; NowPlaying=%@ artwork=%@ rate=%@\n",PlayerMenuDiagnosticClass(PlayerMenuRoot),PlayerMenuMount.verified?@"yes":@"no",PlayerMenuLastReason?:@"no-recognized-player-layout",np.count?@"yes":@"no",[np[MPMediaItemPropertyArtwork] isKindOfClass:MPMediaItemArtwork.class]?@"yes":@"no",speed];
+    if(!w){[line appendString:@"normal app window unavailable\n"];[PlayerMenuSnapshots addObject:line];return;}
+    NSMutableOrderedSet<NSString *> *controllers=[NSMutableOrderedSet new],*known=[NSMutableOrderedSet new],*lower=[NSMutableOrderedSet new];
+    NSUInteger cv=32,vb=700,hosting=0;
+    PlayerMenuDiagnosticControllers(w.rootViewController,w,0,&cv,controllers);
+    PlayerMenuDiagnosticViews(w,w,0,&vb,known,lower,&hosting);
+    [line appendFormat:@"controllers: %@\nviews=%lu hosting=%lu budget-exhausted=%@\nknown IDs:\n%@\nlower controls (types only):\n%@\n",[controllers.array componentsJoinedByString:@" | "],(unsigned long)(700-vb),(unsigned long)hosting,vb?@"no":@"yes",[known.array componentsJoinedByString:@"\n"],[lower.array componentsJoinedByString:@"\n"]];
+    [PlayerMenuSnapshots addObject:line];
+}
+static void PlayerMenuDiagnosticStart(void){
+    PlayerMenuSnapshots=[NSMutableOrderedSet new];uint64_t token=++PlayerMenuSnapshotGeneration;
+    for(NSNumber *delay in @[@2,@5,@9,@13])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if(token==PlayerMenuSnapshotGeneration&&YMCNativeGlassDiagnosticsRunning())PlayerMenuDiagnosticCapture();
+    });
+}
+static NSString *PlayerMenuDiagnosticReport(void){
+    if(!PlayerMenuSnapshots.count)return @"\nNative row snapshots: нет данных, подождите 15 секунд.\n";
+    return [@"\nNative row snapshots (без названий, текстов и изображений):\n" stringByAppendingString:[PlayerMenuSnapshots.array componentsJoinedByString:@"\n---\n"]];
 }
 
 static void Schedule(UIView *root) {
