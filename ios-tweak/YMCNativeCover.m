@@ -48,7 +48,7 @@ NSString *YMCNativeCoverDiagnostics(void){
             YMCNativeCoverEnabled()?@"авто":@"выкл.",Reason,(unsigned long)Scans,(unsigned long)ImageCandidates,(unsigned long)Matches,(unsigned long)Mounts];
 }
 static void Count(NSUInteger *n){if(*n<999999)(*n)++;}
-static YMCCoverRect Rect(CGRect r){return (YMCCoverRect){r.origin.x,r.origin.y,r.size.width,r.size.height};}
+static YMCCoverRect YMCCoverRectFromCGRect(CGRect r){return (YMCCoverRect){r.origin.x,r.origin.y,r.size.width,r.size.height};}
 static BOOL RootVisible(UIView *root){
     UIWindow *w=root.window;
     if(!root||!w||!w.isKeyWindow||w.windowLevel!=UIWindowLevelNormal||
@@ -60,7 +60,7 @@ static BOOL RootVisible(UIView *root){
     }
     if(a!=w)return NO;
     CGRect b=w.bounds,f=[root convertRect:root.bounds toView:w],overlap=CGRectIntersection(b,f);
-    if(!YMCCoverFinite(Rect(b))||!YMCCoverFinite(Rect(f))||CGRectIsNull(overlap))return NO;
+    if(!YMCCoverFinite(YMCCoverRectFromCGRect(b))||!YMCCoverFinite(YMCCoverRectFromCGRect(f))||CGRectIsNull(overlap))return NO;
     return overlap.size.width>=b.size.width*.85&&overlap.size.height>=b.size.height*.85;
 }
 static NSDictionary *Metadata(void){
@@ -103,7 +103,7 @@ static BOOL CandidateGeometry(CALayer *layer,CALayer *root){
     NSString *gravity=layer.contentsGravity;
     if(![@[kCAGravityResize,kCAGravityResizeAspect,kCAGravityResizeAspectFill] containsObject:gravity?:@""])return NO;
     CGRect rect=[layer convertRect:layer.bounds toLayer:root];
-    if(!YMCCoverGeometry(Rect(rect),Rect(root.bounds)))return NO;
+    if(!YMCCoverGeometry(YMCCoverRectFromCGRect(rect),YMCCoverRectFromCGRect(root.bounds)))return NO;
     CALayer *a=layer;NSUInteger depth=0;
     for(;a&&depth<24;a=a.superlayer,depth++){
         if(a.hidden||a.opacity<.99||a.mask||!CATransform3DIsIdentity(a.transform)||
